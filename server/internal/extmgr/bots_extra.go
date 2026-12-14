@@ -2,6 +2,9 @@ package extmgr
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -30,6 +33,15 @@ type extraFeishuBot struct {
 	Project   string      `json:"project"`
 	Owner     *BotOwner   `json:"owner,omitempty"`
 	Pairing   *botPairing `json:"pairing,omitempty"`
+}
+
+func (set extraFeishuBot) grant() string {
+	if set.Owner == nil {
+		return ""
+	}
+	binding, _ := json.Marshal([]any{set.ID, set.AppID, set.Domain, set.Owner.OpenID, set.Owner.At.UnixNano(), set.Project})
+	sum := sha256.Sum256(binding)
+	return hex.EncodeToString(sum[:8])
 }
 
 type extraBotSet struct {

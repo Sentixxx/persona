@@ -120,7 +120,7 @@ func (s *Service) reserveBotRun(ctx context.Context, run *channel.Run) (func(), 
 }
 
 func sameBotDestination(first, second *channel.Run) bool {
-	return first.Ext["bot"] == second.Ext["bot"] && first.Ext["chat"] == second.Ext["chat"] &&
+	return first.Ext["bot"] == second.Ext["bot"] && first.Ext["grant"] == second.Ext["grant"] && first.Ext["chat"] == second.Ext["chat"] &&
 		first.Ext["thread"] == second.Ext["thread"] && first.Ext[assistantwire.FeishuReadChatKey] == second.Ext[assistantwire.FeishuReadChatKey]
 }
 

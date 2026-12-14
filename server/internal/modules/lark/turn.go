@@ -79,7 +79,7 @@ const (
 )
 
 func (f feishuSink) progress(ctx context.Context, r *channel.Run, took time.Duration, steps []string, live string) {
-	to := runTo(f.s.runExts(r, "bot", "chat", "thread"))
+	to := runTo(f.s.runExts(r, "bot", "grant", "chat", "thread"))
 	if to.Bot != "" {
 		f.s.extra = to
 	}

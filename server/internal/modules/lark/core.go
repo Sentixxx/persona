@@ -2,6 +2,7 @@ package lark
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // The Feishu turns (turn.go, cot.go, cot_worker.go, stream.go): how a run of the Feishu bot shows in the chat, its
@@ -187,7 +189,10 @@ func (s core) setRunExt(r *channel.Run, key, value string) { s.h.SetRunExt(r, ke
 
 func (s core) runSteps(id string) []string { return s.h.RunSteps(id) }
 
-func (s core) unreachable(err error) bool { return s.h.Unreachable(err) }
+func (s core) unreachable(err error) bool {
+	var retry *rpc.Error
+	return s.h.Unreachable(err) || s.extra.Bot != "" && errors.As(err, &retry) && retry.Code == assistantwire.CodeTryAgain
+}
 
 func (s core) botStepParts(l i18n.Lang, it proto.Item) (string, string) { return s.h.StepParts(l, it) }
 

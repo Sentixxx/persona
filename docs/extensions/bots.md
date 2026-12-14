@@ -208,13 +208,14 @@ Group mentions received during that time are skipped. Progress cards omit the St
 
 While a leader is answering through an extra bot, messages to the same conversation from another chat, topic or
 bot get a notice asking the sender to try again later. The same rule applies when the primary bot is already
-waiting for that conversation's answer and an extra bot tries to use it. Follow-ups in the same chat through the
-same extra bot can share an answer. A queued message needs a successful receipt reaction before it goes to the leader.
-Removing the owner, disabling or deleting the bot, or changing apps cancels outbound requests still in progress.
+waiting for that conversation's answer and an extra bot tries to use it. Follow-ups through the same extra bot
+in the same private chat or group topic can share an answer. The bot checks authorization when it reacts to a
+queued message. A temporary problem adding the reaction does not stop the message from reaching the leader.
 
 Replies use the same app and chat even while the event connection is reconnecting. The hub checks message IDs
 against the bot's recent messages. After a restart or cache miss, it asks the same app to verify the message's
-chat before replying. A chat outside the cache must be the owner's private chat or have a verified reply parent.
+chat before replying. If that check fails temporarily, the assistant retries the answer for up to two minutes.
+A chat outside the cache must be the owner's private chat or have a verified reply parent.
 Updates to unknown card or thinking-message IDs are refused. If a progress card cannot be edited, the bot can
 send the answer as a new reply.
 Questions, approvals, pushes, workbench cards and boards stay with the primary bot. Extra bots cannot answer
@@ -234,6 +235,16 @@ These endpoints require the same access as the primary bot settings. Paths are r
 
 Responses expose only `has_secret` for credentials. Connection states are `off`, `connecting`, `connected` and
 `error`. Invalid input or exceeding the limit returns 400, an unknown bot returns 404 and a duplicate app ID returns 409.
+
+#### Known limits
+
+- An extra bot takes the leader's output from the conversation identified by machine and session. While the bot
+  is waiting, a message to the same leader from the app, a phone, or a question or approval card on the primary
+  bot can mix its live output and answer into the bot's reply. Wait for the bot to finish before writing elsewhere.
+- Unpairing, disabling, deleting, or switching the bot to another project cancels pending outbound requests.
+  Messages already sent to the leader stay there. The hub blocks queued messages at the receipt or send check.
+  If access changes while the assistant is reading a quoted message, the request can still reach the leader,
+  but the bot cannot send the answer.
 
 ### The daily run
 

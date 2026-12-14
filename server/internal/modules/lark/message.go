@@ -1,6 +1,7 @@
 package lark
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -34,7 +35,7 @@ func (s core) FeishuMessage(ctx context.Context, p FeishuMessage) error {
 		return badRequest(err)
 	}
 	if p.Bot != "" {
-		return s.leaderMessage(ev, p.Bot, p.Project)
+		return s.leaderMessage(ev, p.Bot, p.Project, p.Grant)
 	}
 	// It takes its place as it comes, before the bot's status is read (a call to the hub). One that is not handled
 	// (refused, redelivered) still passes the turn on.
@@ -46,17 +47,14 @@ func (s core) FeishuMessage(ctx context.Context, p FeishuMessage) error {
 		}
 	}()
 	// What it is taken with first: a message taken is always answered, never dropped for want of it.
-	st, err := s.feishuStatus(ctx)
+	st, reconciled, err := s.feishuStatusChecked(ctx)
 	if err != nil {
 		return &rpc.Error{Code: CodeTryAgain, Message: "the bot's status: " + err.Error()}
 	}
 	// The pairing check (feishuReconcile) runs only on a state that was read. Were the read to fail here and pass on
 	// a later look, a new owner's first message would be routed with the previous owner's target unchecked: the hub
 	// tries the message again instead.
-	b.mu.Lock()
-	loaded := b.loaded
-	b.mu.Unlock()
-	if !loaded {
+	if !reconciled {
 		return &rpc.Error{Code: CodeTryAgain, Message: "the chat's state is not read yet"}
 	}
 	// This is the internal, paired Feishu bot handover. Other extensions enter through channelReceive.
@@ -120,12 +118,16 @@ func (s core) handleInTurn(turn *feishuTurn, handle func()) {
 	}()
 }
 
-func (s core) leaderMessage(ev botcard.MessageEvent, bot, project string) error {
+func (s core) leaderMessage(ev botcard.MessageEvent, bot, project, grant string) error {
 	msg := ev.Message
 	if msg.ChatID == "" || msg.MessageID == "" || project == "" || ev.Sender.SenderType != "user" {
 		return badRequest(errors.New("missing leader message details"))
 	}
-	s.extra = feishuTarget{Bot: bot, ChatID: msg.ChatID, NoDetour: true}
+	s.extra = feishuTarget{Bot: bot, Grant: grant, ChatID: msg.ChatID, NoDetour: true}
+	if msg.ChatType == "group" {
+		s.extra.ThreadID = cmp.Or(msg.ThreadID, msg.RootID, msg.MessageID)
+		s.extra.InThread = true
+	}
 	first, err := s.claimBotMessage(msg.MessageID, nil)
 	if err != nil {
 		return &rpc.Error{Code: CodeTryAgain, Message: err.Error()}
@@ -252,7 +254,8 @@ func (s core) botSendIn(ctx context.Context, ev *botcard.MessageEvent, content b
 	reaction, err := s.botReact(ctx, msg.MessageID, "OnIt")
 	if err != nil {
 		s.logf("bots: react: %v", err)
-		if s.extra.Bot != "" {
+		var denied *rpc.Error
+		if s.extra.Bot != "" && errors.As(err, &denied) && denied.Code == assistantwire.CodeChatDenied {
 			return nil
 		}
 	}
@@ -393,9 +396,9 @@ func (s core) botSendIn(ctx context.Context, ev *botcard.MessageEvent, content b
 
 	ext := map[string]string{}
 	if to.Bot != "" {
-		ext["bot"], ext["chat"], ext["reply_to"] = to.Bot, msg.ChatID, msg.MessageID
-		if msg.ChatType == "group" {
-			ext["group"] = "1"
+		ext["bot"], ext["grant"], ext["chat"], ext["reply_to"] = to.Bot, to.Grant, msg.ChatID, msg.MessageID
+		if to.ThreadID != "" {
+			ext["group"], ext["thread"] = "1", to.ThreadID
 		}
 	}
 	if topic != nil {

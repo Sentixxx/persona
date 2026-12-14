@@ -28,7 +28,8 @@ func (t *feishuTopic) target() feishuTarget {
 // (the lark module's read.go), the topic it was asked in, else the private chat.
 func runTo(ext map[string]string) feishuTarget {
 	if ext["bot"] != "" {
-		return feishuTarget{Bot: ext["bot"], ChatID: ext["chat"], NoDetour: true}
+		return feishuTarget{Bot: ext["bot"], Grant: ext["grant"], ChatID: ext["chat"], ThreadID: ext["thread"],
+			InThread: ext["thread"] != "", NoDetour: true}
 	}
 	if readRun(ext) {
 		return feishuTarget{ChatID: ext[readChatKey], InThread: ext[readThreadKey] != "", NoDetour: true, Read: true}

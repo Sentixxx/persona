@@ -29,6 +29,7 @@ type feishuTarget = larkhost.Target
 func targetParams(t feishuTarget, p map[string]any) map[string]any {
 	if t.Bot != "" {
 		p["bot"] = t.Bot
+		p["grant"] = t.Grant
 	}
 	if t.ChatID != "" {
 		p["chat_id"] = t.ChatID

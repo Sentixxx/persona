@@ -111,6 +111,7 @@ func (h *Manager) channelsAppCall(ctx context.Context, p assistantwire.AppCall) 
 
 type feishuCallParams struct {
 	Bot        string             `json:"bot"`
+	Grant      string             `json:"grant"`
 	ReplyTo    string             `json:"reply_to"`
 	Card       string             `json:"card"`
 	Fallback   string             `json:"fallback"`
@@ -408,6 +409,21 @@ func (h *Manager) feishuCall(ctx context.Context, method string, params json.Raw
 			return current != nil && current == api && latest.Owner.OpenID == set.Owner.OpenID &&
 				latest.Owner.ChatID == set.Owner.ChatID && latest.Owner.At.Equal(set.Owner.At)
 		})
+	case assistantwire.FeishuUploadImage:
+		if len(a.Data) == 0 {
+			return nil, errors.New("feishu.upload_image: image data is required")
+		}
+		if len(a.Data) > botcard.MaxUploadImageBytes {
+			return nil, fmt.Errorf("%w: exceeds %d MiB", botcard.ErrTooLarge, botcard.MaxUploadImageBytes>>20)
+		}
+		if _, _, ok := botcard.DetectImageMIME(a.Data); !ok {
+			return nil, errors.New("feishu.upload_image: unsupported image format")
+		}
+		key, err := api.UploadImage(ctx, a.Name, a.Data)
+		if err != nil {
+			return nil, feishuCoded(err)
+		}
+		return map[string]any{"image_key": key}, nil
 	}
 	return nil, fmt.Errorf("app %s has no method %s", assistantwire.AppFeishu, method)
 }
@@ -427,6 +443,9 @@ func (h *Manager) feishuResource(ctx context.Context, method string, a feishuCal
 		// The inline check already has the bytes: save those, rather than asking Feishu for the resource again.
 		// The former save call checked the bot again. Keep that gate if it was switched off or paired anew while reading.
 		if !current() {
+			if a.Bot != "" {
+				return nil, h.extraBotDenied(ctx)
+			}
 			return nil, &rpc.Error{Code: assistantwire.CodeFeishuSave, Message: errBotOff.Error()}
 		}
 		m := h.localMachine(a.MachineID)
@@ -439,40 +458,23 @@ func (h *Manager) feishuResource(ctx context.Context, method string, a feishuCal
 			return nil, &rpc.Error{Code: assistantwire.CodeFeishuSave, Message: err.Error()}
 		}
 		return map[string]any{"path": path, "mime": mime, "name": name}, nil
-	case assistantwire.FeishuSave:
-		m := h.localMachine(a.MachineID)
-		if m == nil {
-			return nil, noDevice(a.MachineID)
-		}
-		data, _, err := api.Resource(ctx, a.MessageID, a.Key, a.Kind, botFileMax)
-		if errors.Is(err, botcard.ErrTooLarge) {
-			return map[string]any{"too_large": true}, nil // the rest of the message still goes
-		}
-		if err != nil {
-			return nil, err
-		}
-		if a.Bot != "" && !current() {
-			return nil, errBotOff
-		}
-		path, err := h.uploadBytes(ctx, m, firstNonEmpty(a.Name, a.Key), data)
-		return map[string]any{"path": path}, err
-	case assistantwire.FeishuUploadImage:
-		if len(a.Data) == 0 {
-			return nil, errors.New("feishu.upload_image: image data is required")
-		}
-		if len(a.Data) > botcard.MaxUploadImageBytes {
-			return nil, fmt.Errorf("%w: exceeds %d MiB", botcard.ErrTooLarge, botcard.MaxUploadImageBytes>>20)
-		}
-		if _, _, ok := botcard.DetectImageMIME(a.Data); !ok {
-			return nil, errors.New("feishu.upload_image: unsupported image format")
-		}
-		key, err := api.UploadImage(ctx, a.Name, a.Data)
-		if err != nil {
-			return nil, feishuCoded(err)
-		}
-		return map[string]any{"image_key": key}, nil
 	}
-	return nil, fmt.Errorf("app %s has no method %s", assistantwire.AppFeishu, method)
+	m := h.localMachine(a.MachineID)
+	if m == nil {
+		return nil, noDevice(a.MachineID)
+	}
+	data, _, err := api.Resource(ctx, a.MessageID, a.Key, a.Kind, botFileMax)
+	if errors.Is(err, botcard.ErrTooLarge) {
+		return map[string]any{"too_large": true}, nil // the rest of the message still goes
+	}
+	if err != nil {
+		return nil, err
+	}
+	if a.Bot != "" && !current() {
+		return nil, h.extraBotDenied(ctx)
+	}
+	path, err := h.uploadBytes(ctx, m, firstNonEmpty(a.Name, a.Key), data)
+	return map[string]any{"path": path}, err
 }
 
 func botImageName(key, mime string) string {

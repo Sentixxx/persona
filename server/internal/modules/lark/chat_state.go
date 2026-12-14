@@ -381,30 +381,39 @@ func pruneBotThreads(threads map[string]*botThread, now time.Time) {
 
 // feishuStatus is the bot as the hub has it now (feishu.status): on and paired, its switches.
 func (s core) feishuStatus(ctx context.Context) (FeishuStatus, error) {
+	st, _, err := s.feishuStatusChecked(ctx)
+	return st, err
+}
+
+func (s core) feishuStatusChecked(ctx context.Context) (FeishuStatus, bool, error) {
 	var st FeishuStatus
 	if err := s.appCall(ctx, assistantwire.FeishuStatusGet, map[string]any{}, &st); err != nil {
-		return FeishuStatus{}, err
+		return FeishuStatus{}, false, err
 	}
 	b := s.fbot()
 	b.mu.Lock()
 	b.status, b.statusAt = &st, time.Now()
 	b.mu.Unlock()
-	s.feishuReconcile(st)
+	ok := s.feishuReconcile(st)
 	s.resumeForwards(st)
-	return st, nil
+	return st, ok, nil
 }
 
 // feishuReconcile starts the chat afresh when the bot was paired with someone else, paired again or unpaired since
 // the state was written (the hub's feishu.owner may have come while the assistant was away): back to the main
 // conversation, no threads, no cards, nothing waiting. A state from before pairings were recorded takes the one now.
-func (s core) feishuReconcile(st FeishuStatus) {
+func (s core) feishuReconcile(st FeishuStatus) bool {
 	key := pairingKey(st)
 	b := s.fbot()
 	b.mu.Lock()
 	s.loadBotLocked(context.Background())
-	if !b.loaded || b.st.Pairing != nil && *b.st.Pairing == key {
+	if !b.loaded {
 		b.mu.Unlock()
-		return
+		return false
+	}
+	if b.st.Pairing != nil && *b.st.Pairing == key {
+		b.mu.Unlock()
+		return true
 	}
 	fresh := b.st.Pairing != nil // nil: recorded for the first time, the state stays
 	if fresh {
@@ -418,6 +427,7 @@ func (s core) feishuReconcile(st FeishuStatus) {
 		s.logf("bots: the bot's pairing changed: the chat starts afresh")
 		s.h.ForgetTurns()
 	}
+	return true
 }
 
 func pairingKey(st FeishuStatus) string {

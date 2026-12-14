@@ -300,6 +300,7 @@ type FeishuMessage struct {
 	Event   json.RawMessage `json:"event"`
 	Action  string          `json:"action,omitempty"`
 	Bot     string          `json:"bot,omitempty"`
+	Grant   string          `json:"grant,omitempty"`
 	Project string          `json:"project,omitempty"`
 	// From says where the hub took the message from when it is not the owner's private chat or a topic of a group the
 	// owner opted in: FeishuFromElsewhere is the owner's "@bot /ai …" in a group that is not opted in (#6146), the only

@@ -36,12 +36,17 @@ func (live *extraBotRuntime) allows(method string, params feishuCallParams, chat
 	return false
 }
 
+func (h *Manager) extraBotDenied(ctx context.Context) error {
+	return &rpc.Error{Code: assistantwire.CodeChatDenied, Message: i18n.T(h.botLang(ctx), "hub-bots.extra_denied")}
+}
+
 func (h *Manager) extraFeishuCall(ctx context.Context, method string, params feishuCallParams) (any, error) {
 	h.bots.mu.Lock()
 	live := h.extraBots.live[params.Bot]
-	if live == nil || live.set.Owner == nil || !live.set.Enabled || live.ctx.Err() != nil || live.delivery.Err() != nil {
+	if live == nil || live.set.Owner == nil || !live.set.Enabled || live.ctx.Err() != nil || live.delivery.Err() != nil ||
+		params.Grant != live.set.grant() {
 		h.bots.mu.Unlock()
-		return nil, errBotOff
+		return nil, h.extraBotDenied(ctx)
 	}
 	owner, delivery, api := live.set.Owner, live.delivery, live.api
 	chat := firstNonEmpty(params.ChatID, owner.ChatID)
@@ -51,9 +56,10 @@ func (h *Manager) extraFeishuCall(ctx context.Context, method string, params fei
 	defer cancel()
 	currentLocked := func() bool {
 		return h.extraBots.live[params.Bot] == live && live.delivery == delivery && delivery.Err() == nil &&
-			live.set.Enabled && live.set.Owner != nil && live.set.Owner.OpenID == owner.OpenID && live.set.Owner.At.Equal(owner.At)
+			live.set.Enabled && live.set.grant() == params.Grant
 	}
 	var read []botcard.Item
+	var lookupErr error
 	verifyMessage := func(id string) bool {
 		if id == "" {
 			return true
@@ -64,7 +70,14 @@ func (h *Manager) extraFeishuCall(ctx context.Context, method string, params fei
 		h.bots.mu.Unlock()
 		items, err := api.Message(callCtx, id)
 		h.bots.mu.Lock()
-		if err != nil || !currentLocked() || callCtx.Err() != nil || !slices.ContainsFunc(items, func(item botcard.Item) bool {
+		if !currentLocked() {
+			return false
+		}
+		if err != nil {
+			lookupErr = err
+			return false
+		}
+		if callCtx.Err() != nil || !slices.ContainsFunc(items, func(item botcard.Item) bool {
 			return item.MessageID == id && item.ChatID == chat && !item.Deleted
 		}) {
 			return false
@@ -77,11 +90,18 @@ func (h *Manager) extraFeishuCall(ctx context.Context, method string, params fei
 	}
 	allowed := live.allows(method, params, chat) && verifyMessage(params.ReplyTo) && verifyMessage(params.MessageID)
 	h.bots.mu.Unlock()
+	if delivery.Err() != nil {
+		return nil, h.extraBotDenied(ctx)
+	}
+	if lookupErr != nil && !botcard.MessageGone(lookupErr) {
+		h.logf("bots[%s]: message lookup: %s", params.Bot, live.scrub(lookupErr.Error()))
+		return nil, &rpc.Error{Code: assistantwire.CodeTryAgain, Message: i18n.T(h.botLang(ctx), "hub-bots.extra_request_failed")}
+	}
 	if err := callCtx.Err(); err != nil {
 		return nil, err
 	}
 	if !allowed {
-		return nil, &rpc.Error{Code: assistantwire.CodeChatDenied, Message: i18n.T(h.botLang(ctx), "hub-bots.extra_denied")}
+		return nil, h.extraBotDenied(ctx)
 	}
 	remember := func(message, card, cot string) {
 		h.bots.mu.Lock()
@@ -154,8 +174,8 @@ func (h *Manager) extraFeishuCall(ctx context.Context, method string, params fei
 			return currentLocked()
 		})
 	}
-	if err := delivery.Err(); err != nil {
-		return nil, err
+	if delivery.Err() != nil {
+		return nil, h.extraBotDenied(ctx)
 	}
 	if err := callCtx.Err(); err != nil {
 		return nil, err

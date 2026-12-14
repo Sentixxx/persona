@@ -9,6 +9,8 @@ package assistantwire
 // be refused there). The zero value is the owner's private chat.
 type ChannelTarget struct {
 	Bot      string `json:"bot,omitempty"`
+	Grant    string `json:"grant,omitempty"`
+	ThreadID string `json:"thread_id,omitempty"`
 	ChatID   string
 	InThread bool
 	NoDetour bool

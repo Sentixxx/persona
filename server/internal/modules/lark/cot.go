@@ -175,7 +175,7 @@ func (p *cotProgress) owned() bool { return p.persist != nil }
 func (f feishuSink) cotStart(ctx context.Context, r *channel.Run, p *cotProgress) bool {
 	s := f.s
 	params := map[string]any{"reply_to": r.ReplyTo}
-	to := runTo(s.runExts(r, "bot", "chat", "thread"))
+	to := runTo(s.runExts(r, "bot", "grant", "chat", "thread"))
 	targetParams(to, params)
 	var res struct {
 		CotID     string `json:"cot_id"`

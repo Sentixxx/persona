@@ -115,7 +115,7 @@ func (h *Manager) extraBotMessage(delivery context.Context, live *extraBotRuntim
 	}
 	live.msgChat.put(msg.MessageID, msg.ChatID)
 	h.bots.mu.Unlock()
-	in := assistantwire.FeishuMessage{Bot: set.ID, Project: set.Project, Event: raw}
+	in := assistantwire.FeishuMessage{Bot: set.ID, Grant: set.grant(), Project: set.Project, Event: raw}
 	if err := h.toAssistantSinceContext(delivery, assistantwire.MethodFeishuMessage, in, since); err != nil {
 		if delivery.Err() != nil {
 			return

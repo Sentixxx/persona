@@ -74,7 +74,7 @@ func (client *extraTestClient) Message(ctx context.Context, id string) ([]botcar
 	if client.lookup != nil {
 		return client.lookup(ctx, id)
 	}
-	return nil, errors.New("unknown message")
+	return nil, nil
 }
 
 func (client *extraTestClient) React(context.Context, string, string) (string, error) {
@@ -359,6 +359,11 @@ func TestExtraBotStorageAndPairing(t *testing.T) {
 	}
 }
 
+func extraDenied(err error) bool {
+	var denied *rpc.Error
+	return errors.As(err, &denied) && denied.Code == assistantwire.CodeChatDenied
+}
+
 func TestExtraBotIdentityAndUnpair(t *testing.T) {
 	world := newExtraTestWorld(t)
 	id := world.create(t, "unknown-open-id")
@@ -381,7 +386,7 @@ func TestExtraBotIdentityAndUnpair(t *testing.T) {
 		t.Fatalf("unexpected connection state: %v", status)
 	}
 	raw, _ := json.Marshal(map[string]string{"bot": "missing"})
-	if _, err := world.h.feishuCall(t.Context(), assistantwire.FeishuText, raw); !errors.Is(err, errBotOff) {
+	if _, err := world.h.feishuCall(t.Context(), assistantwire.FeishuText, raw); !extraDenied(err) {
 		t.Fatalf("unknown bot accepted a send: %v", err)
 	}
 	blocked := make(chan struct{})
@@ -391,7 +396,7 @@ func TestExtraBotIdentityAndUnpair(t *testing.T) {
 	}
 	done := live.line
 	world.request(t, "DELETE", "/"+id+"/owner", "", 204)
-	if _, err := world.h.extraFeishuCall(t.Context(), assistantwire.FeishuText, feishuCallParams{Bot: id}); !errors.Is(err, errBotOff) {
+	if _, err := world.h.extraFeishuCall(t.Context(), assistantwire.FeishuText, feishuCallParams{Bot: id}); !extraDenied(err) {
 		t.Fatalf("unpaired bot accepted a send: %v", err)
 	}
 	close(blocked)
@@ -413,6 +418,7 @@ func TestExtraBotReceiptAfterRevocation(t *testing.T) {
 			world.pairExtra(t, id)
 			world.receive(t, id, botMessageEvent("queued", "owner", "text", textContent("hello"), nil))
 			live := world.runtime(id)
+			params := feishuCallParams{Bot: id, Grant: live.set.grant(), ChatID: "oc_p2p", MessageID: "queued", Emoji: "OnIt"}
 			switch action {
 			case "unpair":
 				world.request(t, "DELETE", "/"+id+"/owner", "", 204)
@@ -423,10 +429,74 @@ func TestExtraBotReceiptAfterRevocation(t *testing.T) {
 			case "cancel":
 				live.cancelDelivery()
 			}
-			params := feishuCallParams{Bot: id, ChatID: "oc_p2p", MessageID: "queued", Emoji: "OnIt"}
-			if _, err := world.h.extraFeishuCall(t.Context(), assistantwire.FeishuReact, params); err == nil || live.api.(*extraTestClient).reacted {
+			if _, err := world.h.extraFeishuCall(t.Context(), assistantwire.FeishuReact, params); !extraDenied(err) || live.api.(*extraTestClient).reacted {
 				t.Fatalf("a revoked bot acknowledged a queued message: %v", err)
 			}
+		})
+	}
+}
+
+func TestExtraBotGrantRevokedBeforeLookup(t *testing.T) {
+	for _, change := range []string{"owner", "pairing", "project"} {
+		t.Run(change, func(t *testing.T) {
+			world := newExtraTestWorld(t)
+			id := world.create(t, "first")
+			world.pairExtra(t, id)
+			owner := "owner"
+			receiveGrant := func(message string) string {
+				t.Helper()
+				world.receive(t, id, botMessageEvent(message, owner, "text", textContent("hello"), nil))
+				calls := world.a.got(assistantwire.MethodFeishuMessage)
+				var handoff assistantwire.FeishuMessage
+				if len(calls) == 0 || json.Unmarshal(calls[len(calls)-1], &handoff) != nil {
+					t.Fatal("missing handoff")
+				}
+				if len(handoff.Grant) != 16 || strings.Trim(handoff.Grant, "0123456789abcdef") != "" {
+					t.Errorf("invalid grant %q", handoff.Grant)
+				}
+				return handoff.Grant
+			}
+			old := receiveGrant("old")
+			if change == "project" {
+				world.request(t, "PUT", "/"+id, `{"project":"next"}`, 200)
+			} else {
+				world.request(t, "DELETE", "/"+id+"/owner", "", 204)
+				if change == "owner" {
+					owner = "next-owner"
+				}
+				pair := world.request(t, "POST", "/"+id+"/pair", "", 200)
+				world.receive(t, id, botMessageEvent("pair-again", owner, "text", textContent(pair["code"].(string)), nil))
+			}
+			current := receiveGrant("current")
+			if current == old {
+				t.Error("grant survived a new binding")
+			}
+			client := world.runtime(id).api.(*extraTestClient)
+			before, lookups := len(client.messages()), 0
+			client.lookup = func(_ context.Context, message string) ([]botcard.Item, error) {
+				lookups++
+				return []botcard.Item{{MessageID: message, ChatID: "oc_p2p"}}, nil
+			}
+			for _, grant := range []string{old, ""} {
+				for _, method := range []string{assistantwire.FeishuReact, assistantwire.FeishuPost} {
+					params := map[string]string{"bot": id, "grant": grant, "chat_id": "oc_p2p"}
+					if method == assistantwire.FeishuReact {
+						params["message_id"] = "old"
+					} else {
+						params["reply_to"], params["card"] = "old", "{}"
+					}
+					raw, _ := json.Marshal(params)
+					_, err := world.h.feishuCall(t.Context(), method, raw)
+					var denied *rpc.Error
+					if !errors.As(err, &denied) || denied.Code != assistantwire.CodeChatDenied {
+						t.Errorf("stale %s: %v", method, err)
+					}
+				}
+			}
+			if lookups != 0 || client.reacted || len(client.messages()) != before {
+				t.Errorf("stale requests reached the platform: %d lookups, reacted=%v, sent=%v", lookups, client.reacted, client.messages())
+			}
+			world.feishu(t, assistantwire.FeishuText, map[string]any{"bot": id, "grant": current, "reply_to": "current", "text": "answer"})
 		})
 	}
 }
@@ -438,7 +508,9 @@ func TestExtraBotCancelsInFlightReplies(t *testing.T) {
 			id := world.create(t, "first")
 			world.pairExtra(t, id)
 			world.receive(t, id, botMessageEvent("parent", "owner", "text", textContent("hello"), nil))
-			client := world.runtime(id).api.(*extraTestClient)
+			live := world.runtime(id)
+			client := live.api.(*extraTestClient)
+			grant := live.set.grant()
 			before := len(client.messages())
 			entered := make(chan struct{})
 			client.reply = func(ctx context.Context, typ string) error {
@@ -463,7 +535,7 @@ func TestExtraBotCancelsInFlightReplies(t *testing.T) {
 			result := make(chan error, 1)
 			go func() {
 				_, err := world.h.extraFeishuCall(t.Context(), assistantwire.FeishuPost,
-					feishuCallParams{Bot: id, ReplyTo: "parent", Card: "{}", Fallback: "answer"})
+					feishuCallParams{Bot: id, Grant: grant, ReplyTo: "parent", Card: "{}", Fallback: "answer"})
 				result <- err
 			}()
 			select {
@@ -481,10 +553,40 @@ func TestExtraBotCancelsInFlightReplies(t *testing.T) {
 			default:
 				world.request(t, "DELETE", "/"+id, "", 204)
 			}
-			if err := <-result; !errors.Is(err, context.Canceled) || len(client.messages()) != before {
+			if err := <-result; !extraDenied(err) || len(client.messages()) != before {
 				t.Fatalf("reply survived revocation: %v, sent %v", err, client.messages())
 			}
 		})
+	}
+}
+
+func TestExtraBotLookupRetry(t *testing.T) {
+	world := newExtraTestWorld(t)
+	id := world.create(t, "first")
+	world.pairExtra(t, id)
+	live := world.runtime(id)
+	client := live.api.(*extraTestClient)
+	failures := []error{errors.New(extraTestSecret), &botcard.APIError{Code: 429}, &botcard.APIError{Code: 503}, context.DeadlineExceeded}
+	attempts := 0
+	client.lookup = func(_ context.Context, message string) ([]botcard.Item, error) {
+		attempts++
+		if attempts <= len(failures) {
+			return nil, failures[attempts-1]
+		}
+		return []botcard.Item{{MessageID: message, ChatID: "group"}}, nil
+	}
+	params := feishuCallParams{Bot: id, Grant: live.set.grant(), ChatID: "group", ReplyTo: "old", Card: "{}"}
+	for range failures {
+		_, err := world.h.extraFeishuCall(t.Context(), assistantwire.FeishuPost, params)
+		var retry *rpc.Error
+		if !errors.As(err, &retry) || retry.Code != assistantwire.CodeTryAgain || strings.Contains(err.Error(), extraTestSecret) ||
+			live.msgChat.m["old"] != "" || len(client.messages()) != 1 {
+			t.Errorf("lookup %d: %v, cache=%v, sends=%v", attempts, err, live.msgChat.m, client.messages())
+		}
+	}
+	if _, err := world.h.extraFeishuCall(t.Context(), assistantwire.FeishuPost, params); err != nil ||
+		attempts != len(failures)+1 || live.msgChat.m["old"] != "group" || len(client.messages()) != 2 {
+		t.Fatalf("retry failed: %v, cache=%v, sends=%v", err, live.msgChat.m, client.messages())
 	}
 }
 
@@ -503,23 +605,26 @@ func TestExtraBotRestoresMessageOwnership(t *testing.T) {
 		case "forward":
 			return []botcard.Item{{MessageID: "child", ChatID: "group"}}, nil
 		case "missing":
-			return nil, errors.New("not found")
+			return nil, nil
+		case "deleted":
+			return []botcard.Item{{MessageID: message, ChatID: "group", Deleted: true}}, nil
+		case "withdrawn":
+			return nil, &botcard.APIError{Code: 230011}
 		}
 		return []botcard.Item{{MessageID: message, ChatID: "group"}}, nil
 	}
 	call := func(method string, params feishuCallParams, allowed bool) {
 		t.Helper()
-		params.Bot = id
+		params.Bot, params.Grant = id, live.set.grant()
 		_, err := world.h.extraFeishuCall(t.Context(), method, params)
-		var denied *rpc.Error
-		if allowed && err != nil || !allowed && (!errors.As(err, &denied) || denied.Code != assistantwire.CodeChatDenied) {
+		if allowed && err != nil || !allowed && !extraDenied(err) {
 			t.Errorf("%s %+v: allowed=%t, got %v", method, params, allowed, err)
 		}
 	}
 	call(assistantwire.FeishuText, feishuCallParams{ChatID: "group"}, false)
 	call(assistantwire.FeishuReact, feishuCallParams{ChatID: "group", MessageID: "unseen"}, false)
 	call(assistantwire.FeishuText, feishuCallParams{ChatID: live.set.Owner.ChatID, Text: "direct"}, true)
-	for _, reply := range []string{"wrong", "forward", "missing"} {
+	for _, reply := range []string{"wrong", "forward", "missing", "deleted", "withdrawn"} {
 		call(assistantwire.FeishuText, feishuCallParams{ChatID: "group", ReplyTo: reply}, false)
 	}
 	call(assistantwire.FeishuText, feishuCallParams{ChatID: "group"}, false)
@@ -555,8 +660,9 @@ func TestExtraBotUnpairedDuringDownload(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	result, err := world.h.extraFeishuCall(ctx, assistantwire.FeishuResource, feishuCallParams{Bot: id, MessageID: "photo", Kind: "image"})
-	if !errors.Is(err, context.Canceled) || ctx.Err() != nil || result != nil {
+	params := feishuCallParams{Bot: id, Grant: world.runtime(id).set.grant(), MessageID: "photo", Kind: "image"}
+	result, err := world.h.extraFeishuCall(ctx, assistantwire.FeishuResource, params)
+	if !extraDenied(err) || ctx.Err() != nil || result != nil {
 		t.Fatalf("download returned data after unpair: %v, %v", result, err)
 	}
 }
@@ -577,7 +683,8 @@ func TestExtraBotUnpairedDuringLookup(t *testing.T) {
 	defer cancel()
 	result := make(chan error, 1)
 	go func() {
-		_, err := world.h.extraFeishuCall(ctx, assistantwire.FeishuText, feishuCallParams{Bot: id, ChatID: "group", ReplyTo: "old"})
+		params := feishuCallParams{Bot: id, Grant: live.set.grant(), ChatID: "group", ReplyTo: "old"}
+		_, err := world.h.extraFeishuCall(ctx, assistantwire.FeishuText, params)
 		result <- err
 	}()
 	select {
@@ -588,7 +695,7 @@ func TestExtraBotUnpairedDuringLookup(t *testing.T) {
 		t.Fatal("lookup did not start")
 	}
 	world.request(t, "DELETE", "/"+id+"/owner", "", 204)
-	if err := <-result; !errors.Is(err, context.Canceled) || ctx.Err() != nil || len(client.messages()) != 1 || len(live.msgChat.m) != 0 {
+	if err := <-result; !extraDenied(err) || ctx.Err() != nil || len(client.messages()) != 1 || len(live.msgChat.m) != 0 {
 		t.Fatalf("lookup outlived pairing or held the bot lock: %v, %v", err, live.msgChat.m)
 	}
 }
@@ -745,9 +852,10 @@ func TestExtraBotOwnerAndOutbound(t *testing.T) {
 	if ids := world.handed(); !slices.Equal(ids, []string{"one", "two", "group-id"}) {
 		t.Fatalf("unexpected deliveries %v", ids)
 	}
+	grant := world.runtime(first).set.grant()
 	for _, raw := range world.a.got(assistantwire.MethodFeishuMessage) {
 		var message assistantwire.FeishuMessage
-		if err := json.Unmarshal(raw, &message); err != nil || message.Bot != first || message.Project != "work" || message.Action != "" {
+		if err := json.Unmarshal(raw, &message); err != nil || message.Bot != first || message.Grant != grant || message.Project != "work" || message.Action != "" {
 			t.Fatalf("unexpected handoff: %+v", message)
 		}
 	}
@@ -755,8 +863,8 @@ func TestExtraBotOwnerAndOutbound(t *testing.T) {
 	if sent := client.messages(); len(sent) != 2 {
 		t.Fatalf("expected one pairing note and one refusal, got %v", sent)
 	}
-	world.feishu(t, assistantwire.FeishuPost, map[string]any{"bot": first, "chat_id": "group", "reply_to": "group-id", "card": "{}"})
-	world.feishu(t, assistantwire.FeishuText, map[string]any{"bot": first, "text": "direct"})
+	world.feishu(t, assistantwire.FeishuPost, map[string]any{"bot": first, "grant": grant, "chat_id": "group", "reply_to": "group-id", "card": "{}"})
+	world.feishu(t, assistantwire.FeishuText, map[string]any{"bot": first, "grant": grant, "text": "direct"})
 	world.feishu(t, assistantwire.FeishuText, map[string]any{"text": "primary"})
 	if sent := client.messages(); len(sent) != 4 || !strings.HasPrefix(sent[2], "group-id ") || !strings.HasPrefix(sent[3], "oc_p2p ") ||
 		len(primary.messages()) != 1 || !strings.HasPrefix(primary.messages()[0], "primary-chat ") {
@@ -767,16 +875,16 @@ func TestExtraBotOwnerAndOutbound(t *testing.T) {
 		{"bot": first, "reply_to": "group-id"}, {"bot": first, "chat_id": "group", "reply_to": "other"},
 		{"bot": first, "guest": "guest"}, {"bot": first, "handoff": "handoff"},
 	} {
+		params["grant"] = world.runtime(params["bot"]).set.grant()
 		raw, _ := json.Marshal(params)
 		_, err := world.h.feishuCall(t.Context(), assistantwire.FeishuText, raw)
-		var denied *rpc.Error
-		if !errors.As(err, &denied) || denied.Code != assistantwire.CodeChatDenied {
+		if !extraDenied(err) {
 			t.Fatalf("unexpected result for %v: %v", params, err)
 		}
 	}
 	world.request(t, "DELETE", "/"+first+"/owner", "", 204)
 	raw, _ := json.Marshal(map[string]string{"bot": first})
-	if _, err := world.h.feishuCall(t.Context(), assistantwire.FeishuText, raw); !errors.Is(err, errBotOff) {
+	if _, err := world.h.feishuCall(t.Context(), assistantwire.FeishuText, raw); !extraDenied(err) {
 		t.Fatalf("sent after unpair: %v", err)
 	}
 	world.mu.Lock()
