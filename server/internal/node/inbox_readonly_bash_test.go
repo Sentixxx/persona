@@ -1314,6 +1314,26 @@ func TestInboxReadOnlyBashJQEnvFilterFalsePositives(t *testing.T) {
 	}
 }
 
+func TestInboxReadOnlyBashChecksumFlagsAndRedirects(t *testing.T) {
+	node, home := testNode(t)
+	for _, command := range []string{"shasum --algorithm 256 README.md", "sha256sum README.md 2>/dev/null"} {
+		if !node.inboxLocalReadOnlyBash(command, home, home, proto.AssistantLark{}, larkVerdict{}) {
+			t.Errorf("rejected %q", command)
+		}
+	}
+	for _, command := range []string{
+		"sha256sum --algorithm README.md", "md5sum --algorithm README.md", "shasum --algorithm",
+		"sha256sum --check sums.txt", "shasum -c sums.txt", "sha256sum .env",
+		"sha1sum README.md", "sha512sum README.md", "expand README.md", "unexpand README.md",
+		"echo hello", "true", "false", "ls 2>>/dev/null", "ls >|/dev/null", "ls &>>/dev/null",
+		"ls 3>/dev/null", "ls >>out.txt", "ls >|out.txt", "ls &>>out.txt",
+	} {
+		if node.inboxLocalReadOnlyBash(command, home, home, proto.AssistantLark{}, larkVerdict{}) {
+			t.Errorf("unexpected approval of %q", command)
+		}
+	}
+}
+
 func TestInboxReadOnlyBashGitTagBranchAndInspectionSubcommands(t *testing.T) {
 	needsLarkGate(t)
 	f := newInboxReadOnlyFixture(t, true, proto.ModeDefault)

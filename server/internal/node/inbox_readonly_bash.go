@@ -1174,14 +1174,15 @@ func (n *Node) inboxCheckRealpathReadlink(cmd string, args []string, baseCwd str
 
 func (n *Node) inboxCheckChecksum(cmd string, args []string, baseCwd string) bool {
 	shortVal := ""
+	longFlags := map[string]bool{
+		"--binary": false, "--text": false, "--tag": false, "--zero": false,
+	}
 	if cmd == "shasum" {
 		shortVal = "a"
+		longFlags["--algorithm"] = true
 	}
 	// Deliberately excludes -c / --check because a checksum manifest file can name arbitrary secret paths.
-	return n.inboxCheckFileReader(args, baseCwd, "btz", shortVal, map[string]bool{
-		"--binary": false, "--text": false, "--tag": false, "--zero": false,
-		"--algorithm": cmd == "shasum",
-	}, false, false)
+	return n.inboxCheckFileReader(args, baseCwd, "btz", shortVal, longFlags, false, false)
 }
 
 func (n *Node) inboxCheckDiff(args []string, baseCwd string) bool {
