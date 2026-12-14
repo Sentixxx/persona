@@ -39,7 +39,7 @@ func (n *Node) oldCodexTranscriptIn(id string, pass *codexListPass) string {
 	var homes []string
 	skippedUnavailable := false
 	for _, configured := range cfg.Homes {
-		home := canonicalCodexHome(configured, n.home)
+		home := canonicalCodexHomeIn(configured, n.home, pass)
 		if home == "" || home == cfg.LegacyHome {
 			continue
 		}

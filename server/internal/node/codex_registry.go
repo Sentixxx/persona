@@ -133,11 +133,15 @@ func codexResolvedEndpoint(home, endpoint string) string {
 // (Codex not used yet when the node starts) canonicalizes the same as it will once it does, so LegacyHome, fixed on
 // the first configure, still equals that home in Homes later under a linked ancestor (macOS's /var, a linked /home).
 func canonicalCodexHome(home, base string) string {
+	return canonicalCodexHomeIn(home, base, nil)
+}
+
+func canonicalCodexHomeIn(home, base string, pass *codexListPass) string {
 	p := proto.ExpandHome(home, base)
 	if !filepath.IsAbs(p) {
 		return ""
 	}
-	return realPath(filepath.Clean(p))
+	return pass.realPath(filepath.Clean(p))
 }
 
 func codexSourceID(home, raw, legacy string) string {
@@ -409,6 +413,10 @@ func (n *Node) discoverCodex() {
 	// unrelated transcript directory is opened. An inherited pane variable on
 	// an app-server subprocess must not override its terminal client.
 	found := scan()
+	paths := newCodexListPass()
+	resolveHome := func(home string) string {
+		return canonicalCodexHomeIn(firstNonEmpty(home, n.codexHome()), n.home, paths)
+	}
 	byPane := map[string]string{}
 	byPanePID := map[string]int{}
 	byPanePIDStart := map[string]string{}
@@ -416,7 +424,7 @@ func (n *Node) discoverCodex() {
 		if n.herdrSessionBlocked(p.herdrSession) {
 			continue
 		}
-		home := canonicalCodexHome(firstNonEmpty(p.home, n.codexHome()), n.home)
+		home := resolveHome(p.home)
 		if home == "" {
 			continue
 		}
@@ -470,7 +478,7 @@ func (n *Node) discoverCodex() {
 		if n.herdrSessionBlocked(p.herdrSession) {
 			continue
 		}
-		home := canonicalCodexHome(firstNonEmpty(p.home, n.codexHome()), n.home)
+		home := resolveHome(p.home)
 		if home != "" && p.endpoint == "stdio://" {
 			stdioHomes[home] = true
 		}
@@ -484,7 +492,7 @@ func (n *Node) discoverCodex() {
 			if p.endpoint != "" {
 				holder = codexHolderAppServer
 			}
-			home := canonicalCodexHome(firstNonEmpty(p.home, n.codexHome()), n.home)
+			home := resolveHome(p.home)
 			sharedEndpoint := codexResolvedEndpoint(home, p.endpoint)
 			canQuit := p.endpoint == "" && runtime.GOOS != "windows" && p.hasTakeoverTerminal()
 			for _, path := range paths {
@@ -524,7 +532,7 @@ func (n *Node) discoverCodex() {
 		if n.herdrSessionBlocked(p.herdrSession) {
 			continue
 		}
-		home := canonicalCodexHome(firstNonEmpty(p.home, n.codexHome()), n.home)
+		home := resolveHome(p.home)
 		if home == "" {
 			continue
 		}
@@ -780,6 +788,8 @@ type codexListPass struct {
 	// agentKinds maps a session id listed in this pass to its row's agent kind. Transcript lookup uses it to skip a TRAE
 	// probe for a row sessionListIn already knows belongs to another agent. Nil/untagged ids keep the probe.
 	agentKinds map[string]string
+	// agyMetas holds compact-first CLI metadata by conversation, including misses, for this rebuild.
+	agyMetas map[string]agyMetaResult
 	// liveClaudes holds a single liveClaudes() scan for the whole pass so decorateIn and claudeSessions
 	// do not re-glob and re-stat every sessions/<pid>.json for each row in the list (#19312).
 	liveClaudesSet bool
@@ -971,7 +981,7 @@ func (p *codexListPass) desktopRunning(n *Node, home string) bool {
 		}
 	}
 	n.codices.mu.Lock()
-	run := n.codices.desktopHomes[canonicalCodexHome(home, n.home)]
+	run := n.codices.desktopHomes[canonicalCodexHomeIn(home, n.home, p)]
 	n.codices.mu.Unlock()
 	if p != nil {
 		if p.desktopRun == nil {
