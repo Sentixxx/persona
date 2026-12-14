@@ -354,14 +354,32 @@ func (l *Layer) AgentDone(to assistantwire.SessionRef, view func(context.Context
 	}
 	// A normal completion (not failed, blocked, or asking the owner) stays off the bot DM by default
 	// so routine background completions do not drown out interruptions; when opted in via agent_done
-	// it joins the window's digest card.
+	// it joins the window's digest card. It also closes any open blocked-card episode so a later
+	// block starts a fresh card.
 	if !v.Failed && !v.Blocked && !v.AwaitsReply {
+		l.blocks.retire(to)
 		if !f.AgentDone {
 			return
 		}
 		l.digestAgentDone(ctx, to, v)
 		return
 	}
+	// A genuine failure must never be coalesced or delayed: post the red card immediately and close
+	// the session's waiting-card episode.
+	if v.Failed {
+		l.blocks.retire(to)
+		l.postAgentDoneCard(ctx, to, v)
+		return
+	}
+	// Blocked / awaiting-reply endings repeat for a stuck supervisor: identical repeats edit one
+	// card in place; the first and any changed state post immediately.
+	l.blocks.wait(ctx, to, v)
+}
+
+// postAgentDoneCard sends the ordinary full agent_done card immediately and binds its reply thread.
+// Failures use this helper; the coalescer keeps its own post path so it can retain the returned card ID.
+func (l *Layer) postAgentDoneCard(ctx context.Context, to assistantwire.SessionRef, v assistantwire.LarkAgentDone) {
+	s := l.chat()
 	card, fallback := agentDoneCard(s.botLang(ctx), v, s.openButton(ctx, to.MachineID, to.SessionID))
 	mid, err := s.botPost(ctx, "", card, fallback)
 	if err != nil {

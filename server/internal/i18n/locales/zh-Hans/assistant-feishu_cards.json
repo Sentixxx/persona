@@ -86,6 +86,7 @@
   "agent_tag_blocked": "受阻",
   "agent_tag_failed": "中断",
   "agent_done_more": "展开全文",
+  "agent_done_repeated": "相同状态已出现 {count} 次，本卡片已就地更新为最新内容。",
   "tag_notice": "通知",
   "tag_todo": "待办",
   "tag_question": "提问",

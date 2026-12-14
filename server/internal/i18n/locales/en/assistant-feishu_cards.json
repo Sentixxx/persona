@@ -86,6 +86,7 @@
   "agent_tag_blocked": "Blocked",
   "agent_tag_failed": "Interrupted",
   "agent_done_more": "The rest",
+  "agent_done_repeated": "Same state seen {count} times; this card is updated in place with the latest.",
   "tag_notice": "Notice",
   "tag_todo": "To-do",
   "tag_question": "Question",

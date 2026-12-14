@@ -241,6 +241,9 @@ type Layer struct {
 	// per-conversation scheduled-task digest coalescer (Feishu-PR1). Both share keyedCoalescer.
 	done  *keyedCoalescer[agentDigestEntry]
 	tasks *keyedCoalescer[taskDigestEntry]
+	// blocks coalesces repeated identical Blocked/AwaitsReply agent_done cards into one editable
+	// per-session card (the highest-ROI Feishu noise path).
+	blocks *blockCoalescer
 }
 
 // New is the layer of one manager's host.
@@ -248,6 +251,7 @@ func New(h Host) *Layer {
 	l := &Layer{h: h, turns: newTurns(h)}
 	l.done = newKeyedCoalescer[agentDigestEntry](digestWindow, digestRenotify, digestMost, agentDigestDriver{l: l})
 	l.tasks = newKeyedCoalescer[taskDigestEntry](digestWindow, digestRenotify, digestMost, taskDigestDriver{l: l})
+	l.blocks = newBlockCoalescer(l)
 	// Same turn replayed (mirror retry/redrive) counts once per task window via turn.Turn.
 	l.tasks.dedupKey = func(e taskDigestEntry) string { return e.turnID }
 	return l
