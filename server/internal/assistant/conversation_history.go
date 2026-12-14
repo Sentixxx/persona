@@ -638,7 +638,7 @@ func (s *Service) historyPage(ctx context.Context, st conversationHistoryStore, 
 	}
 	items := make([]proto.Item, 0, len(windowRows))
 	for _, row := range windowRows {
-		if !p.LazyImages && row.Item.Image != nil && !row.Complete {
+		if histguard.NeedsLiveImageHydration(h.SessionID, p.LazyImages, row.Complete, row.SourceBytes, conversationlog.MaxItemBytes, row.Item) {
 			return nil, false
 		}
 		items = append(items, historyItem(row, h))

@@ -380,6 +380,8 @@ func (n *Node) continueInRuntime(ctx context.Context, id, text string, images []
 	if len(images) > 0 {
 		sendParams["images"] = images
 	}
+	n.invalidateRuntimeReadFlights(id)
+	defer n.invalidateRuntimeReadFlights(id)
 	err := h.peer.Call(cctx, "session.send", sendParams, nil)
 	if err != nil {
 		if !isRPCError(err) {
