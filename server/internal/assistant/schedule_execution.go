@@ -415,6 +415,9 @@ var errTaskEditGone = i18n.Err("assistant-schedule.gone")
 
 // taskEditConfig keeps the fields that identify the edit's validated configuration and authorization.
 func taskEditConfig(t Task) Task {
+	if len(t.Tags) == 0 {
+		t.Tags = nil
+	}
 	t.RunMachineID, t.RunSessionID, t.RunLauncher, t.RunExecution = "", "", "", nil
 	t.LastRun, t.StatusRun = time.Time{}, time.Time{}
 	t.LastSessionID, t.LastStatus, t.LastError = "", "", ""

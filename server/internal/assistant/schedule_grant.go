@@ -66,6 +66,14 @@ func (t Task) grantBasis(binding ...ModelBinding) string {
 		raw, _ := json.Marshal(binding[0])
 		parts = append(parts, "model", string(raw))
 	}
+	tags, err := normalizeTaskTags(t.Tags)
+	if err != nil {
+		return ""
+	}
+	if len(tags) != 0 {
+		raw, _ := json.Marshal(tags)
+		parts = append(parts, "task_tags:"+string(raw))
+	}
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	return hex.EncodeToString(sum[:])
 }
@@ -84,7 +92,7 @@ func (t Task) liveGrant(basis ...string) *StartGrant {
 		want = basis[0]
 	}
 	g := t.StartGrant
-	if g == nil || len(g.Kinds) == 0 || g.Basis != want {
+	if g == nil || want == "" || len(g.Kinds) == 0 || g.Basis != want {
 		return nil
 	}
 	return g
@@ -110,6 +118,9 @@ func dropEditedTaskGrants(previous, tasks []Task) {
 // legacy hash and inheritance; configured tasks bind to the effective execution configuration.
 // Unlike resolveModel(task.ID), this accepts the already-locked task without reacquiring the schedule lock.
 func (s *Service) taskGrantBasis(ctx context.Context, t Task) (string, error) {
+	if _, err := normalizeTaskTags(t.Tags); err != nil {
+		return "", err
+	}
 	record, err := s.modelRecord(ctx, "task."+t.ID)
 	if err != nil {
 		return "", err

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -1274,5 +1275,229 @@ func TestUpgradeDefaultRoutines(t *testing.T) {
 	var saved []Task
 	if _, err := store.Setting(context.Background(), tasksKey, &saved); err != nil || len(saved) != 1 || saved[0].Prompt != prompts.RenderMorningRoutine() {
 		t.Fatalf("saved: %+v %v", saved, err)
+	}
+}
+
+func TestTaskTagsNormalization(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		in, want []string
+		invalid  bool
+	}{
+		{"missing", nil, []string{}, false},
+		{"trim and deduplicate", []string{" work ", "", "巡检", "work", "Work", "  "}, []string{"work", "巡检", "Work"}, false},
+		{"unicode boundary", []string{strings.Repeat("巡", 64)}, []string{strings.Repeat("巡", 64)}, false},
+		{"too long", []string{strings.Repeat("巡", 65)}, nil, true},
+		{"too many", strings.Fields("a b c d e f g h i j k l m n o p q"), nil, true},
+		{"count after normalization", strings.Fields("a b c d e f g h i j k l m n o p p p"), strings.Fields("a b c d e f g h i j k l m n o p"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := normalizeTaskTags(tc.in)
+			if (err != nil) != tc.invalid || !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got %v, %v; want %v (invalid %v)", got, err, tc.want, tc.invalid)
+			}
+		})
+	}
+}
+
+func TestTaskTagsSparseEdit(t *testing.T) {
+	old := Task{Title: "Daily", Prompt: "Summarize", Repeat: repeatDaily, Time: "09:00", Tags: []string{"work"}}
+	for _, tc := range []struct {
+		body string
+		want []string
+	}{
+		{`{"title":"Changed"}`, []string{"work"}},
+		{`{"tags":[]}`, []string{}},
+		{`{"tags":null}`, []string{}},
+		{`{"tags":[" news ","news"]}`, []string{"news"}},
+	} {
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(tc.body), &raw); err != nil {
+			t.Fatal(err)
+		}
+		in, err := decodeTaskEdit(raw, old)
+		if err != nil {
+			t.Fatal(err)
+		}
+		updated := editTask(old, in, time.Unix(1800000000, 0))
+		if err := checkTask(&updated, time.Unix(1800000000, 0)); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(updated.Tags, tc.want) {
+			t.Fatalf("%s: got %v", tc.body, updated.Tags)
+		}
+		if old.Tags[0] != "work" {
+			t.Fatal("edit mutated stored tags")
+		}
+	}
+}
+
+func TestTaskTagsRoutes(t *testing.T) {
+	store := &memStore{}
+	tasks := []Task{
+		{ID: "tagged", Title: "Tagged", Prompt: "Summarize", Repeat: repeatDaily, Time: "09:00", Tags: []string{"work"}},
+		{ID: "legacy", Title: "Legacy", Prompt: "Summarize", Repeat: repeatDaily, Time: "09:00"},
+	}
+	if err := store.PutSetting(t.Context(), tasksKey, tasks); err != nil {
+		t.Fatal(err)
+	}
+	hub := newFakeHub().withMachine()
+	hub.ownModels = true
+	service := newServiceOn(t, hub, store)
+	const path = "/api/v1/assistant/tasks"
+	for _, tc := range []struct {
+		query string
+		count int
+	}{{"", 2}, {"?tag=work", 1}, {"?tag=missing", 0}, {"?tag=%20work%20", 1}, {"?tag=Work", 0}} {
+		response := channelAPIRequest(t, service, http.MethodGet, path+tc.query, "full", "")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: %s", tc.query, response.Body.String())
+		}
+		var body struct {
+			Tasks []Task `json:"tasks"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if len(body.Tasks) != tc.count {
+			t.Fatalf("%s: %s", tc.query, response.Body.String())
+		}
+		for _, task := range body.Tasks {
+			if task.Tags == nil {
+				t.Fatal("legacy tags must be an empty array")
+			}
+		}
+	}
+	for _, tc := range []struct {
+		body   string
+		status int
+		want   []string
+	}{
+		{`{"tags":[" updated ","updated"]}`, http.StatusOK, []string{"updated"}},
+		{`{"tags":[]}`, http.StatusOK, []string{}},
+		{`{"tags":"invalid"}`, http.StatusBadRequest, []string{}},
+		{`{"tags":["` + strings.Repeat("x", 65) + `"]}`, http.StatusBadRequest, []string{}},
+		{`{"tags":["updated"]}`, http.StatusOK, []string{"updated"}},
+		{`{"title":"Metadata edit"}`, http.StatusOK, []string{"updated"}},
+	} {
+		response := channelAPIRequest(t, service, http.MethodPut, path+"/tagged", "full", tc.body)
+		if response.Code != tc.status {
+			t.Fatalf("%s: %d %s", tc.body, response.Code, response.Body.String())
+		}
+		var stored []Task
+		if _, err := store.Setting(t.Context(), tasksKey, &stored); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(stored[0].Tags, tc.want) {
+			t.Fatalf("%s: stored tags %v", tc.body, stored[0].Tags)
+		}
+	}
+	create := channelAPIRequest(t, service, http.MethodPost, path, "full", `{"title":"New task","prompt":"Summarize","repeat":"daily","time":"09:00","tags":[" new ","new"]}`)
+	if create.Code != http.StatusOK {
+		t.Fatalf("create: %d %s", create.Code, create.Body.String())
+	}
+	var created struct {
+		Task Task `json:"task"`
+	}
+	if err := json.Unmarshal(create.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(created.Task.Tags, []string{"new"}) {
+		t.Fatalf("created tags %v", created.Task.Tags)
+	}
+}
+
+func TestTaskTagsDefinition(t *testing.T) {
+	old := Task{ID: "daily", Title: "Daily", Prompt: "Summarize"}
+	old.StartGrant = &StartGrant{Basis: old.grantBasis(), Kinds: []string{"machine|repo|edit"}}
+	edited := old
+	edited.Tags = []string{}
+	if edited.grantBasis() != old.grantBasis() || edited.liveGrant() == nil {
+		t.Fatal("empty tags changed legacy definition")
+	}
+	draft := old
+	if err := mergeTaskEditRuntime(&draft, old, edited); err != nil || taskInputEditNeedsValidation(old, edited) {
+		t.Fatalf("empty tags changed legacy edit checks: %v", err)
+	}
+	edited.Tags = []string{"work"}
+	if err := mergeTaskEditRuntime(&draft, old, edited); !errors.Is(err, errModelConflict) {
+		t.Fatalf("stale edit overwrote a tag change: %v", err)
+	}
+	if edited.grantBasis() == old.grantBasis() || edited.liveGrant() != nil {
+		t.Fatal("tag-only edit ignored")
+	}
+	canonical := edited.grantBasis()
+	edited.Tags = []string{" work ", "work", ""}
+	if edited.grantBasis() != canonical {
+		t.Fatal("grant signed before normalization")
+	}
+	tasks := []Task{edited}
+	dropEditedTaskGrants([]Task{old}, tasks)
+	if tasks[0].StartGrant != nil {
+		t.Fatal("tag change retained the old grant")
+	}
+}
+
+func TestRoutinePauseWithTagsRequiresConsent(t *testing.T) {
+	for _, tc := range []struct {
+		name, extra string
+		want        error
+	}{
+		{"pure pause", "", errScheduleSave},
+		{"replace tags", `,"tags":["new"]`, errTaskSelectionsOwner},
+		{"clear tags", `,"tags":[]`, errTaskSelectionsOwner},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &scheduleWriteStore{Store: &memStore{}}
+			old := Task{ID: "daily", Title: "Daily", Prompt: "Summarize", PromptSelections: true, Repeat: repeatDaily, Time: "09:00", Enabled: true, Tags: []string{"old"}}
+			if err := store.PutSetting(t.Context(), tasksKey, []Task{old}); err != nil {
+				t.Fatal(err)
+			}
+			hub := newFakeHub().withMachine()
+			hub.ownModels = true
+			service := newServiceOn(t, hub, store)
+			store.failWrites(tasksKey)
+			out, err := service.toolScheduleRoutine(t.Context(), "server", "chat", json.RawMessage(`{"id":"daily","enabled":false`+tc.extra+`}`))
+			if !errors.Is(err, tc.want) || out != "" {
+				t.Fatalf("result=%q err=%v, want %v", out, err, tc.want)
+			}
+			var stored []Task
+			if _, err := store.Setting(t.Context(), tasksKey, &stored); err != nil {
+				t.Fatal(err)
+			}
+			if len(stored) != 1 || !stored[0].Enabled || !reflect.DeepEqual(stored[0].Tags, old.Tags) {
+				t.Fatalf("changed without consent: %+v", stored)
+			}
+		})
+	}
+}
+
+func TestTaskTagsTools(t *testing.T) {
+	hub := newFakeHub().withMachine()
+	hub.ownModels = true
+	service := newTestService(t, hub)
+	setTasks(service, Task{ID: "daily", Title: "Daily", Prompt: "Summarize", Repeat: repeatDaily, Time: "09:00", Enabled: true})
+	for _, tc := range []struct {
+		body string
+		want []string
+	}{
+		{`{"id":"daily","tags":[" work ","work"]}`, []string{"work"}},
+		{`{"id":"daily","title":"Review"}`, []string{"work"}},
+		{`{"id":"daily","tags":[]}`, []string{}},
+	} {
+		if _, err := service.toolScheduleRoutine(t.Context(), "server", "chat", json.RawMessage(tc.body)); err != nil {
+			t.Fatal(err)
+		}
+		task, ok := taskByID(service, "daily")
+		if !ok || !reflect.DeepEqual(task.Tags, tc.want) {
+			t.Fatalf("%s: tags %v", tc.body, task.Tags)
+		}
+	}
+	if _, err := service.toolScheduleFollowup(t.Context(), "server", "chat", json.RawMessage(`{"at":"30m","prompt":"Follow up","tags":[" next ","next"]}`)); err != nil {
+		t.Fatal(err)
+	}
+	tasks := service.tasksView(t.Context(), taskTagFilter("next"))
+	if len(tasks) != 1 || !reflect.DeepEqual(tasks[0].Tags, []string{"next"}) {
+		t.Fatalf("follow-up tags: %+v", tasks)
 	}
 }
