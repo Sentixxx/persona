@@ -429,29 +429,21 @@ func TestScheduledProviderRecoveryPendingTransientWakeNeverReplays(t *testing.T)
 // TestScheduledProviderFailureFallbackOnMissingMalformedOrPastMetadata verifies that missing, malformed, past,
 // far-future, or non-provider user-error metadata retains the existing bounded 3-minute fixed-delay fallback.
 func TestScheduledProviderFailureFallbackOnMissingMalformedOrPastMetadata(t *testing.T) {
+	fixed := func(message string) func(time.Time) string {
+		return func(time.Time) string { return message }
+	}
 	for _, tc := range []struct {
 		name      string
 		errText   func(now time.Time) string
 		setupSess func(c *proto.Session, now time.Time)
+		local     bool
 	}{
-		{
-			name: "missing metadata",
-			errText: func(time.Time) string {
-				return "API Error: 503 no eligible upstream"
-			},
-		},
-		{
-			name: "malformed retry-after",
-			errText: func(time.Time) string {
-				return "API Error: 503 Service Unavailable; Retry-After: soon"
-			},
-		},
-		{
-			name: "malformed utc clock",
-			errText: func(time.Time) string {
-				return "API Error: 503 available again at 25:99 UTC"
-			},
-		},
+		{name: "remote connection refusal", errText: fixed("HTTP 502 Bad Gateway: upstream connect error: connection refused")},
+		{name: "local DNS", local: true, errText: fixed("API Error: lookup api.example.com: no such host")},
+		{name: "local proxy", local: true, errText: fixed("API Error: proxyconnect tcp: dial tcp 127.0.0.1:7890: i/o timeout")},
+		{name: "missing metadata", errText: fixed("API Error: 503 no eligible upstream")},
+		{name: "malformed retry-after", errText: fixed("API Error: 503 Service Unavailable; Retry-After: soon")},
+		{name: "malformed utc clock", errText: fixed("API Error: 503 available again at 25:99 UTC")},
 		{
 			name: "past dated utc availability",
 			errText: func(now time.Time) string {
@@ -465,27 +457,18 @@ func TestScheduledProviderFailureFallbackOnMissingMalformedOrPastMetadata(t *tes
 			},
 		},
 		{
-			name: "past structured TurnErrorResetsAt",
-			errText: func(time.Time) string {
-				return "API Error: 503 no eligible upstream"
-			},
+			name:    "past structured TurnErrorResetsAt",
+			errText: fixed("API Error: 503 no eligible upstream"),
 			setupSess: func(c *proto.Session, now time.Time) {
 				past := now.Add(-5 * time.Minute).UTC()
 				c.TurnErrorKind = proto.TurnErrorTransient
 				c.TurnErrorResetsAt = &past
 			},
 		},
+		{name: "far-future corrupt resets_at", errText: fixed(`API Error: 503 {"error":{"resets_at":"2099-01-01T00:00:00Z"}}`)},
 		{
-			name: "far-future corrupt resets_at",
-			errText: func(time.Time) string {
-				return `API Error: 503 {"error":{"resets_at":"2099-01-01T00:00:00Z"}}`
-			},
-		},
-		{
-			name: "user error with retry-after stays on fixed fallback",
-			errText: func(time.Time) string {
-				return "API Error: 401 Unauthorized; Retry-After: 1800"
-			},
+			name:    "user error with retry-after stays on fixed fallback",
+			errText: fixed("API Error: 401 Unauthorized; Retry-After: 1800"),
 			setupSess: func(c *proto.Session, _ time.Time) {
 				c.TurnErrorKind = proto.TurnErrorUser
 			},
@@ -508,8 +491,10 @@ func TestScheduledProviderFailureFallbackOnMissingMalformedOrPastMetadata(t *tes
 				sess := proto.Session{SessionID: "s1", MachineID: "server", Status: proto.StatusWorking, State: proto.StateWorking,
 					Assistant: true, Cwd: "/home/me/.persona/assistant", UpdatedAt: now}
 				f.setSessions("server", sess)
-				s.putWork(context.Background(), db.SessionWork{MachineID: "server", SessionID: "s1", TurnAt: now,
-					Work: proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitTransient, TurnAt: now, At: now}})
+				if !tc.local {
+					s.putWork(context.Background(), db.SessionWork{MachineID: "server", SessionID: "s1", TurnAt: now,
+						Work: proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitTransient, TurnAt: now, At: now}})
+				}
 
 				run := ScheduleRun{RefID: task.ID, Status: runOK, MachineID: "server", SessionID: "s1", Due: now, At: now, of: now}
 				run.ID = s.recordRun(run)
@@ -537,6 +522,17 @@ func TestScheduledProviderFailureFallbackOnMissingMalformedOrPastMetadata(t *tes
 				doc, err := s.readDelayedWaits(context.Background())
 				if err != nil || len(doc.Waits) != 0 {
 					t.Fatalf("unexpected durable delayed wait for fallback case: %+v, err=%v", doc.Waits, err)
+				}
+				if tc.local {
+					select {
+					case <-done:
+					default:
+						t.Fatal("the watcher is waiting for a local network retry")
+					}
+					if f.sent() != 0 || retried(s) {
+						t.Fatal("a local network failure replayed the scheduled prompt")
+					}
+					return
 				}
 
 				// Before 3 minutes: not retried yet.

@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,6 +28,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/modapi"
+	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -3068,7 +3070,7 @@ func (s *Service) watchScheduledRun(run ScheduleRun, t Task, m Device) {
 	case !streak: // the streak notice already said it failed, with this reason
 		s.notifyScheduleFailed(ctx, t, run, &m, text)
 	}
-	if run.Retried {
+	if run.Retried || modelretry.LocalNetworkFailure(cmp.Or(failedSession.TurnError, full)) {
 		return
 	}
 	if s.hasPendingTransientWake(m.ID, run.SessionID) {
@@ -3380,7 +3382,7 @@ func (host scheduledTurnHost) MidTurnTail(ctx context.Context, machine, sid stri
 }
 func (host scheduledTurnHost) TransientRetryPending(ctx context.Context, machine, sid string, session proto.Session) bool {
 	service := host.service
-	if session.Status == proto.StatusOffline || !session.Assistant || !turnErrorTransient(session) || !service.triageSwitches(ctx).transientOn() {
+	if session.Status == proto.StatusOffline || !session.Assistant || !service.transientRetryTurn(ctx, session) {
 		return false
 	}
 	entry, exists := service.workEntry([2]string{machine, sid})

@@ -61,7 +61,7 @@ func containsMarker(text string, markers []string) bool {
 // Temporary requires positive evidence of a recoverable failure. Permanent
 // evidence wins even when an error also quotes an upstream temporary failure.
 func Temporary(text string) bool {
-	return !Permanent(text) && (AccountExhausted(text) || RateLimited(text) || upstreamFailure(text) ||
+	return !Permanent(text) && (AccountExhausted(text) || LocalNetworkFailure(text) || RateLimited(text) || upstreamFailure(text) ||
 		gatewayFailure(text) || containsMarker(text, transientNetworkWords))
 }
 

@@ -694,11 +694,6 @@ func transientError(text string) bool {
 	return modelretry.Temporary(text)
 }
 
-// rateLimitError: a transient error that is a rate limit (429): its "Continue" waits longer (retryBackoff).
-func rateLimitError(text string) bool {
-	return modelretry.RateLimited(text)
-}
-
 func capacityUnavailableTurn(c proto.Session) bool {
 	return sessionTurnErrorCode(c) == proto.TurnErrorCapacityUnavailable
 }
