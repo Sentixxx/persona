@@ -180,7 +180,7 @@ func (out *agyTurnEvidence) noteTurnError(step *agyStep, afterWork bool) {
 // last step: a turn whose input is still the transcript's last step ends on it as on an exported error step, without
 // work. Any other turn is as it was.
 func (out agyTurnEvidence) withScreenError(step agyStep) agyTurnEvidence {
-	if out.inputSeq == 0 || out.lastSeq != out.inputSeq || step.seq <= out.inputSeq || out.turnError != "" {
+	if out.inputSeq == 0 || out.lastSeq != out.inputSeq || step.seq <= out.inputSeq || step.seq-out.inputSeq > agyScreenErrorGap || out.turnError != "" {
 		return out
 	}
 	out.lastSeq = step.seq
