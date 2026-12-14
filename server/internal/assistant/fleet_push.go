@@ -269,6 +269,14 @@ func (s *Service) notifyFinishedNow(machine, id string, gen int, t fleetTimings,
 	if ok && !sess.Assistant && sess.Status != proto.StatusWorking {
 		s.kbAgentDone(machine, sess)
 	}
+	if ok {
+		receiptSeen := sess.Archived || agentState(sess, s.seenAt(machine, id)) == proto.StateIdle
+		receiptSuppressed := s.muted(machine, id) || receiptSeen || s.quietSession(machine, id) ||
+			s.isInboxAgent(id) || s.channelAnsweredPush(id) || chatBridgeFinish(sess) ||
+			(sess.IsAgentIntroduced() && s.hideAgentIntroducedUnread(context.Background()))
+		s.maybeExternalReceipt(context.Background(), machine, id, s.turnsBook().startOf(machine+"/"+id),
+			sess.Status == proto.StatusWorking || backgroundRunning(sess), receiptSuppressed)
+	}
 	if ok && sess.Work != nil && sess.Work.Phase == proto.WorkBlocked && (sess.Work.WakeAt != nil || sess.Work.InteractionID != "") {
 		return // the Agents business goes on with it ("Continue", a wake), or its card already rang
 	}

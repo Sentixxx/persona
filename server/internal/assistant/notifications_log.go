@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/outboundreceipt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -46,6 +48,7 @@ type notificationBook struct {
 	loaded    bool
 	items     []assistantwire.NotificationRecord
 	ackedRuns map[string]time.Time
+	claims    map[string]bool
 }
 
 type notificationEntry struct {
@@ -576,4 +579,80 @@ func (s *Service) ackNotification(w http.ResponseWriter, r *http.Request) {
 	s.notifs.mu.Unlock()
 	s.broadcastEvent(ctx, assistantwire.NotificationsChangedEvent{Type: assistantwire.EventNotificationsChanged})
 	apierr.WriteJSON(w, assistantwire.NotificationAckResponse{Notification: rec})
+}
+
+func (s *Service) claimExternalReceipt(ctx context.Context, id string) bool {
+	book := &s.notifs
+	book.mu.Lock()
+	defer book.mu.Unlock()
+	if id == "" || book.claims[id] || s.loadNotificationsLocked(ctx) != nil {
+		return false
+	}
+	if slices.ContainsFunc(book.items, func(rec assistantwire.NotificationRecord) bool { return string(rec.ID) == id }) {
+		return false
+	}
+	if book.claims == nil {
+		book.claims = make(map[string]bool)
+	}
+	book.claims[id] = true
+	return true
+}
+
+func (s *Service) maybeExternalReceipt(ctx context.Context, machine, session string, turnStart time.Time, running, attentionSuppressed bool) {
+	if running {
+		return
+	}
+	st, ok := s.store().(outboundreceipt.Store)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	records, err := st.Interactions(ctx, machine, session, 100)
+	if err != nil {
+		return
+	}
+	ids := outboundreceipt.InteractionIDs(records)
+	if len(ids) == 0 {
+		return
+	}
+	sends, err := st.SentAsUsersForInteractions(ctx, ids, time.Now().Add(-outboundreceipt.ReceiptLookback))
+	if err != nil {
+		return
+	}
+	var continued map[string]bool
+	if outboundreceipt.HasBefore(records, s.born) {
+		var page struct {
+			Items []proto.Item `json:"items"`
+		}
+		if err := s.call(ctx, machine, DeviceSessionItems, map[string]any{"session_id": session, "turns": 4}, &page); err == nil {
+			continued = outboundreceipt.ContinuationIDs(page.Items, turnStart)
+		}
+	}
+	receipts := outboundreceipt.SelectAll(records, sends, s.born, turnStart, continued, func(id string) bool {
+		return s.claimExternalReceipt(ctx, id)
+	})
+	if len(receipts) == 0 {
+		return
+	}
+	space, _ := s.selfSpace(ctx, session)
+	for _, receipt := range receipts {
+		title, body := outboundreceipt.Text(s.botLang(ctx), receipt.Code, receipt.Title, receipt.Body)
+		if s.exitPolicy(ctx, title+"\n"+body, session, space).Redact {
+			title, body = s.redactedNotice(ctx, s.lang(ctx), space)
+		}
+		level := outboundreceipt.Level(receipt.Code, attentionSuppressed)
+		id := string(receipt.ID)
+		res, err := s.pushResult(withCard(ctx, cardNotifyUser), Notification{ID: id, Subtitle: "Persona", DeviceID: machine,
+			SessionID: session, Title: title, Body: body, Level: level, RelatedKey: id, Track: space})
+		if err != nil {
+			s.logf("assistant: external receipt push failed: %v", err)
+		} else if !attentionSuppressed && !res.Held {
+			s.channelsCopied(machine, session, title, body)
+		}
+		saveCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		s.recordNotification(saveCtx, notificationEntry{id: id, kind: assistantwire.NotificationKindNotifyUser, source: cardNotifyUser,
+			title: title, body: body, machineID: machine, sessionID: session, space: space, held: res.Held, heldReason: res.Reason})
+		stop()
+	}
 }

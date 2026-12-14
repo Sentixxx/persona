@@ -234,6 +234,21 @@ func TestNotificationsLogMergesAndDeduplicatesScheduledRuns(t *testing.T) {
 	}
 }
 
+func TestClaimOnceCoversMemoryAndDurableRecord(t *testing.T) {
+	ctx := t.Context()
+	store := &memStore{}
+	service, _ := newQuietServiceOn(t, store)
+	if !service.claimExternalReceipt(ctx, "ntf_receipt") || service.claimExternalReceipt(ctx, "ntf_receipt") {
+		t.Fatal("same process claimed a receipt twice")
+	}
+	service.recordNotification(ctx, notificationEntry{id: "ntf_receipt", kind: assistantwire.NotificationKindNotifyUser,
+		source: cardNotifyUser, title: "Message sent", at: time.Now()})
+	restarted, _ := newQuietServiceOn(t, store)
+	if restarted.claimExternalReceipt(ctx, "ntf_receipt") {
+		t.Fatal("durable notification record did not suppress a duplicate receipt")
+	}
+}
+
 func TestNotificationsLogFailedLoadDoesNotOverwritePersistedLog(t *testing.T) {
 	hub := newFakeHub()
 	st := &notificationsReadFailStore{}

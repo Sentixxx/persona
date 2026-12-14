@@ -204,6 +204,23 @@ func (d *DB) SentAsUsers(ctx context.Context, before int64, limit int, connector
 const sentAsUsersForArchiveSQL = `SELECT ` + sentAsUserColumns + ` FROM sent_as_user
 	WHERE connector = $1 AND at >= $2 AND at < $3 ORDER BY at, id`
 
+// SentAsUsersForInteractions returns ledger rows whose approved card interaction is one of ids, newest first. The
+// 24-hour caller window uses sent_as_user_at; the JSON interaction id then filters the candidate rows exactly.
+func (d *DB) SentAsUsersForInteractions(ctx context.Context, ids []string, since time.Time) ([]SentAsUser, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	res, err := d.pool.Query(ctx, `SELECT `+sentAsUserColumns+`
+		FROM sent_as_user
+		WHERE at >= $1
+		  AND let_through->>'interaction_id' = ANY($2)
+		ORDER BY id DESC`, since, ids)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(res, func(r pgx.CollectableRow) (SentAsUser, error) { return scanSentAsUser(r) })
+}
+
 // SentAsUsersForArchive reads one connector's ledger in [since, until), oldest first.
 // Archive matching needs every candidate, including recalled messages still present in the archive;
 // the settings page's pagination limit does not apply here.

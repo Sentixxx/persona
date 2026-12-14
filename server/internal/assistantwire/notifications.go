@@ -152,3 +152,11 @@ type NotificationAckRequest struct {
 type NotificationAckResponse struct {
 	Notification NotificationRecord `json:"notification"`
 }
+
+// ExternalReceipt is one deterministic terminal outcome for an owner-resolved outward-write approval.
+type ExternalReceipt struct {
+	ID    NotificationID `json:"id"`
+	Code  string         `json:"code"`
+	Title string         `json:"title"`
+	Body  string         `json:"body"`
+}
