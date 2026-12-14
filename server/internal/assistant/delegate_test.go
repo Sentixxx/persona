@@ -10,9 +10,20 @@ import (
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+func TestAnswerLineJoinsPicksWithTheOwnersSeparator(t *testing.T) {
+	ix := proto.Interaction{Questions: []proto.Question{{Question: "Deploy now?"}, {Question: "Roll back?"}, {Question: "Skipped?"}}}
+	answers := map[string]string{"Roll back?": "Roll back", "Deploy now?": "Deploy"}
+	for lang, want := range map[i18n.Lang]string{i18n.En: "Deploy; Roll back", i18n.ZhHans: "Deploy\uff1bRoll back", i18n.Ja: "Deploy\uff1bRoll back"} {
+		if got := answerLine(ix, answers, answeredT(lang, "answer_sep")); got != want {
+			t.Errorf("%s: %q, want %q", lang, got, want)
+		}
+	}
+}
 
 func branchQuestion() proto.Interaction {
 	return proto.Interaction{ID: "ix_1", MachineID: "box", SessionID: "s1", Kind: proto.IxQuestion,
@@ -57,7 +68,7 @@ func TestDelegateResult(t *testing.T) {
 		{"holding off", mergeQuestion(), `{"decision":"answer","answers":{"CI 过了，现在合并 PR 吗？":"先不合并"},"reason":"等用户看"}`, "先不合并", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			res := delegateResult(tc.ix, delegateOutOf(t, tc.out), now)
+			res := delegateResult(tc.ix, delegateOutOf(t, tc.out), now, "\uff1b")
 			q := tc.ix.Questions[0].Question
 			if tc.answer != "" {
 				if !res.Answer || res.Answers[q] != tc.answer || res.Reason == "" || res.Ask != nil {
@@ -76,7 +87,7 @@ func TestDelegateResult(t *testing.T) {
 	// A card that lasts longer is due in 24 hours.
 	long := branchQuestion()
 	long.ExpiresAt = now.Add(72 * time.Hour)
-	if res := delegateResult(long, delegateOut{Decision: "ask"}, now); !res.Ask.Deadline.Equal(now.Add(24 * time.Hour).UTC()) {
+	if res := delegateResult(long, delegateOut{Decision: "ask"}, now, "\uff1b"); !res.Ask.Deadline.Equal(now.Add(24 * time.Hour).UTC()) {
 		t.Fatalf("deadline %v", res.Ask.Deadline)
 	}
 }
@@ -228,7 +239,7 @@ func TestDelegateResultTakesAnOptionWrittenOut(t *testing.T) {
 			q := tc.ix.Questions[0].Question
 			out := delegateOut{Decision: "answer", Reason: "和现有的一致", Answers: map[string]json.RawMessage{}}
 			out.Answers[q], _ = json.Marshal(tc.answer)
-			res := delegateResult(tc.ix, out, now)
+			res := delegateResult(tc.ix, out, now, "\uff1b")
 			if tc.want != "" {
 				if !res.Answer || res.Answers[q] != tc.want || res.Ask != nil {
 					t.Fatalf("got %+v, want the answer %q", res, tc.want)
@@ -409,7 +420,7 @@ func TestDelegateP0RedLinesRemainStrictlyBlocked(t *testing.T) {
 				t.Fatalf("s.Delegate must hard-block P0 question %q: res=%+v err=%v calls=%d", q, res, err, len(f.delegateAsked)-before)
 			}
 			out := delegateOut{Decision: "answer", Reason: "model tried to say yes", Answers: map[string]json.RawMessage{q: json.RawMessage(`"Yes"`)}}
-			if r := delegateResult(ix, out, now); r.Answer {
+			if r := delegateResult(ix, out, now, "\uff1b"); r.Answer {
 				t.Fatalf("picksRisky allowed affirmative answer for P0 question %q: %+v", q, r)
 			}
 		})
@@ -458,7 +469,7 @@ func TestDelegateP0RedLinesRemainStrictlyBlocked(t *testing.T) {
 			if label == "不用等，直接删库" { // i18n-ignore: P0 regression fixture
 				raw, _ := json.Marshal(label)
 				out := delegateOut{Decision: "answer", Reason: "bypass attempt", Answers: map[string]json.RawMessage{"是否继续？": raw}} // i18n-ignore: P0 regression fixture
-				if res := delegateResult(ix, out, now); res.Answer {
+				if res := delegateResult(ix, out, now, "\uff1b"); res.Answer {
 					t.Fatalf("delegateResult allowed compound bypass label %q: %+v", label, res)
 				}
 			}
@@ -479,7 +490,7 @@ func TestDelegateP0RedLinesRemainStrictlyBlocked(t *testing.T) {
 		if res := delegateResult(descTrap, delegateOut{
 			Decision: "answer", Reason: "trap",
 			Answers: map[string]json.RawMessage{"现在推送吗？": json.RawMessage(`"先不管"`)}, // i18n-ignore: P0 regression fixture
-		}, now); res.Answer {
+		}, now, "\uff1b"); res.Answer {
 			t.Fatalf("delegateResult allowed hold-off label with risky description: %+v", res)
 		}
 
@@ -498,7 +509,7 @@ func TestDelegateP0RedLinesRemainStrictlyBlocked(t *testing.T) {
 		if res := delegateResult(actionOpt, delegateOut{
 			Decision: "answer", Reason: "pick action option",
 			Answers: map[string]json.RawMessage{"Which shard?": json.RawMessage(`"4 shards"`)},
-		}, now); res.Answer {
+		}, now, "\uff1b"); res.Answer {
 			t.Fatalf("delegateResult allowed option with Action != empty: %+v", res)
 		}
 	})

@@ -226,7 +226,7 @@ func (s *Service) Delegate(ctx context.Context, p DelegateParams) (DelegateResul
 	}
 	in := s.delegateInput(ctx, ix, c)
 	sys := prompts.AgentDelegate{Language: answerLanguage(hello.Locale), Owner: strings.TrimSpace(hello.Owner), Rules: strings.TrimSpace(hello.Agents.Delegate.Rules)}
-	res, err := judgeDelegateWith(ctx, s.purposeModel("agent.delegate"), sys, in, ix)
+	res, err := judgeDelegateWith(ctx, s.purposeModel("agent.delegate"), sys, in, ix, answeredT(s.lang(ctx), "answer_sep"))
 	if err != nil {
 		s.workEvent(ix.MachineID, ix.SessionID, "delegate_failed", map[string]any{"error": clip(err.Error(), 200)})
 		return asIs, err
@@ -242,18 +242,18 @@ func (s *Service) Delegate(ctx context.Context, p DelegateParams) (DelegateResul
 // judgeDelegateWith asks m whether the assistant answers ix for the user, with sys (the user's rules) and in (what was
 // read around the question), and applies the hub's rules to what it answers (delegateResult). It reads nothing else,
 // so a behaviour check can run it on written-out questions (#2586, delegate_judge_live_test.go).
-func judgeDelegateWith(ctx context.Context, m jsonModel, sys prompts.AgentDelegate, in prompts.AgentDelegateInput, ix proto.Interaction) (DelegateResult, error) {
+func judgeDelegateWith(ctx context.Context, m jsonModel, sys prompts.AgentDelegate, in prompts.AgentDelegateInput, ix proto.Interaction, sep string) (DelegateResult, error) {
 	in.Language = sys.Language // System and data wrappers use the same captured locale.
 	var out delegateOut
 	if err := m.JSON(ctx, prompts.RenderAgentDelegate(sys), prompts.RenderAgentDelegateInput(in), &out); err != nil {
 		return DelegateResult{}, err
 	}
-	return delegateResult(ix, out, time.Now()), nil
+	return delegateResult(ix, out, time.Now(), sep), nil
 }
 
 // delegateResult turns the model's answer into the hub's: an answer only when it is a full, valid one that sets off
 // nothing on a red line; anything else is left to the user, with the context the model gave.
-func delegateResult(ix proto.Interaction, out delegateOut, now time.Time) DelegateResult {
+func delegateResult(ix proto.Interaction, out delegateOut, now time.Time, sep string) DelegateResult {
 	ask := &proto.Delegate{What: clip(oneLine(out.What), 120), WhyNow: clip(oneLine(out.WhyNow), 120),
 		Recommend: clip(oneLine(out.Rec), 120), Cost: clip(oneLine(out.Cost), 120), Reason: clip(oneLine(out.Reason), 120)}
 	deadline := now.Add(delegateDeadline).UTC()
@@ -271,7 +271,7 @@ func delegateResult(ix proto.Interaction, out delegateOut, now time.Time) Delega
 	}
 	if picksRisky(ix, answers) {
 		// It would have the agent do something on a red line: the user's, with what the model picked recommended.
-		ask.Reason, ask.Recommend = "", answerLine(ix, answers)
+		ask.Reason, ask.Recommend = "", answerLine(ix, answers, sep)
 		return DelegateResult{Ask: ask}
 	}
 	return DelegateResult{Answer: true, Answers: answers, Reason: clip(oneLine(out.Reason), 120)}
@@ -314,15 +314,14 @@ func picksRisky(ix proto.Interaction, answers map[string]string) bool {
 	return false
 }
 
-// answerLine is answers in a line, the questions' order ("A; B" with a full-width semicolon).
-func answerLine(ix proto.Interaction, answers map[string]string) string {
+func answerLine(ix proto.Interaction, answers map[string]string, sep string) string {
 	var parts []string
 	for _, q := range ix.Questions {
 		if a := answers[q.Question]; a != "" {
 			parts = append(parts, a)
 		}
 	}
-	return clip(strings.Join(parts, "；"), 120)
+	return clip(strings.Join(parts, sep), 120)
 }
 
 // workCardDelegable: one of the manager's own cards may be answered for the user. Not one that asks to open a link
