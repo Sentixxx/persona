@@ -239,14 +239,18 @@ func (c *ttsChunker) findCut(s string, eof bool) int {
 	// never inside a word or number (glued ones such as "foo_bar", "2026/12/11" or "me@example.com" included),
 	// never between a word and the symbols stuck to it (an opening bracket or quote, "$" or "#" before
 	// it; a closing bracket or quote or "%" after it) and never inside an emoji sequence. A word in
-	// progress ends the piece before it; else the piece ends before the rune with before set (it then
-	// holds at most its bound), or after it, once what follows the rune has arrived (0: not yet).
+	// progress ends the piece before it (before its glued run, or, when that run starts the piece,
+	// between two of its words); else the piece ends before the rune with before set (it then holds at
+	// most its bound), or after it, once what follows the rune has arrived (0: not yet). Only a single
+	// word longer than the rune cap is cut inside.
 	hardCut := func(i, next int, before bool) int {
 		cut := forwardOverTrailing(s, next)
 		switch {
 		case inWord:
 			if c := backOverLeading(s, gluedWordStart(s, wordStart)); c > 0 {
 				cut = c
+			} else if c := backOverLeading(s, wordStart); c > 0 {
+				cut = c // the glued run starts the piece: end it between two of its words, not inside one
 			}
 		case before && i > 0:
 			if c := backOverLeading(s, i); c > 0 {
