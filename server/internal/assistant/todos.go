@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/task/links/linksstore"
+	"github.com/nwverse/persona/server/internal/assistant/taskstage"
 	"github.com/nwverse/persona/server/internal/assistant/todo/topology"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
@@ -2579,6 +2580,14 @@ func (s *Service) autoDoneTodo(ctx context.Context, id, reason string, work time
 	return ok, nil
 }
 
+func (s *Service) restartVerificationWork(ctx context.Context, id string) {
+	if current, ok := s.todoNow(id); ok && current.Supervision.state(current) == reviewUserCheck {
+		if err := s.reopenTodo(ctx, id); err != nil {
+			s.logf("task %s: restarting personal verification: %v", id, err)
+		}
+	}
+}
+
 // reopenTodo reopens done todo id as the user's PATCH {done: false} does (reopened_at set: the stretch of work before
 // does not close it again). Feedback also restarts an open personal-verification task and invalidates its old Pass.
 func (s *Service) reopenTodo(ctx context.Context, id string) error {
@@ -2596,8 +2605,15 @@ func (s *Service) reopenTodo(ctx context.Context, id string) error {
 	open := false
 	edit := db.TodoEdit{Done: &open}
 	if userCheck {
-		now := time.Now().UTC()
-		edit.RestartWorkAt = &now
+		anchors := []time.Time{cur.Supervision.UpdatedAt}
+		if userCheckAsked(cur) {
+			anchors = append(anchors, cur.Supervision.Reviews[len(cur.Supervision.Reviews)-1].At)
+		}
+		if ask, ok := s.askCopy(id); ok {
+			anchors = append(anchors, ask.AskedAt)
+		}
+		restart := taskstage.RestartWorkTime(time.Now(), anchors...)
+		edit.RestartWorkAt = &restart
 	}
 	_, err := s.editTodo(ctx, id, edit)
 	return err

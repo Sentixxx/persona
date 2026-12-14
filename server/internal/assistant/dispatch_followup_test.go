@@ -102,6 +102,35 @@ func TestUserCheckScopeExpansionRestartsOriginalTask(t *testing.T) {
 	}
 }
 
+func TestUserCheckNewWorkWithdrawsPass(t *testing.T) {
+	for _, kind := range []string{"turn", "estimate"} {
+		t.Run(kind, func(t *testing.T) {
+			service, _, todo := acceptedForUserCheck(t)
+			old := askOf(service, todo.ID)
+			if old == nil {
+				t.Fatal("no personal verification")
+			}
+			if kind == "turn" {
+				agent := todo.Agents[0]
+				service.taskWorking(t.Context(), agent.MachineID, agent.SessionID, startRow{})
+			} else {
+				_, err := service.applyScope(t.Context(), todo, scopeChange{By: todo.Origin, Expect: 47, Why: "Additional checks"})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			current := todoNow(service, todo.ID)
+			if current.DoneAt != nil || current.Supervision.state(current) == reviewUserCheck || current.ReopenedAt == nil ||
+				!current.ReopenedAt.After(old.AskedAt) || current.Agents[0].SessionID != todo.Agents[0].SessionID {
+				t.Fatalf("new work did not restart the original task: %+v", current)
+			}
+			if result, err := service.acceptTry(t.Context(), todo.ID, old.MessageID); err != nil || result.taken {
+				t.Fatalf("old Pass remains usable: %+v %v", result, err)
+			}
+		})
+	}
+}
+
 func TestGoldenDispatchSeparation(t *testing.T) {
 	golden(t, "dispatch_separation", prompts.RenderDispatchSeparation())
 }
