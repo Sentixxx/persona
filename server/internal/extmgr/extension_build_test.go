@@ -410,10 +410,12 @@ func TestTestExtensionHTTPHealthFailures(t *testing.T) {
 	}
 	t.Setenv("PERSONA_LANG", "en")
 
+	// Short enough to keep the subtests quick, long enough for the freshly built extension to start and write its
+	// socket.txt first: a new binary can take more than a few hundred milliseconds to start (macOS scans it).
 	withShortHealthTimeout := func(t *testing.T) {
 		t.Helper()
 		origTimeout, origPoll := testHealthTimeout, testHealthPoll
-		testHealthTimeout = 250 * time.Millisecond
+		testHealthTimeout = 3 * time.Second
 		testHealthPoll = 20 * time.Millisecond
 		t.Cleanup(func() {
 			testHealthTimeout = origTimeout

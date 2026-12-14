@@ -560,7 +560,11 @@ func waitExtensionHealth(ctx context.Context, socketPath string, exited <-chan e
 			lastErr = fmt.Errorf("HTTP %d", res.StatusCode)
 		} else {
 			reqCancel()
-			lastErr = err
+			// A request cut off by the probe's own deadline says nothing new: keep the answer the extension gave
+			// last (an HTTP 503 stays the reason) instead of reporting the deadline.
+			if lastErr == nil || pctx.Err() == nil {
+				lastErr = err
+			}
 		}
 
 		select {
