@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	placementrank "github.com/nwverse/persona/server/internal/assistant/placement"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -335,6 +336,67 @@ func (s *Service) collectMachineSnapshots(ctx context.Context, excludeSpaceSessi
 	return snaps, listed.Complete, len(listed.Others), nil
 }
 
+func (s *Service) machinePlacementRecommendations(ctx context.Context, snaps []machineResourceSnapshot, scoped bool) []assistantwire.MachinePlacementRecommendation {
+	var cfg AdmissionSettings
+	if store := s.store(); store != nil {
+		if _, err := store.Setting(ctx, admissionSettingsKey, &cfg); err != nil {
+			return nil
+		}
+	}
+	now := s.placementNow()
+	inputs := make([]placementrank.RecommendationInput, 0, len(snaps))
+	for _, snap := range snaps {
+		summary := snap.summary
+		id := snap.facts.ID
+		var headroom *assistantwire.MachinePlacementHeadroom
+		var score *placementrank.CandidateScore
+		var exclusions []placementrank.Hit
+		if !summary.Online {
+			exclusions = append(exclusions, placementrank.NewHit(snap.facts.State, nil))
+		} else if facts, managed, why := s.machineFacts(id); !managed {
+			exclusions = append(exclusions, placementrank.NewHit("no_resources", nil))
+		} else if why != nil {
+			exclusions = append(exclusions, placementrank.NewHit(why.Key, why.Args))
+		} else if summary.MemoryAvailableBytes == nil || summary.MemoryTotalBytes == nil {
+			exclusions = append(exclusions, placementrank.NewHit("no_resources", nil))
+		} else {
+			s.placementSched.mu.Lock()
+			for owner, table := range s.placementSched.verdicts {
+				verdict := table[id]
+				if s.placementSched.leases[owner].After(now) && verdict.ExpiresAt.After(now) && verdict.Level == placementMachineVerdictBlocked {
+					exclusions = append(exclusions, placementrank.NewHit("machine_blocked_by_scheduler", nil))
+					break
+				}
+			}
+			s.placementSched.mu.Unlock()
+			s.admission.mu.Lock()
+			claims := s.admission.machineClaims[id]
+			s.admission.mu.Unlock()
+			limits := s.limitsFor(ctx, id, "", "", cfg)
+			if !s.hasExplicitRecommendMinMemory(ctx, id, cfg) {
+				limits.minMemory = max(limits.minMemory, recommendMinMemoryBytes)
+			}
+			var report placement
+			s.machineViolationWith(&report, id, limits, claims)
+			for _, hit := range report.candidate(id).Hits {
+				exclusions = append(exclusions, placementrank.NewHit(hit.Key, hit.Args))
+			}
+			var working int
+			var known bool
+			if scoped {
+				claims = 0
+			} else {
+				working, known = s.workingSessions(id)
+			}
+			count := placementrank.ResolveWorkingCount(summary.WorkingAgents, working, known, facts.claudeProcs, scoped)
+			headroom, score = placementrank.BuildHeadroomAndScore(id, *summary.MemoryAvailableBytes, *summary.MemoryTotalBytes,
+				summary.DiskFreeBytes, summary.DiskTotalBytes, "", count, claims, facts.cores, summary.Load1M)
+		}
+		inputs = append(inputs, placementrank.NewRecommendationInput(id, snap.facts.Name, summary.IsHub, headroom, score, exclusions))
+	}
+	return placementrank.BuildScopedRecommendations(inputs, s.requestCtxLang(ctx), scoped)
+}
+
 func (s *Service) toolMachinesList(ctx context.Context) (string, error) {
 	snaps, complete, excluded, err := s.collectMachineSnapshots(ctx, false)
 	if err != nil {
@@ -344,6 +406,7 @@ func (s *Service) toolMachinesList(ctx context.Context) (string, error) {
 	for _, snap := range snaps {
 		rows = append(rows, snap.facts)
 	}
-	out, err := json.Marshal(map[string]any{"machines": rows, "complete": complete, "excluded_count": excluded})
+	recs := s.machinePlacementRecommendations(ctx, snaps, false)
+	out, err := json.Marshal(map[string]any{"machines": rows, "recommendations": recs, "complete": complete, "excluded_count": excluded})
 	return string(out), err
 }

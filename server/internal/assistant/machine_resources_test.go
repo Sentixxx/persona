@@ -6,12 +6,14 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -122,7 +124,7 @@ func TestMachineResourcesSummaryFieldsAndPrivacy(t *testing.T) {
 	}
 
 	extBody, extOut := get(roleExtension)
-	for _, leak := range []string{"secret-internal-detail", "secret oauth error token", "rate limited", "Private health", "priv-space", "priv-dir", "pub-work"} {
+	for _, leak := range []string{"hidden-peer", "secret-internal-detail", "secret oauth error token", "rate limited", "Private health", "priv-space", "priv-dir", "pub-work"} {
 		if strings.Contains(extBody, leak) {
 			t.Fatalf("machine-resources leaked %q: %s", leak, extBody)
 		}
@@ -133,6 +135,9 @@ func TestMachineResourcesSummaryFieldsAndPrivacy(t *testing.T) {
 	rows, _ := extOut["machines"].([]any)
 	if len(rows) != 5 {
 		t.Fatalf("machines count = %d, want 5", len(rows))
+	}
+	if recs, ok := extOut["recommendations"].([]any); !ok || len(recs) != len(rows) {
+		t.Fatalf("recommendations must cover only visible machines: %s", extBody)
 	}
 	byID := map[string]map[string]any{}
 	for _, item := range rows {
@@ -190,6 +195,95 @@ func TestMachineResourcesSummaryFieldsAndPrivacy(t *testing.T) {
 		if m["id"] == "hub-box" && m["working_agents"] != float64(2) {
 			t.Fatalf("full role hub working_agents = %v, want 2", m["working_agents"])
 		}
+	}
+}
+
+func TestMachineResourcesRecommendationsLeaveAdmissionAndPlacementAlone(t *testing.T) {
+	ctx := context.Background()
+	hub := newFakeHub()
+	hub.ownModels = true
+	hub.devicesFull = true
+	devs := &resourceDevs{fleetDevs: newFleetDevs(), machines: map[string]*proto.Machine{}, samples: map[string]*proto.MetricSample{}}
+	now := time.Now()
+	for _, id := range []string{"ram", "disk", "busy"} {
+		hub.devices = append(hub.devices, Device{ID: id, Name: id, Online: true, Reachable: true})
+		devs.add(id, id)
+		devs.setSessions(id, []proto.Session{})
+		devs.machines[id] = &proto.Machine{System: &proto.System{Cores: 8}}
+		devs.samples[id] = &proto.MetricSample{T: now.Unix(), MemTotal: 32 << 30, MemUsed: 8 << 30, DiskTotal: 128 << 30, DiskUsed: 32 << 30}
+	}
+	devs.samples["ram"].MemTotal = 64 << 30
+	devs.samples["ram"].DiskUsed = 127 << 30
+	global := 937
+	devs.samples["busy"].ClaudeProcs = &global
+	hub.sessions["busy"] = []proto.Session{
+		{SessionID: "public", Status: proto.StatusWorking},
+		{SessionID: "private", Space: SpaceHealth, Status: proto.StatusWorking},
+	}
+	devs.setSessions("busy", hub.sessions["busy"])
+	service := newTestService(t, hub)
+	service.devs = devs
+	service.admission.machineClaims = map[string]int{"busy": 2}
+	service.placementSched.leases = map[string]time.Time{"scheduler": now.Add(time.Hour)}
+	service.placementSched.verdicts = map[string]map[string]placementMachineVerdict{
+		"scheduler": {"ram": {Level: placementMachineVerdictBlocked, ExpiresAt: now.Add(-time.Minute)}},
+	}
+	before := service.rankedAdmissionMachines(ctx, "", nil)
+	if len(before) != 2 || before[0].ID != "ram" || before[1].ID != "disk" {
+		t.Fatalf("unexpected initial admission ranking: %+v", before)
+	}
+	read := func(role string) []assistantwire.MachinePlacementRecommendation {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/assistant/machine-resources", nil)
+		req.Header.Set(RoleHeader, role)
+		service.ServeHTTP(rec, req)
+		var view struct {
+			Recommendations []assistantwire.MachinePlacementRecommendation `json:"recommendations"`
+		}
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &view) != nil || len(view.Recommendations) != 3 {
+			t.Fatalf("role %s: %s", role, rec.Body.String())
+		}
+		return view.Recommendations
+	}
+	for _, role := range []string{roleScoped, roleExtension, roleFull} {
+		rows := read(role)
+		if rows[0].MachineID != "disk" || rows[0].Rank != 1 || rows[1].MachineID != "ram" || rows[1].Rank != 2 {
+			t.Fatalf("disk should influence recommendations only: %+v", rows)
+		}
+		busy := rows[2]
+		if busy.MachineID != "busy" || busy.Eligible || len(busy.Exclusions) != 1 ||
+			busy.Exclusions[0].Key != "assistant-tasks.admission_procs" || busy.Headroom == nil || busy.Headroom.WorkingAgents == nil {
+			t.Fatalf("missing process exclusion: %+v", busy)
+		}
+		args := busy.Exclusions[0].Args
+		if args == nil || args.Limit == "" {
+			t.Fatalf("missing limit: %+v", args)
+		}
+		if role == roleFull {
+			if args.Count == nil || *args.Count != 939 || busy.Headroom.InFlightClaims != 2 {
+				t.Fatalf("full process details: %+v", busy)
+			}
+		} else if args.Count != nil || strings.Contains(busy.Summary, "939") || strings.Contains(busy.Exclusions[0].Reason, "939") ||
+			*busy.Headroom.WorkingAgents != 1 || busy.Headroom.InFlightClaims != 0 {
+			t.Fatalf("private counts in %s view: %+v", role, busy)
+		}
+	}
+	if _, ok := service.placementSched.verdicts["scheduler"]["ram"]; !ok {
+		t.Fatal("view removed an expired verdict")
+	}
+	service.placementSched.verdicts["scheduler"]["ram"] = placementMachineVerdict{
+		Level: placementMachineVerdictBlocked, ExpiresAt: now.Add(time.Hour), Reason: "private reason",
+	}
+	text, err := service.toolMachinesList(ctx)
+	if err != nil || !strings.Contains(text, "machine_blocked_by_scheduler") || strings.Contains(text, "private reason") {
+		t.Fatalf("scheduler exclusion: %s, %v", text, err)
+	}
+	if after := service.rankedAdmissionMachines(ctx, "", nil); !reflect.DeepEqual(before, after) {
+		t.Fatalf("admission ranking changed: %+v -> %+v", before, after)
+	}
+	if len(service.admission.machineClaims) != 1 || service.admission.machineClaims["busy"] != 2 ||
+		service.placementSched.verdicts["scheduler"]["ram"].Reason != "private reason" {
+		t.Fatal("read modified claims or scheduler state")
 	}
 }
 

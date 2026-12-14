@@ -32,6 +32,18 @@ type ResolvedBinding struct {
 	SuggestedModel string                    `json:"suggested_model,omitempty"`
 	ModelEfforts   []string                  `json:"model_efforts,omitempty"`
 	Orchestrator   *proto.OrchestratorConfig `json:"orchestrator,omitempty"`
+	Candidates     []resolvedTierCandidate   `json:"candidates,omitempty"`
+}
+
+type resolvedTierCandidate struct {
+	Launcher     string `json:"launcher"`
+	Provider     string `json:"provider,omitempty"`
+	ProviderName string `json:"provider_name,omitempty"`
+	Model        string `json:"model,omitempty"`
+	ModelName    string `json:"model_name,omitempty"`
+	Effort       string `json:"effort,omitempty"`
+	Speed        string `json:"speed,omitempty"`
+	OriginKind   string `json:"origin_kind,omitempty"`
 }
 
 const (
@@ -756,23 +768,31 @@ func (s *Service) resolveProfileTierBinding(
 	providers []ModelProvider,
 	stored []storedLauncher,
 ) ResolvedBinding {
-	cand := tier.first()
-	binding := ModelBinding{
-		Provider:     launcherProvider(cand.Launcher),
-		Model:        cand.Model,
-		Effort:       cand.Effort,
-		Orchestrator: cand.Orchestrator,
+	var out ResolvedBinding
+	for index, cand := range tier.list() {
+		binding := bindingForTierDisplay(cand)
+		res := s.resolveBindingFacts(ctx, l, "", name, "launcher", "", "",
+			binding, binding, "", true, providers, stored)
+		if res == nil {
+			res = &ResolvedBinding{}
+		}
+		if index == 0 {
+			out = *res
+		}
+		out.Candidates = append(out.Candidates, resolvedTierCandidate{
+			Launcher: cand.Launcher, Provider: res.Provider, ProviderName: res.ProviderName,
+			Model: res.Model, ModelName: res.ModelName, Effort: res.Effort,
+			Speed: cand.Speed, OriginKind: res.OriginKind,
+		})
 	}
-	res := s.resolveBindingFacts(
-		ctx, l,
-		"", name, "launcher", "", "",
-		binding, binding, "",
-		true, providers, stored,
-	)
-	if res == nil {
-		return ResolvedBinding{}
+	return out
+}
+
+func bindingForTierDisplay(cand TierCandidate) ModelBinding {
+	return ModelBinding{
+		Provider: launcherProvider(cand.Launcher), Model: cand.Model,
+		Effort: cand.Effort, Orchestrator: cand.Orchestrator,
 	}
-	return *res
 }
 
 func (s *Service) resolveConcreteModelAndEffort(ctx context.Context, effective ModelBinding, supportsEffort bool, stored []storedLauncher) (model, effort string) {

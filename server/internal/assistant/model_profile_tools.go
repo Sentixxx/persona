@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -364,6 +365,10 @@ func (s *Service) previewTaskTier(ctx context.Context, t *PlanTask) (*tierPick, 
 func (s *Service) modelProfileContext(ctx context.Context) *prompts.SnapshotProfile {
 	s.models.mu.Lock() // the profiles and the state of one switch, not one from either side of it
 	p, active, err := s.activeModelProfile(ctx)
+	if p != nil {
+		cloned := cloneModelProfile(*p)
+		p = &cloned
+	}
 	s.models.mu.Unlock()
 	switch {
 	case err != nil:
@@ -374,10 +379,15 @@ func (s *Service) modelProfileContext(ctx context.Context) *prompts.SnapshotProf
 		return nil
 	}
 	out := &prompts.SnapshotProfile{ID: p.ID, Name: p.Name}
+	if len(p.Tiers) == 0 {
+		return out
+	}
+	stored := s.storedLaunchers(ctx)
 	for _, name := range slices.Sorted(maps.Keys(p.Tiers)) {
 		t := p.Tiers[name]
+		model, effort := s.resolveConcreteModelAndEffort(ctx, bindingForTierDisplay(t.first()), true, stored)
 		// The first candidate, with how many others follow it: the whole list would grow every turn's snapshot.
-		out.Tiers = append(out.Tiers, prompts.SnapshotTier{Name: name, Launcher: t.Launcher, Model: t.Model, Effort: t.Effort, Speed: t.Speed,
+		out.Tiers = append(out.Tiers, prompts.SnapshotTier{Name: name, Launcher: t.Launcher, Model: cmp.Or(model, t.Model), Effort: effort, Speed: t.Speed,
 			PermissionMode: t.PermissionMode, Description: t.Description, More: len(t.list()) - 1, Aliases: t.Aliases})
 	}
 	return out

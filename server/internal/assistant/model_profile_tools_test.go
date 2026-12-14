@@ -464,6 +464,43 @@ func TestStartTierModelIsExplicit(t *testing.T) {
 	}
 }
 
+func TestProfileSnapshotResolvesDisplayOnly(t *testing.T) {
+	service, _, store := modelService(t)
+	ctx := context.Background()
+	putLaunchers(t, service, storedLauncher{ManagedLauncher: proto.ManagedLauncher{
+		Name: "fast", Kind: "api", API: "responses", Model: "gpt-6.2-sol", Effort: "high",
+	}})
+	tier := ModelTier{Launcher: "fast", Candidates: []TierCandidate{
+		{Launcher: "fast"}, {Launcher: "fast", Model: "gpt-5", Effort: "low"},
+	}}
+	profile := ModelProfile{ID: "daily", Name: "Daily", Tiers: map[string]ModelTier{"core": tier}}
+	if err := store.PutSetting(ctx, modelProfilesKey, modelProfiles{Revision: 1, Profiles: []ModelProfile{profile}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutSetting(ctx, modelProfileStateKey, modelProfileState{Active: profile.ID}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := service.modelProfileContext(ctx)
+	if snapshot == nil || len(snapshot.Tiers) != 1 || snapshot.Tiers[0].Model != "gpt-6.2-sol" ||
+		snapshot.Tiers[0].Effort != "high" || snapshot.Tiers[0].More != 1 {
+		t.Fatalf("snapshot = %+v", snapshot)
+	}
+	resolved := profilesOf(t, service).Profiles[0].TiersResolved["core"]
+	if len(resolved.Candidates) != 2 || resolved.Candidates[0].Model != "gpt-6.2-sol" ||
+		resolved.Candidates[1].Model != "gpt-5" || resolved.Candidates[1].Effort != "low" {
+		t.Fatalf("resolved candidates = %+v", resolved.Candidates)
+	}
+	active, _, err := service.activeModelProfile(ctx)
+	if err != nil || active == nil {
+		t.Fatalf("read active profile: %v", err)
+	}
+	raw := active.Tiers["core"]
+	if raw.Model != "" || raw.Effort != "" || len(raw.Candidates) != 2 ||
+		raw.Candidates[0].Model != "" || raw.Candidates[0].Effort != "" || raw.Candidates[1].Model != "gpt-5" {
+		t.Fatalf("display resolution modified the dispatch binding: %+v", raw)
+	}
+}
+
 func TestProfileSnapshotFreshOutsideCache(t *testing.T) {
 	s, _, st := modelService(t)
 	ctx := context.Background()
