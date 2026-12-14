@@ -76,7 +76,19 @@ const (
 // cliErrorLine is agy's streamed error line: a status name, its code and the service's words. Compiled on first use;
 // a contract depends on the standard library only, so not internal/lazyre.
 var cliErrorLine = sync.OnceValue(func() *regexp.Regexp {
-	return regexp.MustCompile(`^⚠ ([A-Z][A-Z_]*) \(code (\d{3})\): ([^\n]+)$`)
+	return regexp.MustCompile(`^⚠\x{FE0F}?\s+([A-Z][A-Z_]*) \(code (\d{3})\): ([^\n]+)$`)
+})
+
+var cliErrorPrefix = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`(?is)^⚠\x{FE0F}?\s+(?:api )?error:\s*(.+)$`)
+})
+
+var cliErrorStreamInterrupted = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`(?is)^(?:⚠\x{FE0F}?\s+)?(api error:\s*the stream was interrupted\b.*|the stream was interrupted\.?(?:\s+please continue\b.*)?)$`)
+})
+
+var cliErrorExecTerminated = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`(?is)^(?:⚠\x{FE0F}?\s+)?(agent execution terminated due to error(?:\.?$|:\s*.+$))`)
 })
 
 var cliVerificationRequiredLine = sync.OnceValue(func() *regexp.Regexp {
@@ -98,15 +110,29 @@ func CLIErrorKind(text string) (kind, words string) {
 	if match := cliVerificationRequiredLine().FindStringSubmatch(trimmed); match != nil {
 		return CLIErrorSignedOut, strings.TrimSpace(match[1])
 	}
-	m := cliErrorLine().FindStringSubmatch(trimmed)
-	if m == nil {
-		return "", ""
+	if match := cliErrorLine().FindStringSubmatch(trimmed); match != nil {
+		return classifyCLIError(match[1], match[2], match[3])
 	}
+	if match := cliErrorStreamInterrupted().FindStringSubmatch(trimmed); match != nil {
+		return CLIErrorOther, strings.TrimSpace(match[1])
+	}
+	if match := cliErrorExecTerminated().FindStringSubmatch(trimmed); match != nil {
+		return CLIErrorOther, strings.TrimSpace(match[1])
+	}
+	if match := cliErrorPrefix().FindStringSubmatch(trimmed); match != nil {
+		return classifyCLIError("", "", match[1])
+	}
+	return "", ""
+}
+
+func classifyCLIError(status, code, words string) (string, string) {
+	words = strings.TrimSpace(words)
+	low := strings.ToLower(words)
 	switch {
-	case m[1] == "RESOURCE_EXHAUSTED", m[2] == "429", strings.Contains(strings.ToLower(m[3]), "quota"):
-		return CLIErrorQuota, m[3]
-	case m[1] == "UNAUTHENTICATED", m[2] == "401", strings.Contains(strings.ToLower(m[3]), "verification required"):
-		return CLIErrorSignedOut, m[3]
+	case status == "RESOURCE_EXHAUSTED", code == "429", strings.Contains(low, "quota"), strings.Contains(low, "resource_exhausted"):
+		return CLIErrorQuota, words
+	case status == "UNAUTHENTICATED", code == "401", strings.Contains(low, "unauthenticated"), strings.Contains(low, "verification required"):
+		return CLIErrorSignedOut, words
 	}
-	return CLIErrorOther, m[3]
+	return CLIErrorOther, words
 }
