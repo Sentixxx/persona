@@ -103,7 +103,7 @@ func (s *Service) createScreenInteraction(machine string, sess proto.Session) {
 		return
 	}
 	text, d, err := s.screenDialog(ctx, machine, sess.SessionID)
-	if err != nil {
+	if err != nil || d == nil && screen.LimitAutoContinue(text) {
 		return
 	}
 	id := "scr_" + machine + "_" + sess.SessionID
@@ -281,9 +281,9 @@ func (s *Service) upgradeScreenCard(machine, session, id string, p *pending) {
 			return
 		}
 		ctx, cancel := context.WithTimeout(runCtx, 5*time.Second)
-		_, d, err := s.screenDialog(ctx, machine, session)
+		text, d, err := s.screenDialog(ctx, machine, session)
 		cancel()
-		if err == nil && d != nil {
+		if err == nil && (d != nil || screen.LimitAutoContinue(text)) {
 			s.fleet.mu.Lock()
 			same := s.fleet.interactions[id] == p
 			if same {
@@ -296,7 +296,9 @@ func (s *Service) upgradeScreenCard(machine, session, id string, p *pending) {
 			s.fleet.mu.Unlock()
 			if same {
 				s.finished(p)
-				s.createScreenInteraction(machine, cur)
+				if d != nil {
+					s.createScreenInteraction(machine, cur)
+				}
 			}
 			return
 		}

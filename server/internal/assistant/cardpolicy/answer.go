@@ -95,7 +95,8 @@ func AnswerRaw(ix proto.Interaction, legacy, structured json.RawMessage) (json.R
 }
 
 // ScreenPick is the option of terminal dialog ix that answers (the dialog's question → a label or a number) or allow
-// name: only an option to pick (not a free-text row, not "Chat about this"), one only.
+// name: only an option to pick (not a free-text row, not "Chat about this", not the usage-limit question's usage
+// credits, which spend the user's money: screen.LimitQuestionSpends), one only.
 func ScreenPick(ix proto.Interaction, answers json.RawMessage, allow *bool) (screen.Option, error) {
 	d := ix.Dialog
 	var choices []string
@@ -143,6 +144,11 @@ func ScreenPick(ix proto.Interaction, answers json.RawMessage, allow *bool) (scr
 			continue
 		}
 		if want == o.Label || want == o.Key || want == o.Key+". "+o.Label || strings.EqualFold(want, o.Label) {
+			if screen.LimitQuestionSpends(d, o) {
+				// Claude Code's usage-limit question stays with the supervisor for its choices that wait; this one
+				// spends the user's money, so it is theirs alone.
+				return screen.Option{}, fmt.Errorf("%q spends the user's money (usage credits): only the user picks it; pick a choice that waits, or hand it to them with ask_escalate", o.Label)
+			}
 			return o, nil
 		}
 	}

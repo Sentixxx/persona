@@ -2,32 +2,19 @@ package node
 
 import (
 	"context"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/screen"
 )
 
 // limitQuestionWait bounds how long a switch waits, once it answered Claude Code's usage-limit question, for the
 // question to go and the agent to be idle.
 const limitQuestionWait = 10 * time.Second
 
-// limitQuestionStop is the first choice Claude Code offers when a turn stops on a subscription usage limit:
-//
-//	What do you want to do?
-//	❯ 1. Stop and wait for limit to reset
-//	  2. Wait here, then continue automatically at <time>
-//	  3. Switch to usage credits
-const limitQuestionStop = "Stop and wait for limit to reset"
-
-// limitQuestionKeys answers that question with its first choice when the screen shows it with that choice selected;
-// nil for any other screen (another dialog, or another choice selected: someone is answering it at the computer).
-func limitQuestionKeys(screen string) []string {
-	for line := range strings.SplitSeq(screen, "\n") {
-		l := strings.TrimSpace(line)
-		if strings.HasPrefix(l, "❯") && strings.Contains(l, limitQuestionStop) {
-			return []string{"enter"}
-		}
+func limitQuestionKeys(text string) []string {
+	if screen.LimitQuestionStopSelected(text) {
+		return []string{"enter"}
 	}
 	return nil
 }
