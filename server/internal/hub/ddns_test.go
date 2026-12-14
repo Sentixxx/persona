@@ -524,3 +524,95 @@ func TestDDNSAlidnsValidationAndErrors(t *testing.T) {
 		t.Fatalf("API error code handling = %v", err)
 	}
 }
+
+func TestDDNSPreservesPublishedFamilyAcrossTransientDrop(t *testing.T) {
+	firstIPv6, nextIPv6 := ddnsTestAddress(11), ddnsTestAddress(12)
+	firstIPv4 := netip.AddrFrom4([4]byte{0xc0, 0, 3, 10}).String()
+	nextIPv4 := netip.AddrFrom4([4]byte{0xc0, 0, 3, 20}).String()
+	for _, provider := range []string{"cloudflare", "alidns", "webhook"} {
+		t.Run(provider, func(t *testing.T) {
+			config := DDNSConfig{Provider: provider, Record: "hub.example.com", ZoneID: "zone", Domain: "example.com", WebhookURL: "https://example.com/hook"}
+			if provider != "webhook" {
+				config.TokenFile = filepath.Join(t.TempDir(), "token")
+				if err := os.WriteFile(config.TokenFile, []byte("akid:aksecret\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			updater := newDDNSUpdater(config, nil, nil)
+			var calls int
+			var snapshots []ddnsAddresses
+			updater.client.Transport = registrationTransport(func(request *http.Request) (*http.Response, error) {
+				calls++
+				response := httptest.NewRecorder()
+				response.Header().Set("Content-Type", "application/json")
+				switch provider {
+				case "cloudflare":
+					if request.Method == http.MethodGet {
+						response.WriteString(`{"success":true,"result":[]}`)
+					} else {
+						response.WriteString(`{"success":true,"result":{}}`)
+					}
+				case "alidns":
+					if request.Header.Get("x-acs-action") == "DescribeSubDomainRecords" {
+						response.WriteString(`{"TotalCount":0,"DomainRecords":{"Record":[]}}`)
+					} else {
+						response.WriteString(`{"RequestId":"r1","RecordId":"rec1"}`)
+					}
+				case "webhook":
+					var body ddnsAddresses
+					if err := json.NewDecoder(request.Body).Decode(&body); err != nil {
+						t.Fatal(err)
+					}
+					snapshots = append(snapshots, body)
+					response.WriteHeader(http.StatusNoContent)
+				}
+				return response.Result(), nil
+			})
+			update := func(ipv4 string, ipv6 netaddr.Addr, wantCalls int) {
+				t.Helper()
+				updater.advertise = nil
+				if ipv4 != "" {
+					updater.advertise = []string{ipv4}
+				}
+				updater.list = func() ([]netaddr.Addr, error) {
+					if !ipv6.IP.IsValid() {
+						return nil, nil
+					}
+					return []netaddr.Addr{ipv6}, nil
+				}
+				if err := updater.update(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if calls != wantCalls {
+					t.Fatalf("addresses %q and %v made %d calls, want %d", ipv4, ipv6.IP, calls, wantCalls)
+				}
+			}
+			if provider == "webhook" {
+				update(firstIPv4, firstIPv6, 1)
+				update("", firstIPv6, 2)
+				update(firstIPv4, firstIPv6, 3)
+				if len(snapshots) != 3 || snapshots[1].IPv4 != "" || snapshots[2].IPv4 != firstIPv4 {
+					t.Fatalf("missing drop or recovery in webhook snapshots: %+v", snapshots)
+				}
+				return
+			}
+			update(firstIPv4, firstIPv6, 4)
+			update("", firstIPv6, 4)
+			if updater.published.IPv4 != firstIPv4 {
+				t.Fatal("transient drop cleared the published IPv4 address")
+			}
+			update(firstIPv4, firstIPv6, 4)
+			update(firstIPv4, netaddr.Addr{}, 4)
+			if updater.published.IPv6 != firstIPv6.IP.String() {
+				t.Fatal("transient drop cleared the published IPv6 address")
+			}
+			update(firstIPv4, firstIPv6, 4)
+			update("", nextIPv6, 6)
+			if updater.published.IPv4 != firstIPv4 {
+				t.Fatal("IPv6 rotation cleared the published IPv4 address")
+			}
+			update(firstIPv4, nextIPv6, 6)
+			update(nextIPv4, nextIPv6, 8)
+		})
+	}
+}

@@ -172,7 +172,7 @@ func (d *ddnsUpdater) update(ctx context.Context) error {
 			break
 		}
 	}
-	if next == d.published || (next.IPv6 == "" && next.IPv4 == "") {
+	if !d.needsPublish(next) {
 		return nil
 	}
 	token, err := ddnsToken(d.cfg.TokenFile, d.cfg.Provider == "cloudflare" || d.cfg.Provider == "alidns")
@@ -184,6 +184,7 @@ func (d *ddnsUpdater) update(ctx context.Context) error {
 		if err := d.request(ctx, http.MethodPost, d.cfg.WebhookURL, token, next, nil); err != nil {
 			return err
 		}
+		d.published = next
 	case "cloudflare":
 		ttl := d.cfg.TTL
 		if ttl == 0 {
@@ -197,6 +198,7 @@ func (d *ddnsUpdater) update(ctx context.Context) error {
 		}); err != nil {
 			return err
 		}
+		d.published.Record = next.Record
 	case "alidns":
 		accessKeyID, accessKeySecret, err := alidnsCredentials(token)
 		if err != nil {
@@ -214,11 +216,28 @@ func (d *ddnsUpdater) update(ctx context.Context) error {
 		}); err != nil {
 			return err
 		}
+		d.published.Record = next.Record
 	default:
 		return errors.New("unsupported DDNS provider")
 	}
-	d.published = next
 	return nil
+}
+
+// needsPublish reports whether next requires contacting the configured provider.
+// Per-family DNS providers never delete a record when one address family drops transiently,
+// so only a non-empty family differing from its last published value (or a new record) needs work.
+func (d *ddnsUpdater) needsPublish(next ddnsAddresses) bool {
+	if next.IPv6 == "" && next.IPv4 == "" {
+		return false
+	}
+	switch d.cfg.Provider {
+	case "cloudflare", "alidns":
+		return d.published.Record != next.Record ||
+			(next.IPv6 != "" && next.IPv6 != d.published.IPv6) ||
+			(next.IPv4 != "" && next.IPv4 != d.published.IPv4)
+	default:
+		return next != d.published
+	}
 }
 
 // publishFamilies remembers each successful family separately so a partial failure is not republished.
