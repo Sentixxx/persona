@@ -73,10 +73,25 @@ var (
 	interruptSettleEvery = 500 * time.Millisecond
 )
 
-// toolAgentInterrupt stops an agent's turn (session.interrupt) and, with then, sends it the new instruction right
-// after: steering instead of agent_send's queueing behind the turn. An agent not working is not stopped; then still
-// goes to it. "Stopped" is said only once the turn has ended: the runtime saw it end (settled), or the agent no longer
-// reads as working; otherwise it says the stop was asked for and the instruction is queued behind the turn (#8097).
+// agentNow re-reads agent c on am after a phone confirmation wait (#10827).
+func agentNow(ctx context.Context, sessions func(context.Context, string) ([]proto.Session, error), am Device, c proto.Session) (proto.Session, error) {
+	list, err := sessions(ctx, am.ID)
+	if err != nil {
+		return c, fmt.Errorf("could not read %s again after the phone: nothing was stopped or sent: %w", agentLabel(c), err)
+	}
+	for _, now := range list {
+		if now.SessionID == c.SessionID {
+			if stoppedAgent(now) {
+				return c, fmt.Errorf("%s stopped while the user was asked: nothing to interrupt, and nothing was sent", agentLabel(now))
+			}
+			return now, nil
+		}
+	}
+	return c, fmt.Errorf("%s is no longer listed on %s: nothing was stopped or sent", agentLabel(c), am.Name)
+}
+
+// toolAgentInterrupt stops an agent's turn (session.interrupt) and, with then, sends it the new instruction right after.
+// "Stopped" is said only once the turn has ended (#8097); idle/done after phone confirmation skips Esc (#10827).
 func (s *Service) toolAgentInterrupt(ctx context.Context, machine, self string, args json.RawMessage) (string, error) {
 	var a struct {
 		Machine   string `json:"machine"`
@@ -94,8 +109,7 @@ func (s *Service) toolAgentInterrupt(ctx context.Context, machine, self string, 
 	}
 	ownedFollowUp := then != "" && s.ensureTodosLoaded(ctx) == nil && s.ownedAgentFollowUp(ctx, machine, self, am, c)
 	if ownedFollowUp {
-		c, err = s.ownedInterruptTarget(ctx, machine, self, am, c)
-		if err != nil {
+		if c, err = s.ownedInterruptTarget(ctx, machine, self, am, c); err != nil {
 			return "", err
 		}
 	} else {
@@ -108,20 +122,24 @@ func (s *Service) toolAgentInterrupt(ctx context.Context, machine, self string, 
 		} else if !ok {
 			return outboundNotDone(outcome, "The user declined on the phone: the agent goes on as it was.", "the agent goes on as it was"), nil
 		}
+		if c, err = agentNow(ctx, s.sessions, am, c); err != nil {
+			return "", err
+		}
 	}
 	// The task assignment can change while the phone is waiting.
 	if err := s.interruptRefusal(ctx, self, am, c, then); err != nil {
 		return "", err
 	}
 	// Only a turn under way is stopped: an agent still starting has none yet (then is queued for it, as agent_send does).
-	working := c.Status == proto.StatusWorking
+	working := c.Status == proto.StatusWorking || !c.Starting && c.Status == proto.StatusUnknown
 	stopped := false // its turn is known to have ended
 	// over: the node found its turn already ended, only its background work keeping it Working (#10828): nothing was
 	// interrupted and that work goes on, so it is not said to have been stopped.
-	over := false
+	over := (c.Status == proto.StatusIdle || c.Status == proto.StatusDone) && backgroundRunning(c)
 	if working {
 		var res struct {
-			Settled bool `json:"settled"`
+			Settled    bool `json:"settled"`
+			NotRunning bool `json:"not_running"`
 		}
 		err := s.call(ctx, am.ID, "session.interrupt", map[string]any{"session_id": c.SessionID}, &res)
 		var re *rpc.Error
@@ -130,16 +148,17 @@ func (s *Service) toolAgentInterrupt(ctx context.Context, machine, self string, 
 			return "", fmt.Errorf("stop: %w", err)
 		}
 		s.logf("agent_interrupt %s on %s (from %s)", short(c.SessionID), am.ID, short(self))
-		stopped = !over && (res.Settled || s.interruptLanded(ctx, am.ID, c.SessionID))
+		working = !res.NotRunning
+		stopped = working && !over && (res.Settled || s.interruptLanded(ctx, am.ID, c.SessionID))
 	}
 	const overSaid = "%s on %s had already ended its turn: nothing was interrupted, and its background work is still running " +
 		"(it can be stopped in the terminal on that computer). Do not tell the user it stopped."
 	if then == "" {
-		if !working {
-			return fmt.Sprintf("%s on %s was not working: nothing to stop.", agentLabel(c), am.Name), nil
-		}
 		if over {
 			return fmt.Sprintf(overSaid, agentLabel(c), am.Name), nil
+		}
+		if !working {
+			return fmt.Sprintf("%s on %s was not working: nothing to stop.", agentLabel(c), am.Name), nil
 		}
 		if !stopped {
 			return fmt.Sprintf("Asked %s on %s to stop, but its turn has not ended yet: it still reads as working after %s. "+
@@ -192,15 +211,15 @@ func (s *Service) toolAgentInterrupt(ctx context.Context, machine, self string, 
 			s.logf("task %s: routed feed: %v", t.ID, err)
 		}
 	}
-	if !working {
-		return fmt.Sprintf("%s on %s was not working: sent the new instruction.", agentLabel(c), am.Name), nil
-	}
 	if over {
 		said := fmt.Sprintf(overSaid, agentLabel(c), am.Name)
 		if sent.Queued {
 			return said + " The new instruction is queued behind what it is doing now and is read when that ends.", nil
 		}
 		return said + " The new instruction was sent.", nil
+	}
+	if !working {
+		return fmt.Sprintf("%s on %s was not working: sent the new instruction.", agentLabel(c), am.Name), nil
 	}
 	if !stopped {
 		return fmt.Sprintf("Asked %s on %s to stop, but its turn has not ended yet (it still reads as working after %s): the new "+

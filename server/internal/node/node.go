@@ -3039,20 +3039,46 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 				return ok(err)
 			}
 		}
+		if err := n.switchingRefusal(p.SessionID); err != nil { // as keys says it, before the turn's state
+			return nil, err
+		}
+		// Resolve once, then judge the agent on that actual route. paneFor may discover a host agent or an outside
+		// tmux Claude that the first lookup did not know; both need the same no-Esc-on-idle guard (#10827).
+		pane, err := n.paneFor(ctx, p.SessionID)
 		over := n.turnOver(p.SessionID) // before the key: the Escape itself may end a turn
-		var qPath string
-		var qStat os.FileInfo
-		if !over {
-			if qPath = n.transcriptPath(p.SessionID); qPath != "" {
-				qStat, _ = os.Stat(qPath)
+		background := over && n.backgroundRuns(p.SessionID)
+		settled := false
+		if err == nil {
+			if a, ok := n.agent(p.SessionID); ok {
+				if a.PaneID != pane {
+					return nil, fmt.Errorf("session %s changed panes before interruption", p.SessionID)
+				}
+				settled = !n.escStops(ctx, p.SessionID, a)
+			} else if c, ok := n.outsideClaude(p.SessionID); ok && outsidePane(c) == pane {
+				settled = !n.outsideEscStops(ctx, pane, c)
+				// There is no host agent for turnOver here: Claude's own idle/shell status proves the foreground is over.
+				// Keep the background-specific result on this route too, instead of reporting plain not_running (#10828).
+				background = settled && n.backgroundRuns(p.SessionID)
 			}
 		}
-		err := n.keys(ctx, p.SessionID, []string{"esc"}, "")
-		if err == nil && over && n.backgroundRuns(p.SessionID) {
-			// The Escape went to an idle prompt and the background work goes on: said, not claimed as an interruption
-			// (#10828). The key is pressed whatever this finds, so a turn that does run is never left running.
-			err = refusal(proto.CodeTurnOverBackground, i18n.T(i18n.From(ctx), "rpc-errors."+proto.CodeTurnOverBackground), nil)
-		} else if err == nil && !over && qPath != "" {
+		if settled {
+			if background {
+				// No Escape goes into a finished turn's box (#10827), but a background command still running is not a
+				// successful interruption either: keep #10828's explicit outcome and terminal recovery instruction.
+				return ok(refusal(proto.CodeTurnOverBackground, i18n.T(i18n.From(ctx), "rpc-errors."+proto.CodeTurnOverBackground), nil))
+			}
+			return map[string]any{"ok": true, "settled": true, "not_running": true}, nil
+		}
+		var qPath string
+		var qStat os.FileInfo
+		if qPath = n.transcriptPath(p.SessionID); qPath != "" {
+			qStat, _ = os.Stat(qPath)
+		}
+		n.dropSuggestion(p.SessionID)
+		if err == nil {
+			err = n.sendKeys(ctx, pane, "esc")
+		}
+		if err == nil && qPath != "" {
 			n.forgetMeta(qPath)
 			n.notifySessionsSoon()
 			if qStat != nil {
