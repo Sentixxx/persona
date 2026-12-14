@@ -109,7 +109,7 @@ func (s *Service) channelProgressTick(id string) {
 			return
 		}
 		if held {
-			if sess, _, err := s.sessionNow(ctx, r.MachineID, r.SessionID); err != nil || !working(sess) {
+			if sess, _, err := s.sessionNow(ctx, r.MachineID, r.SessionID); err != nil || !channel.Working(sess) {
 				return
 			}
 		}
@@ -140,7 +140,7 @@ func (s *Service) channelProgressTick(id string) {
 	// a held run only once its background work starts a turn.
 	if card == "" && held {
 		sess, _, err := s.sessionNow(ctx, r.MachineID, r.SessionID)
-		if err != nil || !working(sess) {
+		if err != nil || !channel.Working(sess) {
 			return // nothing going on to show (a held run waiting on its background work)
 		}
 	}

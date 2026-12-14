@@ -19,35 +19,41 @@ import (
 // status at check time; the run was seen working and has waited past QueuedMost.
 func queuedRunHub(t *testing.T, status string) (*Service, *[]map[string]any, *channel.Run) {
 	t.Helper()
-	f := newFakeHub().withMachine()
-	h := &pagedHub{fakeHub: f, page: 4, full: map[string]string{}, items: []proto.Item{
+	service, hub, sent, run, _ := exampleRunHub(t, 4, 200)
+	hub.items = []proto.Item{
 		{ID: "u1", Seq: 1, Role: "user", Kind: proto.KindText, Text: "上一轮的问题"},
 		{ID: "a2", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "上一轮的收尾话"},
-	}}
+	}
+	hub.setSessions("server", proto.Session{SessionID: "s1", MachineID: "server", Status: status})
+	run.MsgIDs, run.Probe, run.Seen = []string{"wechat-9"}, "全新的排队问题", true
+	run.Started = service.chans.now().Add(-channel.QueuedMost - time.Minute)
+	return service, sent, run
+}
+
+func exampleRunHub(t *testing.T, page, maxText int) (*Service, *pagedHub, *[]map[string]any, *channel.Run, func(time.Duration)) {
+	t.Helper()
+	hub := &pagedHub{fakeHub: newFakeHub().withMachine(), page: page, full: map[string]string{}}
 	var sent []map[string]any
-	f.answerApp(AppChannels, ChannelsList, func(json.RawMessage) (any, error) {
+	hub.answerApp(AppChannels, ChannelsList, func(json.RawMessage) (any, error) {
 		return map[string]any{"channels": []channel.View{{ID: "examplechat", Name: "Example Chat", Kind: channel.KindIM, Source: channel.SourcePlugin,
-			Installed: true, State: channel.StateConnected, Capabilities: channel.Capabilities{MaxText: 200}}}}, nil
+			Installed: true, State: channel.StateConnected, Capabilities: channel.Capabilities{MaxText: maxText}}}}, nil
 	})
-	f.answerApp(AppChannels, ChannelsSend, func(p json.RawMessage) (any, error) {
-		var m map[string]any
-		_ = json.Unmarshal(p, &m)
-		sent = append(sent, m)
+	hub.answerApp(AppChannels, ChannelsSend, func(payload json.RawMessage) (any, error) {
+		var message map[string]any
+		_ = json.Unmarshal(payload, &message)
+		sent = append(sent, message)
 		return map[string]any{}, nil
 	})
-	s := withSettings(t, f, New(Options{Hub: h, Store: func() Store { return &memStore{} }, Logf: testLogf(t)}))
+	service := New(Options{Hub: hub, Store: func() Store { return &memStore{} }, Logf: testLogf(t)})
 	now := time.Date(2026, 11, 6, 10, 0, 0, 0, time.UTC)
-	s.chans.now = func() time.Time { return now }
-	f.setSessions("server", proto.Session{SessionID: "s1", MachineID: "server", Status: status})
-	r := &channel.Run{ID: "examplechat_m9", Channel: "examplechat", MachineID: "server", SessionID: "s1", ReplyTo: "m9",
-		MsgIDs: []string{"wechat-9"}, Probe: "全新的排队问题", Started: now.Add(-channel.QueuedMost - time.Minute), Seen: true}
-	prog := &chanLive{mu: newChanMutex(), checking: newChanMutex(), done: make(chan struct{})}
-	s.chans.mu.Lock()
-	s.loadChannelStateLocked(context.Background())
-	s.chans.st.Runs = append(s.chans.st.Runs, r)
-	s.chans.live = map[string]*chanLive{r.ID: prog}
-	s.chans.mu.Unlock()
-	return s, &sent, r
+	service.chans.now = func() time.Time { return now }
+	run := &channel.Run{ID: "examplechat_m9", Channel: "examplechat", MachineID: "server", SessionID: "s1", ReplyTo: "m9", Started: now.Add(-time.Minute)}
+	service.chans.mu.Lock()
+	defer service.chans.mu.Unlock()
+	service.loadChannelStateLocked(context.Background())
+	service.chans.st.Runs = append(service.chans.st.Runs, run)
+	service.chans.live = map[string]*chanLive{run.ID: {mu: newChanMutex(), checking: newChanMutex(), done: make(chan struct{})}}
+	return service, hub, &sent, run, func(delta time.Duration) { now = now.Add(delta) }
 }
 
 // The previous turn ended leaving its closing words, and the queued message still never showed up
@@ -82,6 +88,31 @@ func TestCheckChannelRunQueuedWhileWorkingKeepsWaiting(t *testing.T) {
 	}
 }
 
+// Done/idle with running compaction is still active: the queued turn's substantive answer can follow it.
+func TestCheckChannelRunQueuedWhileCompactingWaitsThenAnswers(t *testing.T) {
+	s, sent, r := queuedRunHub(t, proto.StatusDone)
+	h := s.hub.(*pagedHub)
+	h.setSessions("server", proto.Session{SessionID: "s1", MachineID: "server", Status: proto.StatusDone, Compaction: &proto.Compaction{State: proto.CompactionRunning}})
+	_, prog := s.channelRunByID(r.ID)
+	s.checkChannelRun(r.ID)
+	if len(*sent) != 0 || len(s.channelRuns("examplechat")) != 1 {
+		t.Fatalf("compacting conversation ended the run: sent %v, runs %+v", *sent, s.channelRuns("examplechat"))
+	}
+	h.items = append(h.items,
+		proto.Item{ID: "u3", Seq: 3, Role: "user", Kind: proto.KindText, Text: "全新的排队问题", ClientMsgID: "wechat-9"},
+		proto.Item{ID: "a4", Seq: 4, Role: "assistant", Kind: proto.KindText, Text: "answer after compaction"})
+	h.setSessions("server", proto.Session{SessionID: "s1", MachineID: "server", Status: proto.StatusDone, Compaction: &proto.Compaction{State: proto.CompactionDone}})
+	s.checkChannelRun(r.ID)
+	if len(*sent) != 1 || (*sent)[0]["text"] != "answer after compaction" || (*sent)[0]["reply_to"] != "m9" || len(s.channelRuns("examplechat")) != 0 {
+		t.Fatalf("answer after compaction = %v, runs %+v", *sent, s.channelRuns("examplechat"))
+	}
+	select {
+	case <-prog.done:
+	default:
+		t.Fatal("the answered run did not close")
+	}
+}
+
 // heldRunHub builds a run that already answered its channel message and was held with background work still running.
 // Its base is the original answer; continuation is the next turn after that answer. The session's WokeByTask and
 // Background fields reflect what the hub reports for that next turn.
@@ -91,41 +122,19 @@ func heldRunHub(t *testing.T, continuation []proto.Item, background int, pageSiz
 	if len(pageSize) > 0 {
 		page = pageSize[0]
 	}
-	f := newFakeHub().withMachine()
-	items := append([]proto.Item{
+	service, hub, sent, run, _ := exampleRunHub(t, page, 200)
+	hub.items = append([]proto.Item{
 		{ID: "u1", Seq: 1, Role: "user", Kind: proto.KindText, Text: "original channel question", ClientMsgID: "examplechat-m9"},
 		{ID: "a2", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "original channel answer"},
 	}, continuation...)
-	h := &pagedHub{fakeHub: f, page: page, full: map[string]string{}, items: items}
-	var sent []map[string]any
-	f.answerApp(AppChannels, ChannelsList, func(json.RawMessage) (any, error) {
-		return map[string]any{"channels": []channel.View{{ID: "examplechat", Name: "Example Chat", Kind: channel.KindIM, Source: channel.SourcePlugin,
-			Installed: true, State: channel.StateConnected, Capabilities: channel.Capabilities{MaxText: 200}}}}, nil
-	})
-	f.answerApp(AppChannels, ChannelsSend, func(p json.RawMessage) (any, error) {
-		var m map[string]any
-		_ = json.Unmarshal(p, &m)
-		sent = append(sent, m)
-		return map[string]any{}, nil
-	})
-	s := withSettings(t, f, New(Options{Hub: h, Store: func() Store { return &memStore{} }, Logf: testLogf(t)}))
-	now := time.Date(2026, 11, 6, 10, 0, 0, 0, time.UTC)
-	s.chans.now = func() time.Time { return now }
 	sess := proto.Session{SessionID: "s1", MachineID: "server", Status: proto.StatusDone,
 		WokeByTask: len(continuation) > 0 && continuation[0].Wake}
 	for range background {
 		sess.Background = append(sess.Background, proto.BackgroundTask{ID: "background-work", Kind: "shell"})
 	}
-	f.setSessions("server", sess)
-	r := &channel.Run{ID: "examplechat_m9", Channel: "examplechat", MachineID: "server", SessionID: "s1", ReplyTo: "m9",
-		Base: 2, Started: now.Add(-time.Minute), Held: true}
-	prog := &chanLive{mu: newChanMutex(), checking: newChanMutex(), done: make(chan struct{})}
-	s.chans.mu.Lock()
-	s.loadChannelStateLocked(context.Background())
-	s.chans.st.Runs = append(s.chans.st.Runs, r)
-	s.chans.live = map[string]*chanLive{r.ID: prog}
-	s.chans.mu.Unlock()
-	return s, &sent, r
+	hub.setSessions("server", sess)
+	run.Base, run.Held = 2, true
+	return service, sent, run
 }
 
 func assertHeldRunFinishedQuietly(t *testing.T, s *Service, sent *[]map[string]any) {
