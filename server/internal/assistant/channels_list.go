@@ -250,6 +250,8 @@ func (r channelRead) targetOverride(v2 bool) *channel.TargetOverride {
 			return &channel.TargetOverride{Mode: channel.TargetOverrideGroupsAndTopics}
 		case channel.ThreadModePerTopic:
 			return &channel.TargetOverride{Mode: channel.TargetOverrideTopics}
+		case channel.ThreadModePerChatAndTopic:
+			return &channel.TargetOverride{Mode: channel.TargetOverrideChatsAndTopics}
 		default:
 			return nil
 		}

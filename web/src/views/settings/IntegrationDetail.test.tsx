@@ -341,6 +341,7 @@ beforeEach(() => {
           ...patch,
           target_override: mode === "per_group_and_topic"
             ? { mode: "groups_and_topics" }
+            : mode === "per_chat_and_topic" ? { mode: "chats_and_topics" }
             : mode === "per_topic" ? { mode: "topics" } : undefined,
         };
         currentChannels[cid] = next;
@@ -1241,6 +1242,20 @@ describe("Composite extension (connector + channel + sectioned config + lifecycl
     expect(currentChannels.larkx_chat).toMatchObject({ thread_idle_hours: 48, thread_mode: "per_topic" });
   });
 
+  it("saves separate chat and topic routing and shows its target override", async () => {
+    act(() => {
+      root.render(<IntegrationDetail target={{ kind: "extension", id: "larkx", manager: "assistant" }} onSettings={vi.fn()} />);
+    });
+    await flush();
+    const option = [...section("channel")!.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((button) =>
+      button.textContent?.includes(t("settings-integrations.thread_mode_chat_topic_title")),
+    )!;
+    await act(async () => option.click());
+    await flush();
+    expect(currentChannels.larkx_chat.thread_mode).toBe("per_chat_and_topic");
+    expect(section("channel")!.textContent).toContain(t("settings-channels.target_override_chats_and_topics"));
+  });
+
   it("saves thread_mode and thread_idle_hours via PUT /api/v1/channels/{id} and sends test messages", async () => {
     act(() => {
       root.render(<IntegrationDetail target={{ kind: "extension", id: "larkx", manager: "assistant" }} onSettings={vi.fn()} />);
@@ -1326,7 +1341,7 @@ describe("Older Hub and legacy extension graceful degradation", () => {
     const ch = section("channel")!;
     expect(ch.textContent).toContain(t("settings-integrations.routing_hub_unsupported"));
     const radios = [...ch.querySelectorAll<HTMLButtonElement>('[data-configuration-field="thread_mode"] [role="radio"]')];
-    expect(radios.length).toBe(3);
+    expect(radios.length).toBe(4);
     // Fieldset is disabled so clicking does not issue an unsupported PUT
     const fieldset = ch.querySelector<HTMLFieldSetElement>('[data-configuration-field="thread_mode"] fieldset');
     expect(fieldset?.disabled).toBe(true);
