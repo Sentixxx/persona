@@ -1,3 +1,4 @@
+import { atOrAfter, buildPromptBlocks, comparableInput, createPromptRetries, EMPTY_RESPONSE, exportedWork, promptWork, PromptSession } from "./prompt-session.js";
 import {
   backgroundWaitTurnIdle,
   BG_WAIT_GRACE_MS,
@@ -18,8 +19,13 @@ import {
 import { fileMtimeMs, historyMs, scanBrainIds } from "./history.js";
 import { createFileVersions } from "./file-versions.js";
  import { coldTailPage, coldTipPage, createColdHistoryCache } from "./cold-history.js"; import { boundedOption, createColdStartGate, DEFAULT_COLD_START_GATE_MS, DEFAULT_SHARED_ADMISSION_WAIT_MS, MAX_COLD_START_GATE_MS, MAX_SHARED_ADMISSION_WAIT_MS, resolveSharedAcpMax } from "./start-gate.js";
-import{createSessionStateStore}from"./session-state.js";import{createSummaryStateStore,isAgentIntroducedHead,isOrcaWorkerHead,subagentParentOf}from"./summary-db.js";import{backgroundRow,backgroundStart,extractBackground}from"./background.js";import{daemonBinary,mcpServers,contextOpening}from"./compat.js";import{contextWrapped,wirePackageName}from"../../runtime-sdk/lib/compat.js";import{createHash,randomBytes}from"node:crypto";import{constants,existsSync,lstatSync,mkdirSync,readFileSync,statSync,writeFileSync}from"node:fs";import{homedir}from"node:os";import{basename,join,resolve}from"node:path";import"node:sqlite";import{setTimeout as delay}from"node:timers/promises";import{pathToFileURL}from"node:url";import{createRuntime,installCurrent,interactionId,isPagePrompt,page,RpcError,snippet,summaryOf,verifyPackage}from"../../runtime-sdk/index.js";import{isAssistantDir}from"../../runtime-sdk/lib/identity.js";import{AgyAcpClient ,sweepOrphanLaunchDirs }from"./acp.js";import{createCompatProbe,incompatibleError}from"./probe.js";import{inspectImage}from"./media-guard.js";import{readMediaImage}from"./media.js";import{discoverModels,EFFORT_SUFFIX,isOrchestratorModel,mapModels}from"./models.js";import{isAuthenticationRequired,isInterruptedErrorText,nativeErrorStep,streamedErrorInfo}from"./errors.js";import{credentialStampReader}from"./sign-in.js";import{quotaFromUsageCli,usageAccountFromQuota}from"./usage.js";import{API_KEY_METHOD,discoverProviderModels,geminiKeyMode,redactLog}from"./provider.js";import{AgyAcpPool,isNativeOAuthChannel,NativeOAuthRecovery,NATIVE_UNSET,normalizeChannel}from"./pool.js";import{isPolicyDir,POLICY_DIR_NAME,policyDirOf,readPolicy,removePolicy,splitPolicy,SUPERVISION_ERROR_CODE,syncPolicy}from"./policy.js";import{buildInboxAgyArgs,GUEST_POLICY_ERROR_CODE,INBOX_ORIGIN,INBOX_PERMISSION_MODES,INBOX_POLICY_ERROR_CODE,isGuestToolAllowed,isInboxOwnStepsReadAllowed,isInboxPersonaMcpAllowed,isInboxPersonaMcpEnvelope,isInboxToolPermissionDenied,isIsolatedPersonaMcpSchemaReadAllowed,normalizeGuestPolicy,normalizeInboxPolicy,removeInboxSettings,SAFE_TOKEN_RE,writeGuestSettings,writeInboxSettings}from"./inbox-policy.js";import{MAX_TRANSCRIPT_CACHE_BYTES,abortErr,beginHighWork,clearPagingBrain,makeWorkCtrl,normalizePriority,pinPagingBrain,promoteWorkCtrl,HUGE_TRANSCRIPT_READ_BYTES,agyModeToPersona,captureTranscriptCursor,cleanAssistantText,cleanUserText,clearCheckpointIndexes,clearExtOutputSizeCache,completedReply,externalOutputMetaOf,finishTurnDuration,forkReplyPosition,forkStepIndex,getCachedTranscriptSteps,getCheckpointIndex,getTranscriptRawCheckpoints,hasCachedItems,hasCachedTranscript,hydrateExternalSizesAsync,hydrateExternalSizesSync,insertTurnDuration,isCompactCommand,isObservedWake,isUpdateStepsTool,itemWeight,LABEL,LIVE_TOOL_USE_ID,mapElicitationAnswer,mapElicitationRequest,mapPermissionToolCall,hasExternalOutput,modelWork,nativeWorking,personaModeToAgy,lookupCachedItem,PREFIX,protectActiveTranscript,protectBrainDir,readCheckpointSliceAsync,readTranscript,readTranscriptAsync,readTranscriptDeltaAsync,readTranscriptDeltaSync,releaseColdTranscriptCaches,rememberObservedWake,RUNTIME,saveCheckpointIndex,captureStepIds,stepWeight,stepsMaxSeq,stepsPrefixMatchesIds,stepsToItems,stepsToItemsAsync,stepsWeightRange,transcriptState,transcriptStateEvidence,transcriptStateFromEvidence,transcriptVersion,touchTranscriptRevision,verifiedTranscriptVersion,workspacePathOf}from"./map.js";const UNKNOWN_MODEL=/\bunknown model\b|\bmodel_not_found\b/i,ACCOUNT_TROUBLE=/\b(?:quota|RESOURCE_EXHAUSTED)\b/i,SIGNED_IN_AGAIN="the Antigravity CLI signed in again",ACCOUNT_TROUBLE_REASON="agy reported a quota or sign-in error",SIGNED_OUT=/\b(?:signed out|logged out|not signed in|not logged in|(?:log|sign)[ -]?in required|please (?:sign|log)[ -]?in|invalid_grant|re-?authenticat\w*|refresh[ _-]?token\b.*\b(?:expired|revoked|invalid)|(?:expired|revoked|invalid) refresh[ _-]?token|revoked\b.*\b(?:log[ -]?in|credentials?))\b/i,AUTO_REFUSAL_NOTICE="agy \u62D2\u7EDD\u4E86 Auto \u6A21\u5F0F\uFF0C\u5DF2\u6539\u7531 Persona \u81EA\u52A8\u6279\u51C6\u6743\u9650\u8BF7\u6C42",AUTO_MODE_REFUSAL=/\bauto(?:\s+mode)?\b.*\b(?:not available|unavailable|unsupported|disabled|not rolled out|sandbox)\b|\b(?:invalid|unknown|unsupported)\s+mode(?:\s*id)?\b/i,AGY_NO_AUTO_MODES=["default","acceptEdits","plan","bypassPermissions"],MODE_NOTICE_STEP="PERSONA_MODE_NOTICE",CONVERSATION_ID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i,HISTORY_EPOCH=".persona-history-epoch",STEERED_INPUTS=".persona-steered-inputs" ,SESSION_MODE=".persona-permission-mode",SESSION_MODEL=".persona-model",PERSONA_DRIVEN=".persona-driven",VALID_MODES=new Set(["default","acceptEdits","plan","auto","bypassPermissions"]),RUNTIME_ID_RE=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/,LAUNCHER_RE=/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/,PREFIX_RE=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,ASSISTANT_FOR_RE=/^[A-Za-z_][A-Za-z0-9_-]*$/,newToken=()=>randomBytes(4).toString("hex");function previewTitle(preview){const line=cleanUserText(preview).split(/\s*\n/)[0];if(/^Content of \S+:$/.test(line)||contextOpening(line))return"";const chars=[...line];return chars.length>60?chars.slice(0,60).join("").trimEnd()+"\u2026":chars.join("")}
-function createAgyRuntime(options={}){const fileVersions=createFileVersions(),runtimeId=typeof options.runtime=="string"&&options.runtime.trim()?options.runtime.trim():RUNTIME;if(!RUNTIME_ID_RE.test(runtimeId))throw new Error("Unsupported Antigravity runtime id");if(options.remoteAgent===!0&&runtimeId===RUNTIME)throw new Error("An Antigravity remote agent needs its own runtime id, never the shared agy one");const launcherName=typeof options.launcher=="string"&&options.launcher.trim()?options.launcher.trim():runtimeId;if(!LAUNCHER_RE.test(launcherName))throw new Error("Unsupported Antigravity launcher name");const displayName=typeof options.displayName=="string"&&options.displayName.trim()?options.displayName.trim():LABEL,prefix=typeof options.prefix=="string"&&options.prefix.trim()?options.prefix.trim():runtimeId===RUNTIME?PREFIX:`${runtimeId}-`;if(!PREFIX_RE.test(prefix))throw new Error("Unsupported Antigravity session prefix");if(options.remoteAgent===!0&&(launcherName===RUNTIME||prefix.startsWith(PREFIX)||PREFIX.startsWith(prefix)))throw new Error("An Antigravity remote agent needs its own launcher and session prefix, never the shared agy ones");const assistantFor=typeof options.assistantFor=="string"?options.assistantFor.trim():"";if(assistantFor&&(!ASSISTANT_FOR_RE.test(assistantFor)||assistantFor===launcherName))throw new Error("Unsupported Antigravity assistant-for launcher");const toPersonaId=rawId=>{const s=String(rawId??"").trim();return s?s.startsWith(prefix)?s:`${prefix}${s}`:""},toAgyId=personaId=>{const s=String(personaId??"").trim();return s.startsWith(prefix)?s.slice(prefix.length):s},home=options.home||homedir(),baseEnv=options.env||process.env,agyDir=options.agyDir||baseEnv.ANTIGRAVITY_CLI_CONFIG_DIR||join(home,".gemini","antigravity-cli"),providerEnv=options.agyDir?{...baseEnv,ANTIGRAVITY_CLI_CONFIG_DIR:agyDir}:baseEnv,acpBaseEnv=options.agyDir?{ANTIGRAVITY_CLI_CONFIG_DIR:agyDir}:void 0,mergeAcpEnv=env=>acpBaseEnv?{...acpBaseEnv,...env||{}}:env,policyRoot=options.policyRoot||join(agyDir,POLICY_DIR_NAME),skipPolicyDir=p=>isPolicyDir(policyRoot,p),personadBin=daemonBinary(home,options);let agyBin=options.agyBin||join(home,".local","bin","agy");const log=redactLog(options.log||(m=>console.error(m)),providerEnv),keyMode=()=>geminiKeyMode({env:providerEnv,agyDir}),listDays=options.listDays??14,maxSessions=options.maxSessions??80,exportPollMs=options.exportPollMs??400,bgWaitGraceMs=Number.isFinite(options.bgWaitGraceMs)?options.bgWaitGraceMs:BG_WAIT_GRACE_MS,quietSettleMs=options.quietSettleMs??6e5,watchPollMs=options.watchPollMs??400,watchIdleMaxMs=Math.max(watchPollMs,options.watchIdleMaxMs??2e3),maxListSummaryBytes=options.maxListSummaryBytes??16*1024*1024,maxListSummaryEntries=options.maxListSummaryEntries??32,scheduleWatch=options.watchTimer?.set??((fn,ms)=>{const t=setTimeout(fn,ms);return t.unref?.(),t}),clearWatch=options.watchTimer?.clear??clearTimeout,exportSettleTimeoutMs=options.exportSettleTimeoutMs??15e3,nativeErrorRetryMs=options.nativeErrorRetryMs??3e4,autonomousIdleMs=options.autonomousIdleMs??3e4,promptRetryDelayMs=options.transient401RetryDelayMs??1500,activeTurns=new Map,selfCancels=new Map,promptTurns=new Map,queuedTurns=new Map,autonomousTurns=new Map,missedWakes=new Map,unexportedTurns=new Map,exportPolls=new Map,sentMsgIds=new Map,sentMsgVersions =new Map,steeredInputs =new Map;let nextTurnSeq=1,listSummaryBytes=0;function sentMsgVersionOf(rawId){return sentMsgVersions.get(rawId)||0}function bumpSentMsgVersion(rawId){const next=sentMsgVersionOf(rawId)+1;for(sentMsgVersions.delete(rawId),sentMsgVersions.set(rawId,next);sentMsgVersions.size>512;)sentMsgVersions.delete(sentMsgVersions.keys().next().value);deleteRollingTail(rawId),deleteListedIncState(rawId)}const itemsFlights=new Map,cursorFlights=new Map,prepareFlights=new Map,watchedRawIds=new Set,modeNoticeCache=new WeakMap,listSummaryCache=new WeakMap,listSummaryBySession=new Map,backgroundCache=new WeakMap,createdAt=new Map,deferredStarts=new Map,forkSeeds=new Map,forkOptions=new Map,completedTurns=new Set,sessionTitles=new Map,sessionCwds=new Map,sessionModels=new Map,explicitModels=new Map,sessionConfigOptions=new Map,sessionWindows=new Map,sessionModes=new Map,sessionAvailableModes=new Map,autoFallbacks=new Map,modeNotices=new Map,archived=new Set,unreadableSessions=new Map,lastPushedSeq=new Map,lastPushedHistory=new Map, lastPushedRevision=new Map, lastPushedTurnEnd=new Map,projections=new Map, projectionHandoffs=new Map, dirtyLiveSeqs=new Map ,appendRetries=new Set ,watchedPolls=new Map,rewinding=new Set,forking=new Set,nativeCuts=new Map,cutChecks=new Map,noCutChecks=new Map,cutRetryMs=options.cutRetryMs??3e4,cutRetryMaxMs=Math.max(cutRetryMs,options.cutRetryMaxMs??6e5),cutWaitMs=Number.isFinite(options.cutWaitMs)?Math.max(0,options.cutWaitMs):500,nativeTails=new Map,promptFailures=new Map,promptRetries=new Map,promptNotices=new Map,assistants=new Set,inboxSessions=new Map,guestSessions=new Map,activeInboxSettings=new Set,checkTurns=new Map,permissionAsks=new Map,cancelling=new Set,staleWorkingAt=new Map,interruptSettleMs=options.interruptSettleMs??1e4,missingDbGraceMs=Number.isFinite(options.missingDbGraceMs)?Math.max(0,options.missingDbGraceMs):6e4,assistantAcpIdleMs=boundedOption(options.assistantAcpIdleMs??process.env.PERSONA_AGY_ASSISTANT_IDLE_MS,25*60e3,24*60*60e3),assistantAcpMaxIdle=boundedOption(options.assistantAcpMaxIdle??process.env.PERSONA_AGY_ASSISTANT_MAX_IDLE,4,64),coldStartGateMs=boundedOption(options.coldStartGateMs??baseEnv.PERSONA_AGY_COLD_START_GATE_MS??process.env.PERSONA_AGY_COLD_START_GATE_MS,DEFAULT_COLD_START_GATE_MS,MAX_COLD_START_GATE_MS),sharedAcpIdleMs=boundedOption(options.sharedAcpIdleMs??process.env.PERSONA_AGY_SHARED_IDLE_MS,3e5,24*60*60e3),sharedAcpConfig=resolveSharedAcpMax({option:options.sharedAcpMax,env:baseEnv.PERSONA_AGY_SHARED_MAX??process.env.PERSONA_AGY_SHARED_MAX,availableBytes:options.availableMemoryBytes}),sharedAcpMax=sharedAcpConfig.limit,sharedAdmissionWaitMs=boundedOption(options.sharedAdmissionWaitMs??baseEnv.PERSONA_AGY_SHARED_ADMISSION_WAIT_MS??process.env.PERSONA_AGY_SHARED_ADMISSION_WAIT_MS,DEFAULT_SHARED_ADMISSION_WAIT_MS,MAX_SHARED_ADMISSION_WAIT_MS),updateDrainMaxMs=boundedOption(options.updateDrainMaxMs??baseEnv.PERSONA_AGY_UPDATE_DRAIN_MAX_MS??process.env.PERSONA_AGY_UPDATE_DRAIN_MAX_MS,10*60e3,24*60*60e3),signInGraceMs=boundedOption(options.signInGraceMs??baseEnv.PERSONA_AGY_SIGNIN_GRACE_MS??process.env.PERSONA_AGY_SIGNIN_GRACE_MS,5e3,6e4),reversionGuardMs=boundedOption(options.reversionGuardMs??baseEnv.PERSONA_AGY_SIGNIN_REVERSION_GUARD_MS??process.env.PERSONA_AGY_SIGNIN_REVERSION_GUARD_MS,6e4,15*6e4),coldStartGate=createColdStartGate({cooldownMs:options.coldStartCooldownMs}),assistantAcps=new Map,retiringAssistants=new Map,clients=new Set,pendingSharedStarts=new Set,compat=options.compatProbe?createCompatProbe({agyDir,log,portWaitMs:options.compatPortWaitMs,pollMs:options.compatPollMs}):void 0;let processSequence=0,currentBinaryGen=0,currentAuthGen=0,stopped=!1,stopping,assistantReaper,assistantReaperMs=0;const proxyFor = spec => spec.id === "native" && !spec.keyMode ? options.nativeProxy : undefined;
+import{createSessionStateStore}from"./session-state.js";import{createSummaryStateStore,isAgentIntroducedHead,isOrcaWorkerHead,subagentParentOf}from"./summary-db.js";import{backgroundRow,backgroundStart,extractBackground}from"./background.js";import{daemonBinary,mcpServers,contextOpening}from"./compat.js";import{wirePackageName}from"../../runtime-sdk/lib/compat.js";import{createHash,randomBytes}from"node:crypto";import{constants,existsSync,lstatSync,mkdirSync,readFileSync,statSync,writeFileSync}from"node:fs";import{homedir}from"node:os";import{basename,join,resolve}from"node:path";import"node:sqlite";import{setTimeout as delay}from"node:timers/promises";import{pathToFileURL}from"node:url";import{createRuntime,installCurrent,interactionId,isPagePrompt,page,RpcError,snippet,summaryOf,verifyPackage}from"../../runtime-sdk/index.js";import{isAssistantDir}from"../../runtime-sdk/lib/identity.js";import{AgyAcpClient ,sweepOrphanLaunchDirs }from"./acp.js";import{createCompatProbe,incompatibleError}from"./probe.js";import{readMediaImage}from"./media.js";import{discoverModels,EFFORT_SUFFIX,isOrchestratorModel,mapModels}from"./models.js";import{isAuthenticationRequired,isInterruptedErrorText,nativeErrorStep,streamedErrorInfo}from"./errors.js";import{credentialStampReader}from"./sign-in.js";import{quotaFromUsageCli,usageAccountFromQuota}from"./usage.js";import{API_KEY_METHOD,discoverProviderModels,geminiKeyMode,redactLog}from"./provider.js";import{AgyAcpPool,isNativeOAuthChannel,NativeOAuthRecovery,NATIVE_UNSET,normalizeChannel}from"./pool.js";import{isPolicyDir,POLICY_DIR_NAME,policyDirOf,readPolicy,removePolicy,splitPolicy,SUPERVISION_ERROR_CODE,syncPolicy}from"./policy.js";import{buildInboxAgyArgs,GUEST_POLICY_ERROR_CODE,INBOX_ORIGIN,INBOX_PERMISSION_MODES,INBOX_POLICY_ERROR_CODE,isGuestToolAllowed,isInboxOwnStepsReadAllowed,isInboxPersonaMcpAllowed,isInboxPersonaMcpEnvelope,isInboxToolPermissionDenied,isIsolatedPersonaMcpSchemaReadAllowed,normalizeGuestPolicy,normalizeInboxPolicy,removeInboxSettings,SAFE_TOKEN_RE,writeGuestSettings,writeInboxSettings}from"./inbox-policy.js";import{MAX_TRANSCRIPT_CACHE_BYTES,abortErr,beginHighWork,clearPagingBrain,makeWorkCtrl,normalizePriority,pinPagingBrain,promoteWorkCtrl,HUGE_TRANSCRIPT_READ_BYTES,agyModeToPersona,captureTranscriptCursor,cleanAssistantText,cleanUserText,clearCheckpointIndexes,clearExtOutputSizeCache,completedReply,externalOutputMetaOf,finishTurnDuration,forkReplyPosition,forkStepIndex,getCachedTranscriptSteps,getCheckpointIndex,getTranscriptRawCheckpoints,hasCachedItems,hasCachedTranscript,hydrateExternalSizesAsync,hydrateExternalSizesSync,insertTurnDuration,isCompactCommand,isObservedWake,isUpdateStepsTool,itemWeight,LABEL,LIVE_TOOL_USE_ID,mapElicitationAnswer,mapElicitationRequest,mapPermissionToolCall,hasExternalOutput,modelWork,nativeWorking,personaModeToAgy,lookupCachedItem,PREFIX,protectActiveTranscript,protectBrainDir,readCheckpointSliceAsync,readTranscript,readTranscriptAsync,readTranscriptDeltaAsync,readTranscriptDeltaSync,releaseColdTranscriptCaches,rememberObservedWake,RUNTIME,saveCheckpointIndex,captureStepIds,stepWeight,stepsMaxSeq,stepsPrefixMatchesIds,stepsToItems,stepsToItemsAsync,stepsWeightRange,transcriptState,transcriptStateEvidence,transcriptStateFromEvidence,transcriptVersion,touchTranscriptRevision,verifiedTranscriptVersion,workspacePathOf}from"./map.js";const UNKNOWN_MODEL=/\bunknown model\b|\bmodel_not_found\b/i,ACCOUNT_TROUBLE=/\b(?:quota|RESOURCE_EXHAUSTED)\b/i,SIGNED_IN_AGAIN="the Antigravity CLI signed in again",ACCOUNT_TROUBLE_REASON="agy reported a quota or sign-in error",SIGNED_OUT=/\b(?:signed out|logged out|not signed in|not logged in|(?:log|sign)[ -]?in required|please (?:sign|log)[ -]?in|invalid_grant|re-?authenticat\w*|refresh[ _-]?token\b.*\b(?:expired|revoked|invalid)|(?:expired|revoked|invalid) refresh[ _-]?token|revoked\b.*\b(?:log[ -]?in|credentials?))\b/i,AUTO_REFUSAL_NOTICE="agy \u62D2\u7EDD\u4E86 Auto \u6A21\u5F0F\uFF0C\u5DF2\u6539\u7531 Persona \u81EA\u52A8\u6279\u51C6\u6743\u9650\u8BF7\u6C42",AUTO_MODE_REFUSAL=/\bauto(?:\s+mode)?\b.*\b(?:not available|unavailable|unsupported|disabled|not rolled out|sandbox)\b|\b(?:invalid|unknown|unsupported)\s+mode(?:\s*id)?\b/i,AGY_NO_AUTO_MODES=["default","acceptEdits","plan","bypassPermissions"],MODE_NOTICE_STEP="PERSONA_MODE_NOTICE",CONVERSATION_ID=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i,HISTORY_EPOCH=".persona-history-epoch",STEERED_INPUTS=".persona-steered-inputs" ,SESSION_MODE=".persona-permission-mode",SESSION_MODEL=".persona-model",PERSONA_DRIVEN=".persona-driven",VALID_MODES=new Set(["default","acceptEdits","plan","auto","bypassPermissions"]),RUNTIME_ID_RE=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/,LAUNCHER_RE=/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/,PREFIX_RE=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,ASSISTANT_FOR_RE=/^[A-Za-z_][A-Za-z0-9_-]*$/,newToken=()=>randomBytes(4).toString("hex");function previewTitle(preview){const line=cleanUserText(preview).split(/\s*\n/)[0];if(/^Content of \S+:$/.test(line)||contextOpening(line))return"";const chars=[...line];return chars.length>60?chars.slice(0,60).join("").trimEnd()+"\u2026":chars.join("")}
+function createAgyRuntime(options={}){const fileVersions=createFileVersions(),runtimeId=typeof options.runtime=="string"&&options.runtime.trim()?options.runtime.trim():RUNTIME;if(!RUNTIME_ID_RE.test(runtimeId))throw new Error("Unsupported Antigravity runtime id");if(options.remoteAgent===!0&&runtimeId===RUNTIME)throw new Error("An Antigravity remote agent needs its own runtime id, never the shared agy one");const launcherName=typeof options.launcher=="string"&&options.launcher.trim()?options.launcher.trim():runtimeId;if(!LAUNCHER_RE.test(launcherName))throw new Error("Unsupported Antigravity launcher name");const displayName=typeof options.displayName=="string"&&options.displayName.trim()?options.displayName.trim():LABEL,prefix=typeof options.prefix=="string"&&options.prefix.trim()?options.prefix.trim():runtimeId===RUNTIME?PREFIX:`${runtimeId}-`;if(!PREFIX_RE.test(prefix))throw new Error("Unsupported Antigravity session prefix");if(options.remoteAgent===!0&&(launcherName===RUNTIME||prefix.startsWith(PREFIX)||PREFIX.startsWith(prefix)))throw new Error("An Antigravity remote agent needs its own launcher and session prefix, never the shared agy ones");const assistantFor=typeof options.assistantFor=="string"?options.assistantFor.trim():"";if(assistantFor&&(!ASSISTANT_FOR_RE.test(assistantFor)||assistantFor===launcherName))throw new Error("Unsupported Antigravity assistant-for launcher");const toPersonaId=rawId=>{const s=String(rawId??"").trim();return s?s.startsWith(prefix)?s:`${prefix}${s}`:""},toAgyId=personaId=>{const s=String(personaId??"").trim();return s.startsWith(prefix)?s.slice(prefix.length):s},home=options.home||homedir(),baseEnv=options.env||process.env,agyDir=options.agyDir||baseEnv.ANTIGRAVITY_CLI_CONFIG_DIR||join(home,".gemini","antigravity-cli"),providerEnv=options.agyDir?{...baseEnv,ANTIGRAVITY_CLI_CONFIG_DIR:agyDir}:baseEnv,acpBaseEnv=options.agyDir?{ANTIGRAVITY_CLI_CONFIG_DIR:agyDir}:void 0,mergeAcpEnv=env=>acpBaseEnv?{...acpBaseEnv,...env||{}}:env,policyRoot=options.policyRoot||join(agyDir,POLICY_DIR_NAME),skipPolicyDir=p=>isPolicyDir(policyRoot,p),personadBin=daemonBinary(home,options);let agyBin=options.agyBin||join(home,".local","bin","agy");const log=redactLog(options.log||(m=>console.error(m)),providerEnv),keyMode=()=>geminiKeyMode({env:providerEnv,agyDir}),listDays=options.listDays??14,maxSessions=options.maxSessions??80,exportPollMs=options.exportPollMs??400,bgWaitGraceMs=Number.isFinite(options.bgWaitGraceMs)?options.bgWaitGraceMs:BG_WAIT_GRACE_MS,quietSettleMs=options.quietSettleMs??6e5,watchPollMs=options.watchPollMs??400,watchIdleMaxMs=Math.max(watchPollMs,options.watchIdleMaxMs??2e3),maxListSummaryBytes=options.maxListSummaryBytes??16*1024*1024,maxListSummaryEntries=options.maxListSummaryEntries??32,scheduleWatch=options.watchTimer?.set??((fn,ms)=>{const t=setTimeout(fn,ms);return t.unref?.(),t}),clearWatch=options.watchTimer?.clear??clearTimeout,exportSettleTimeoutMs=options.exportSettleTimeoutMs??15e3,nativeErrorRetryMs=options.nativeErrorRetryMs??3e4,autonomousIdleMs=options.autonomousIdleMs??3e4,promptRetryDelayMs=options.transient401RetryDelayMs??1500,activeTurns=new Map,selfCancels=new Map,promptTurns=new Map,queuedTurns=new Map,autonomousTurns=new Map,missedWakes=new Map,unexportedTurns=new Map,exportPolls=new Map,sentMsgIds=new Map,sentMsgVersions =new Map,steeredInputs =new Map;let nextTurnSeq=1,listSummaryBytes=0;function sentMsgVersionOf(rawId){return sentMsgVersions.get(rawId)||0}function bumpSentMsgVersion(rawId){const next=sentMsgVersionOf(rawId)+1;for(sentMsgVersions.delete(rawId),sentMsgVersions.set(rawId,next);sentMsgVersions.size>512;)sentMsgVersions.delete(sentMsgVersions.keys().next().value);deleteRollingTail(rawId),deleteListedIncState(rawId)}const itemsFlights=new Map,cursorFlights=new Map,prepareFlights=new Map,watchedRawIds=new Set,modeNoticeCache=new WeakMap,listSummaryCache=new WeakMap,listSummaryBySession=new Map,backgroundCache=new WeakMap,createdAt=new Map,deferredStarts=new Map,forkSeeds=new Map,forkOptions=new Map,completedTurns=new Set,sessionTitles=new Map,sessionCwds=new Map,sessionModels=new Map,explicitModels=new Map,sessionConfigOptions=new Map,sessionWindows=new Map,sessionModes=new Map,sessionAvailableModes=new Map,autoFallbacks=new Map,modeNotices=new Map,archived=new Set,unreadableSessions=new Map,lastPushedSeq=new Map,lastPushedHistory=new Map, lastPushedRevision=new Map, lastPushedTurnEnd=new Map,projections=new Map, projectionHandoffs=new Map, dirtyLiveSeqs=new Map ,appendRetries=new Set ,watchedPolls=new Map,rewinding=new Set,forking=new Set,nativeCuts=new Map,cutChecks=new Map,noCutChecks=new Map,cutRetryMs=options.cutRetryMs??3e4,cutRetryMaxMs=Math.max(cutRetryMs,options.cutRetryMaxMs??6e5),cutWaitMs=Number.isFinite(options.cutWaitMs)?Math.max(0,options.cutWaitMs):500,nativeTails=new Map,promptFailures=new Map,promptNotices=new Map,assistants=new Set,inboxSessions=new Map,guestSessions=new Map,activeInboxSettings=new Set,checkTurns=new Map,permissionAsks=new Map,cancelling=new Set,staleWorkingAt=new Map,interruptSettleMs=options.interruptSettleMs??1e4,missingDbGraceMs=Number.isFinite(options.missingDbGraceMs)?Math.max(0,options.missingDbGraceMs):6e4,assistantAcpIdleMs=boundedOption(options.assistantAcpIdleMs??process.env.PERSONA_AGY_ASSISTANT_IDLE_MS,25*60e3,24*60*60e3),assistantAcpMaxIdle=boundedOption(options.assistantAcpMaxIdle??process.env.PERSONA_AGY_ASSISTANT_MAX_IDLE,4,64),coldStartGateMs=boundedOption(options.coldStartGateMs??baseEnv.PERSONA_AGY_COLD_START_GATE_MS??process.env.PERSONA_AGY_COLD_START_GATE_MS,DEFAULT_COLD_START_GATE_MS,MAX_COLD_START_GATE_MS),sharedAcpIdleMs=boundedOption(options.sharedAcpIdleMs??process.env.PERSONA_AGY_SHARED_IDLE_MS,3e5,24*60*60e3),sharedAcpConfig=resolveSharedAcpMax({option:options.sharedAcpMax,env:baseEnv.PERSONA_AGY_SHARED_MAX??process.env.PERSONA_AGY_SHARED_MAX,availableBytes:options.availableMemoryBytes}),sharedAcpMax=sharedAcpConfig.limit,sharedAdmissionWaitMs=boundedOption(options.sharedAdmissionWaitMs??baseEnv.PERSONA_AGY_SHARED_ADMISSION_WAIT_MS??process.env.PERSONA_AGY_SHARED_ADMISSION_WAIT_MS,DEFAULT_SHARED_ADMISSION_WAIT_MS,MAX_SHARED_ADMISSION_WAIT_MS),updateDrainMaxMs=boundedOption(options.updateDrainMaxMs??baseEnv.PERSONA_AGY_UPDATE_DRAIN_MAX_MS??process.env.PERSONA_AGY_UPDATE_DRAIN_MAX_MS,10*60e3,24*60*60e3),signInGraceMs=boundedOption(options.signInGraceMs??baseEnv.PERSONA_AGY_SIGNIN_GRACE_MS??process.env.PERSONA_AGY_SIGNIN_GRACE_MS,5e3,6e4),reversionGuardMs=boundedOption(options.reversionGuardMs??baseEnv.PERSONA_AGY_SIGNIN_REVERSION_GUARD_MS??process.env.PERSONA_AGY_SIGNIN_REVERSION_GUARD_MS,6e4,15*6e4),coldStartGate=createColdStartGate({cooldownMs:options.coldStartCooldownMs}),assistantAcps=new Map,retiringAssistants=new Map,clients=new Set,pendingSharedStarts=new Set,compat=options.compatProbe?createCompatProbe({agyDir,log,portWaitMs:options.compatPortWaitMs,pollMs:options.compatPollMs}):void 0;let processSequence=0,currentBinaryGen=0,currentAuthGen=0,stopped=!1,stopping,assistantReaper,assistantReaperMs=0;const proxyFor = spec => spec.id === "native" && !spec.keyMode ? options.nativeProxy : undefined;
+const { promptRetries, withoutRetriedInputs, retryPrompt } = createPromptRetries({
+  exported: rawId => exportedTranscriptOf(rawId).steps,
+  signInRequired: SIGNED_OUT,
+  delayMs: promptRetryDelayMs,
+});
 const { settledTurns, readTurnCompletion, rememberSettledTurn, rememberForeground, matchesSettledTurn } = createTurnCompletions({
     read: (rawId) => fileVersions.text(join(brainDirOf(rawId), TURN_COMPLETION), (text) => text?.trim()),
     write: (rawId, value) => writePrivate(brainDirOf(rawId), TURN_COMPLETION, value),
@@ -613,7 +619,7 @@ function maxNumericStepIndex(steps){let max=-1;for(let i=0;i<steps.length;i++){c
     if (projected) exportedProjections.set(transcript, { cut, retries, notices, exported });
     return exported;
   }
-function tailKey(transcript,native){const last=transcript.steps.at(-1);return[transcript.history,last?.step_index,last?.created_at,native?.step_count,native?.last_modified_time].join("|")}function maxStepIndex(steps){return steps.reduce((max,step,index)=>Math.max(max,typeof step?.step_index=="number"?step.step_index:index),-1)}function exportedHasReply(steps,baseMaxIndex,replyText,inputCount=0,allowTruncated=!1){let inputs=0,last;for(const[index,step]of steps.entries()){if(explicitInput(step)&&inputs++,inputCount>0&&inputs>inputCount)break;inputCount>0&&inputs!==inputCount||(step.step_index??index)>baseMaxIndex&&isRelevantTurnStep(step)&&(last=step)}const fragments=allowTruncated&&last?.truncated_fields?.includes("content")&&typeof last.content=="string"?last.content.split(/<truncated \d+ bytes>/):[],truncatedMatch=fragments.length===2&&replyText?.trim().startsWith(fragments[0].trimEnd())&&replyText.trim().endsWith(fragments[1].trimStart());return last?.type==="ERROR_MESSAGE"||last?.type==="PLANNER_RESPONSE"&&!last.tool_calls?.length&&last.status!=="RUNNING"&&typeof last.content=="string"&&!!last.content.trim()&&(!replyText||last.content.trim()===replyText.trim()||truncatedMatch)}function pendingReplaced(pending,steps,curMax=maxStepIndex(steps)){if(pending.inputCount>0){const inputs=explicitInputs(steps);if(inputs>pending.inputCount)return!0;if(pending.waitForInput&&inputs<pending.inputCount)return!1}return curMax>pending.baseMaxIndex&&(!pending.hasReply||exportedHasReply(steps,pending.baseMaxIndex,pending.replyText,pending.inputCount,Date.now()>=pending.expiresAt))}function clearExportPoll(rawId){clearInterval(exportPolls.get(rawId)),exportPolls.delete(rawId)}function scheduleExportPoll(rawId,baseMaxIndex,expectReply){clearExportPoll(rawId);const pid=toPersonaId(rawId),deadline=Date.now()+exportSettleTimeoutMs;let busy=!1;const timer=setInterval(async()=>{if(stopped||archived.has(rawId)||activeTurns.has(pid)){clearExportPoll(rawId);return}if(busy||rewinding.has(pid))return;busy=!0;try{await syncTranscriptAppendAsync(rawId);if(stopped||archived.has(rawId)||activeTurns.has(pid)){clearExportPoll(rawId);return}if(rewinding.has(pid))return;const raw=await readTranscriptAsync(brainDirOf(rawId),!0),exported=exportedTranscriptOf(rawId,raw);(!unexportedTurns.has(rawId)&&(!expectReply||exportedHasReply(exported.steps,baseMaxIndex))||Date.now()>=deadline)&&clearExportPoll(rawId)}finally{busy=!1}},exportPollMs);timer.unref?.(),exportPolls.set(rawId,timer)} function readSteeredInputs(rawId){if(steeredInputs.has(rawId))return steeredInputs.get(rawId);let list=[];try{const parsed=fileVersions.text(join(brainDirOf(rawId),STEERED_INPUTS),raw=>{try{return JSON.parse(raw)}catch{return[]}});Array.isArray(parsed)&&(list=parsed.filter(e=>e&&Number.isInteger(e.ordinal)&&e.ordinal>0&&typeof e.text=="string").map(e=>({ordinal:e.ordinal,text:e.text,...typeof e.clientMsgId=="string"&&e.clientMsgId?{clientMsgId:e.clientMsgId}:{}})))}catch{}return steeredInputs.set(rawId,list),list}function persistSteeredInputs(rawId,list){steeredInputs.set(rawId,list);try{ensureBrainDir(rawId)}catch{}writePrivate(brainDirOf(rawId),STEERED_INPUTS,JSON.stringify(list)),deleteListSummary(rawId),bumpSentMsgVersion(rawId)}function recordSteeredInput(rawId,ordinal,text,clientMsgId){const cmp=comparableInput(text),next=readSteeredInputs(rawId).filter(e=>e.ordinal!==ordinal);next.push({ordinal,text:cmp,...clientMsgId?{clientMsgId}:{}}),next.length>512&&next.splice(0,next.length-512),persistSteeredInputs(rawId,next)}function pruneSteeredInputs(rawId,maxOrdinal){const prev=readSteeredInputs(rawId),next=prev.filter(e=>e.ordinal<=maxOrdinal);return next.length!==prev.length?(persistSteeredInputs(rawId,next),!0):!1}function steeredInputFor(rawId){const list=readSteeredInputs(rawId);if(!list.length)return;return(_index,text,ordinal,msgId)=>{const cmp=comparableInput(text);return list.some(e=>msgId&&e.clientMsgId&&e.clientMsgId===msgId||e.ordinal===ordinal&&e.text===cmp)}}function ensureBrainDir(rawId){const brainRoot=join(agyDir,"brain");let bs;try{bs=lstatSync(brainRoot)}catch(e){e?.code==="ENOENT"&&lstatSync(agyDir).isDirectory()&&(mkdirSync(brainRoot,{mode:448}),bs=lstatSync(brainRoot))}if(bs?.isDirectory())try{mkdirSync(brainDirOf(rawId),{mode:448})}catch(e){if(e?.code!=="EEXIST")throw e}}function syncActiveTurnOptions(rawId,acp,{permission_mode,effort,orchestrator}={}){const runner=activeTurns.get(toPersonaId(rawId));if(!runner||runner.acp!==acp)return;if(permission_mode)runner.activeMode=effectiveModeOf(rawId);if(effort){const nextModel=sessionModels.get(rawId);nextModel&&(runner.activeModel=nextModel),runner.activeEffort=isOrchestratorModel(runner.activeModel)?"":readStoredMode(rawId)?.effort||effort}if(orchestrator)try{const next=validateOrchestratorParam(orchestrator),prev=runner.activeOrchestrator||{planner:"",executor:""};runner.activeOrchestrator={planner:next.planner||prev.planner,executor:next.executor||prev.executor}}catch{}}function optionsMatchActiveTurn(rawId,runner,entry){const p=entry.params;if(p.restart_worker===!0||runner.activeIsAsst!==void 0&&entry.isAsst!==runner.activeIsAsst||p.origin!==void 0&&(p.origin===INBOX_ORIGIN)!==!!runner.activeInbox)return!1;const curModel=runner.activeModel||sessionModels.get(rawId)||readStoredModel(rawId)||configuredModel()||"",sameModel=!p.model||p.model===curModel||curModel!==""&&configuredModel(p.model)===configuredModel(curModel),sameMode=!p.mode||p.mode===(runner.activeMode||effectiveModeOf(rawId)),sameEffort=!p.effort||p.effort===(runner.activeEffort||readStoredMode(rawId)?.effort||""),sameOrchestrator=!p.orchestrator||(()=>{try{const o=validateOrchestratorParam(p.orchestrator),a=runner.activeOrchestrator||{planner:"",executor:""};return o.planner===a.planner&&o.executor===a.executor}catch{return!1}})(),sameChannel=!p.channel||normalizeChannel(p.channel,providerEnv,agyDir).key===(runner.acp?.channelSpec?.key||runner.activeChannelKey),sameInboxPolicy=p.inbox_policy===void 0||(()=>{try{return!!runner.activeInbox&&JSON.stringify(normalizeInboxPolicy(p.inbox_policy,agyDir,home))===runner.activeInboxPolicyKey}catch{return!1}})(),sameGuestPolicy=p.guest_policy===void 0||(()=>{try{return!!runner.activeGuest&&JSON.stringify(normalizeGuestPolicy(p.guest_policy))===runner.activeGuestPolicyKey}catch{return!1}})(),samePolicy=entry.nextPolicy===entry.prevPolicy&&(runner.activePolicy===void 0||entry.nextPolicy===runner.activePolicy);return sameModel&&sameMode&&sameEffort&&sameOrchestrator&&sameChannel&&sameInboxPolicy&&sameGuestPolicy&&samePolicy} function clientMsgIdFor(rawId){return(_index,text,ordinal)=>{const sent=sentMsgIds.get(`${rawId}:${ordinal}`);return sent&&sent.text===comparableInput(text)?sent.clientMsgId:void 0}}function comparableInput(text){return text.replace(/^\/plan(?:\s+|$)/,"").replace(/<attached_images>[\s\S]*?<\/attached_images>/g,"").trim()}function markDirtySeq(pid,seq){let set=dirtyLiveSeqs.get(pid);set||dirtyLiveSeqs.set(pid,set=new Set),set.add(seq)}function transcriptOf(rawId,native,transcript,rawTranscript){const pid=toPersonaId(rawId),turn=liveTurnOf(pid);if(turn?.liveSteps.length){const projected=[...turn.priorPending,...turn.liveSteps];return{steps:[...turn.base.steps,...projected],history:projectedHistory(rawId,turn.base.history,projected,!0,[...turn.base.steps,...projected],turn.base.steps.length),synthetic:!0,active:!0,immutablePrefix:turn.base.steps.length,baseSteps:turn.base.steps}}rawTranscript??=transcript?void 0:readTranscript(brainDirOf(rawId),!0),transcript??=exportedTranscriptOf(rawId,rawTranscript);const curMax=maxStepIndex(transcript.steps),pending=unexportedTurns.get(rawId);if(pending)if(pendingReplaced(pending,transcript.steps,curMax))unexportedTurns.delete(rawId);else return{...transcript,steps:[...pending.base.steps,...pending.steps],history:projectedHistory(rawId,pending.base.history,pending.steps,!0,[...pending.base.steps,...pending.steps],pending.base.steps.length),synthetic:!0,active:!0,immutablePrefix:pending.base.steps.length,baseSteps:pending.base.steps};const history=projectedHistory(rawId,transcript.history,transcript.steps,!1),effNative=withoutStaleWorking(rawId,native===void 0?readConversationStates().get(rawId):native),running=hasLiveWork(pid)||nativeWorking(effNative),tail=nativeTails.get(rawId);if(tail?.history===transcript.history){const exported=new Set(transcript.steps.map((step,index)=>step.step_index??index)),count=effNative?.step_count,failed=tail.key===tailKey(transcript,effNative)&&tail.failed,extra=[...tail.found.values(),failed].filter(step=>step&&!exported.has(step.step_index)&&!(step.step_index>=count)).sort((a,b)=>a.step_index-b.step_index);if(extra.length){const steps=[...transcript.steps];for(const step of extra){const at=steps.findIndex(other=>other.step_index>step.step_index);steps.splice(at<0?steps.length:at,0,step)}const gaps=extra.filter(step=>step.step_index<curMax).map(step=>step.step_index),turnEnded2=sessionTurnState(rawId,effNative,transcript,{steps},running,summaryReadFailure.count>0,rawTranscript).status==="done";return{...transcript,history:history+(gaps.length?`:native-errors:${gaps}`:"")+(extra.includes(failed)?":native-read-failed":""),steps,immutablePrefix:steps.length,turnEnded:turnEnded2,active:running}}}const turnEnded=sessionTurnState(rawId,effNative,transcript,transcript,running,summaryReadFailure.count>0,rawTranscript).status==="done";return{...transcript,history,immutablePrefix:transcript.steps.length,turnEnded,active:running}}function withModeNotice(rawId,transcript){const notice=modeNotices.get(rawId);if(!notice)return transcript;const cached=modeNoticeCache.get(transcript.steps);if(cached&&cached.notice===notice)return{...transcript,steps:cached.steps,history:`${transcript.history}:auto-refusal:${notice.at}`,immutablePrefix:cached.immutablePrefix,baseSteps:void 0};const steps=[];let inserted=!1,insertedAt=-1;for(let i=0;i<transcript.steps.length;i++){const step=transcript.steps[i],index=typeof step?.step_index=="number"?step.step_index:i;!inserted&&index>=notice.at&&(steps.push({step_index:notice.at,type:MODE_NOTICE_STEP,status:"DONE",created_at:notice.created_at,content:AUTO_REFUSAL_NOTICE}),inserted=!0,insertedAt=i),steps.push(index>=notice.at?{...step,step_index:index+1,native_step_index:step.native_step_index??index}:step)}inserted||(insertedAt=transcript.steps.length,steps.push({step_index:notice.at,type:MODE_NOTICE_STEP,status:"DONE",created_at:notice.created_at,content:AUTO_REFUSAL_NOTICE}));const basePrefix=Number.isInteger(transcript.immutablePrefix)?transcript.immutablePrefix:transcript.steps.length,immutablePrefix=insertedAt<=basePrefix?basePrefix+1:basePrefix;return modeNoticeCache.set(transcript.steps,{notice,steps,immutablePrefix}),{...transcript,steps,history:`${transcript.history}:auto-refusal:${notice.at}`,immutablePrefix,baseSteps:void 0}}function rememberAutoRefusalNotice(rawId) {
+function tailKey(transcript,native){const last=transcript.steps.at(-1);return[transcript.history,last?.step_index,last?.created_at,native?.step_count,native?.last_modified_time].join("|")}function maxStepIndex(steps){return steps.reduce((max,step,index)=>Math.max(max,typeof step?.step_index=="number"?step.step_index:index),-1)}function exportedHasReply(steps,baseMaxIndex,replyText,inputCount=0,allowTruncated=!1){let inputs=0,last;for(const[index,step]of steps.entries()){if(explicitInput(step)&&inputs++,inputCount>0&&inputs>inputCount)break;inputCount>0&&inputs!==inputCount||(step.step_index??index)>baseMaxIndex&&isRelevantTurnStep(step)&&(last=step)}const fragments=allowTruncated&&last?.truncated_fields?.includes("content")&&typeof last.content=="string"?last.content.split(/<truncated \d+ bytes>/):[],truncatedMatch=fragments.length===2&&replyText?.trim().startsWith(fragments[0].trimEnd())&&replyText.trim().endsWith(fragments[1].trimStart());return last?.type==="ERROR_MESSAGE"||last?.type==="PLANNER_RESPONSE"&&!last.tool_calls?.length&&last.status!=="RUNNING"&&typeof last.content=="string"&&!!last.content.trim()&&(!replyText||last.content.trim()===replyText.trim()||truncatedMatch)}function pendingReplaced(pending,steps,curMax=maxStepIndex(steps)){if(pending.inputCount>0){const inputs=explicitInputs(steps);if(inputs>pending.inputCount)return!0;if(pending.waitForInput&&inputs<pending.inputCount)return!1}return curMax>pending.baseMaxIndex&&(!pending.hasReply||exportedHasReply(steps,pending.baseMaxIndex,pending.replyText,pending.inputCount,Date.now()>=pending.expiresAt))}function clearExportPoll(rawId){clearInterval(exportPolls.get(rawId)),exportPolls.delete(rawId)}function scheduleExportPoll(rawId,baseMaxIndex,expectReply){clearExportPoll(rawId);const pid=toPersonaId(rawId),deadline=Date.now()+exportSettleTimeoutMs;let busy=!1;const timer=setInterval(async()=>{if(stopped||archived.has(rawId)||activeTurns.has(pid)){clearExportPoll(rawId);return}if(busy||rewinding.has(pid))return;busy=!0;try{await syncTranscriptAppendAsync(rawId);if(stopped||archived.has(rawId)||activeTurns.has(pid)){clearExportPoll(rawId);return}if(rewinding.has(pid))return;const raw=await readTranscriptAsync(brainDirOf(rawId),!0),exported=exportedTranscriptOf(rawId,raw);(!unexportedTurns.has(rawId)&&(!expectReply||exportedHasReply(exported.steps,baseMaxIndex))||Date.now()>=deadline)&&clearExportPoll(rawId)}finally{busy=!1}},exportPollMs);timer.unref?.(),exportPolls.set(rawId,timer)} function readSteeredInputs(rawId){if(steeredInputs.has(rawId))return steeredInputs.get(rawId);let list=[];try{const parsed=fileVersions.text(join(brainDirOf(rawId),STEERED_INPUTS),raw=>{try{return JSON.parse(raw)}catch{return[]}});Array.isArray(parsed)&&(list=parsed.filter(e=>e&&Number.isInteger(e.ordinal)&&e.ordinal>0&&typeof e.text=="string").map(e=>({ordinal:e.ordinal,text:e.text,...typeof e.clientMsgId=="string"&&e.clientMsgId?{clientMsgId:e.clientMsgId}:{}})))}catch{}return steeredInputs.set(rawId,list),list}function persistSteeredInputs(rawId,list){steeredInputs.set(rawId,list);try{ensureBrainDir(rawId)}catch{}writePrivate(brainDirOf(rawId),STEERED_INPUTS,JSON.stringify(list)),deleteListSummary(rawId),bumpSentMsgVersion(rawId)}function recordSteeredInput(rawId,ordinal,text,clientMsgId){const cmp=comparableInput(text),next=readSteeredInputs(rawId).filter(e=>e.ordinal!==ordinal);next.push({ordinal,text:cmp,...clientMsgId?{clientMsgId}:{}}),next.length>512&&next.splice(0,next.length-512),persistSteeredInputs(rawId,next)}function pruneSteeredInputs(rawId,maxOrdinal){const prev=readSteeredInputs(rawId),next=prev.filter(e=>e.ordinal<=maxOrdinal);return next.length!==prev.length?(persistSteeredInputs(rawId,next),!0):!1}function steeredInputFor(rawId){const list=readSteeredInputs(rawId);if(!list.length)return;return(_index,text,ordinal,msgId)=>{const cmp=comparableInput(text);return list.some(e=>msgId&&e.clientMsgId&&e.clientMsgId===msgId||e.ordinal===ordinal&&e.text===cmp)}}function ensureBrainDir(rawId){const brainRoot=join(agyDir,"brain");let bs;try{bs=lstatSync(brainRoot)}catch(e){e?.code==="ENOENT"&&lstatSync(agyDir).isDirectory()&&(mkdirSync(brainRoot,{mode:448}),bs=lstatSync(brainRoot))}if(bs?.isDirectory())try{mkdirSync(brainDirOf(rawId),{mode:448})}catch(e){if(e?.code!=="EEXIST")throw e}}function syncActiveTurnOptions(rawId,acp,{permission_mode,effort,orchestrator}={}){const runner=activeTurns.get(toPersonaId(rawId));if(!runner||runner.acp!==acp)return;if(permission_mode)runner.activeMode=effectiveModeOf(rawId);if(effort){const nextModel=sessionModels.get(rawId);nextModel&&(runner.activeModel=nextModel),runner.activeEffort=isOrchestratorModel(runner.activeModel)?"":readStoredMode(rawId)?.effort||effort}if(orchestrator)try{const next=validateOrchestratorParam(orchestrator),prev=runner.activeOrchestrator||{planner:"",executor:""};runner.activeOrchestrator={planner:next.planner||prev.planner,executor:next.executor||prev.executor}}catch{}}function optionsMatchActiveTurn(rawId,runner,entry){const p=entry.params;if(p.restart_worker===!0||runner.activeIsAsst!==void 0&&entry.isAsst!==runner.activeIsAsst||p.origin!==void 0&&(p.origin===INBOX_ORIGIN)!==!!runner.activeInbox)return!1;const curModel=runner.activeModel||sessionModels.get(rawId)||readStoredModel(rawId)||configuredModel()||"",sameModel=!p.model||p.model===curModel||curModel!==""&&configuredModel(p.model)===configuredModel(curModel),sameMode=!p.mode||p.mode===(runner.activeMode||effectiveModeOf(rawId)),sameEffort=!p.effort||p.effort===(runner.activeEffort||readStoredMode(rawId)?.effort||""),sameOrchestrator=!p.orchestrator||(()=>{try{const o=validateOrchestratorParam(p.orchestrator),a=runner.activeOrchestrator||{planner:"",executor:""};return o.planner===a.planner&&o.executor===a.executor}catch{return!1}})(),sameChannel=!p.channel||normalizeChannel(p.channel,providerEnv,agyDir).key===(runner.acp?.channelSpec?.key||runner.activeChannelKey),sameInboxPolicy=p.inbox_policy===void 0||(()=>{try{return!!runner.activeInbox&&JSON.stringify(normalizeInboxPolicy(p.inbox_policy,agyDir,home))===runner.activeInboxPolicyKey}catch{return!1}})(),sameGuestPolicy=p.guest_policy===void 0||(()=>{try{return!!runner.activeGuest&&JSON.stringify(normalizeGuestPolicy(p.guest_policy))===runner.activeGuestPolicyKey}catch{return!1}})(),samePolicy=entry.nextPolicy===entry.prevPolicy&&(runner.activePolicy===void 0||entry.nextPolicy===runner.activePolicy);return sameModel&&sameMode&&sameEffort&&sameOrchestrator&&sameChannel&&sameInboxPolicy&&sameGuestPolicy&&samePolicy} function clientMsgIdFor(rawId){return(_index,text,ordinal)=>{const sent=sentMsgIds.get(`${rawId}:${ordinal}`);return sent&&sent.text===comparableInput(text)?sent.clientMsgId:void 0}}function markDirtySeq(pid,seq){let set=dirtyLiveSeqs.get(pid);set||dirtyLiveSeqs.set(pid,set=new Set),set.add(seq)}function transcriptOf(rawId,native,transcript,rawTranscript){const pid=toPersonaId(rawId),turn=liveTurnOf(pid);if(turn?.liveSteps.length){const projected=[...turn.priorPending,...turn.liveSteps];return{steps:[...turn.base.steps,...projected],history:projectedHistory(rawId,turn.base.history,projected,!0,[...turn.base.steps,...projected],turn.base.steps.length),synthetic:!0,active:!0,immutablePrefix:turn.base.steps.length,baseSteps:turn.base.steps}}rawTranscript??=transcript?void 0:readTranscript(brainDirOf(rawId),!0),transcript??=exportedTranscriptOf(rawId,rawTranscript);const curMax=maxStepIndex(transcript.steps),pending=unexportedTurns.get(rawId);if(pending)if(pendingReplaced(pending,transcript.steps,curMax))unexportedTurns.delete(rawId);else return{...transcript,steps:[...pending.base.steps,...pending.steps],history:projectedHistory(rawId,pending.base.history,pending.steps,!0,[...pending.base.steps,...pending.steps],pending.base.steps.length),synthetic:!0,active:!0,immutablePrefix:pending.base.steps.length,baseSteps:pending.base.steps};const history=projectedHistory(rawId,transcript.history,transcript.steps,!1),effNative=withoutStaleWorking(rawId,native===void 0?readConversationStates().get(rawId):native),running=hasLiveWork(pid)||nativeWorking(effNative),tail=nativeTails.get(rawId);if(tail?.history===transcript.history){const exported=new Set(transcript.steps.map((step,index)=>step.step_index??index)),count=effNative?.step_count,failed=tail.key===tailKey(transcript,effNative)&&tail.failed,extra=[...tail.found.values(),failed].filter(step=>step&&!exported.has(step.step_index)&&!(step.step_index>=count)).sort((a,b)=>a.step_index-b.step_index);if(extra.length){const steps=[...transcript.steps];for(const step of extra){const at=steps.findIndex(other=>other.step_index>step.step_index);steps.splice(at<0?steps.length:at,0,step)}const gaps=extra.filter(step=>step.step_index<curMax).map(step=>step.step_index),turnEnded2=sessionTurnState(rawId,effNative,transcript,{steps},running,summaryReadFailure.count>0,rawTranscript).status==="done";return{...transcript,history:history+(gaps.length?`:native-errors:${gaps}`:"")+(extra.includes(failed)?":native-read-failed":""),steps,immutablePrefix:steps.length,turnEnded:turnEnded2,active:running}}}const turnEnded=sessionTurnState(rawId,effNative,transcript,transcript,running,summaryReadFailure.count>0,rawTranscript).status==="done";return{...transcript,history,immutablePrefix:transcript.steps.length,turnEnded,active:running}}function withModeNotice(rawId,transcript){const notice=modeNotices.get(rawId);if(!notice)return transcript;const cached=modeNoticeCache.get(transcript.steps);if(cached&&cached.notice===notice)return{...transcript,steps:cached.steps,history:`${transcript.history}:auto-refusal:${notice.at}`,immutablePrefix:cached.immutablePrefix,baseSteps:void 0};const steps=[];let inserted=!1,insertedAt=-1;for(let i=0;i<transcript.steps.length;i++){const step=transcript.steps[i],index=typeof step?.step_index=="number"?step.step_index:i;!inserted&&index>=notice.at&&(steps.push({step_index:notice.at,type:MODE_NOTICE_STEP,status:"DONE",created_at:notice.created_at,content:AUTO_REFUSAL_NOTICE}),inserted=!0,insertedAt=i),steps.push(index>=notice.at?{...step,step_index:index+1,native_step_index:step.native_step_index??index}:step)}inserted||(insertedAt=transcript.steps.length,steps.push({step_index:notice.at,type:MODE_NOTICE_STEP,status:"DONE",created_at:notice.created_at,content:AUTO_REFUSAL_NOTICE}));const basePrefix=Number.isInteger(transcript.immutablePrefix)?transcript.immutablePrefix:transcript.steps.length,immutablePrefix=insertedAt<=basePrefix?basePrefix+1:basePrefix;return modeNoticeCache.set(transcript.steps,{notice,steps,immutablePrefix}),{...transcript,steps,history:`${transcript.history}:auto-refusal:${notice.at}`,immutablePrefix,baseSteps:void 0}}function rememberAutoRefusalNotice(rawId) {
     modeNotices.has(rawId) || (modeNotices.set(rawId, { at: maxStepIndex(transcriptOf(rawId).steps) + 1, created_at: (/* @__PURE__ */ new Date()).toISOString() }), clearSessionReadFlights(rawId), syncTranscriptAppend(rawId));
   }
 function withoutStaleWorking(rawId,native){const mark=staleWorkingAt.get(rawId);return mark===void 0||!native?native:Number.isInteger(native.step_count)&&native.step_count>mark?(staleWorkingAt.delete(rawId),native):nativeWorking(native)?{...native,status:"CASCADE_RUN_STATUS_IDLE",not_fully_idle:!1}:native}function nativeStateOf(rawId){let native;try{native=summaryDb().get(rawId),noteSummaryRead()}catch(error){noteSummaryRead(error)}return withoutStaleWorking(rawId,native)} function nativeHistoryWorker(rawId) {
@@ -662,15 +668,20 @@ function quietUnspecified(rawId, native, running, statesFailed) {
     !rewinding.has(pid) && !nativeCuts.has(rawId) && !cutChecks.has(rawId) &&
     isSessionFilesQuiet(rawId);
 } function resolvedSessionStatus(rawId, native, state, statesFailed, evidence) {
-  const turn = promptTurns.get(toPersonaId(rawId));
-  if (state.status === "working" && !native?.killed && !turn?.cancelled && !permissionAsks.get(rawId)?.size &&
-      turn?.bgSettledIndex !== undefined && evidence.settled() === "done") return "done";
+  // The open transport can outlive both forms of foreground completion.
+  const pid = toPersonaId(rawId), turn = promptTurns.get(pid), runner = activeTurns.get(pid);
+  if (state.status === "working" && !native?.killed && !turn?.cancelled && !permissionAsks.get(rawId)?.size) {
+    if (turn?.bgSettledIndex !== undefined && evidence.settled() === "done") return "done";
+    if (!turn && runner?.waiting && !autonomousTurns.has(pid)) {
+      return runner.turn.streamingText.trim() || evidence.settled() === "done" ? "done" : "idle";
+    }
+  }
   if (state.status !== "unknown" || statesFailed || rewinding.has(toPersonaId(rawId)) ||
       nativeCuts.has(rawId)) return state.status;
   if (state.reason === "summary_behind" || state.reason === "no_summary" ||
       state.reason === "summary_not_idle" && isUnspecifiedSummaryStatus(native?.status)) {
     const settled = evidence.settled();
-    // Preserve confirmed done status while a cut check is in flight to avoid done/unknown oscillation.
+    // Preserve done status through an in-flight cut check.
     if (settled === "done" || (!cutChecks.has(rawId) && settled)) return settled;
   }
   if (cutChecks.has(rawId)) return state.status;
@@ -864,6 +875,7 @@ function inputKey(rawId,transcript=exportedTranscriptOf(rawId)){const input=tran
     turn.streamingText = "";
     turn.lastBgReplyIndex = turn.bgSettledIndex;
     turn.bgSettledIndex = undefined;
+    turn.quietCheckedAt = undefined;
     settledTurns.delete(rawId);
     writePrivate(brainDirOf(rawId), TURN_COMPLETION, "");
     rt.sessionsChanged(0);
@@ -894,18 +906,49 @@ function inputKey(rawId,transcript=exportedTranscriptOf(rawId)){const input=tran
     turn.compactionContinued ||= steps.some((step) => step.step_index > turn.compactionCheckpoint && step.type !== "CHECKPOINT" && exportedWork(step));
     if (turn.compactionContinued) steerQueuedIntoTurn(rawId, pid, turn);
   }
-  function steerQueuedIntoTurn(rawId, pid, turn, firstOnly = false) {
-    const runner = activeTurns.get(pid), queue = queuedTurns.get(pid);
-    if (!queue?.length || runner?.turn !== turn || typeof runner.steer !== "function" ||
-        turn.cancelled || cancelling.has(rawId) || permissionAsks.get(rawId)?.size) return;
-    const length = queue.length;
-    while (queue.length && !isCompactCommand(cleanUserText(queue[0].params?.text || "")) &&
-        optionsMatchActiveTurn(rawId, runner, queue[0])) {
-      runner.steer(queue.shift());
-      if (firstOnly) break;
+  function steerEligible(rawId, runner, entry) {
+    return !runner.turn?.cancelled && !cancelling.has(rawId) && !permissionAsks.get(rawId)?.size &&
+      !isCompactCommand(cleanUserText(entry.params.text || "")) && optionsMatchActiveTurn(rawId, runner, entry);
+  }
+
+  function handoffEligible(rawId, runner, entry) {
+    return !entry.steerFailed && runner.acp === acpOf(rawId) && runner.acp.isSessionLoaded(rawId) &&
+      steerEligible(rawId, runner, entry);
+  }
+
+  function shiftQueue(pid) {
+    const queue = queuedTurns.get(pid);
+    const entry = queue?.shift();
+    if (entry) {
+      if (!queue.length) queuedTurns.delete(pid);
+      rt.sessionsChanged(0);
     }
-    if (queue.length === 0) queuedTurns.delete(pid);
-    if (queue.length < length) rt.sessionsChanged(0);
+    return entry;
+  }
+
+  function steerQueuedIntoTurn(rawId, pid, turn) {
+    const runner = activeTurns.get(pid), head = queuedTurns.get(pid)?.[0];
+    if (runner?.turn === turn) steerHead(rawId, pid, runner, head);
+  }
+
+  function steerHead(rawId, pid, runner, head) {
+    if (!head || !runner?.steer || runner.steeringHead || head.steerFailed || !steerEligible(rawId, runner, head)) return false;
+    runner.steeringHead = head;
+    const turn = runner.turn;
+    const stillHead = () => runner.turn === turn && queuedTurns.get(pid)?.[0] === head;
+    runner.steer(head, {
+      cancelled: () => !stillHead() || !steerEligible(rawId, runner, head),
+      onSent: () => {
+        runner.steeringHead = undefined;
+        shiftQueue(pid);
+      },
+      onUnsent: () => {
+        if (runner.turn !== turn) return;
+        runner.steeringHead = undefined;
+        if (stillHead() && !turn.cancelled) head.steerFailed = true;
+      },
+    });
+    return true;
   }
   function settleForegroundTurn(rawId, turn, acp, snapshot) {
     const pid = toPersonaId(rawId);
@@ -926,7 +969,7 @@ function inputKey(rawId,transcript=exportedTranscriptOf(rawId)){const input=tran
     commitLiveText(pid, turn);
     syncTranscriptAppend(rawId, undefined, snapshot);
     rt.sessionsChanged(0);
-    steerQueuedIntoTurn(rawId, pid, turn, true);
+    activeTurns.get(pid)?.nativePrompt?.settle();
     if (completion.quiet) log(`agy ${pid}: settled a turn ${quietSettleMs}ms after its final reply with nothing new`);
   }
 
@@ -3370,7 +3413,7 @@ function refusalFollowUpParams(rawId,pid,refusals,{isAsst,params,acp}){const env
     for (const { input } of turn.deferredSteers) appendLiveInput(turn, input);
     return true;
   }
-  function clearSessionReadFlights(rawId){for(const k of itemsFlights.keys())k.startsWith(`${rawId}:`)&&itemsFlights.delete(k);for(const k of prepareFlights.keys())k.startsWith(`${rawId}:`)&&prepareFlights.delete(k);cursorFlights.delete(rawId),deleteRollingTail(rawId),deleteListedIncState(rawId)}function beginLiveTurn(rawId,pid,turn,images){if(missedWakes.delete(rawId),clearExportPoll(rawId),prepareLiveTurn(rawId,turn),(turn.userText||images.length)&&(appendLiveInput(turn,liveUserInput(turn.userText,turn.clientMsgId,turn.startedIso,images)),turn.clientMsgId)){for(sentMsgIds.set(`${rawId}:${turn.inputCount}`,{text:comparableInput(turn.userText),clientMsgId:turn.clientMsgId});sentMsgIds.size>512;)sentMsgIds.delete(sentMsgIds.keys().next().value);bumpSentMsgVersion(rawId)}promptFailures.delete(rawId),promptTurns.set(pid,turn),clearSessionReadFlights(rawId),rt.streamEnd(pid),syncTranscriptAppend(rawId)}function rememberPromptNotice(rawId, turn, text, error) {
+  function clearSessionReadFlights(rawId){for(const k of itemsFlights.keys())k.startsWith(`${rawId}:`)&&itemsFlights.delete(k);for(const k of prepareFlights.keys())k.startsWith(`${rawId}:`)&&prepareFlights.delete(k);cursorFlights.delete(rawId),deleteRollingTail(rawId),deleteListedIncState(rawId)}function beginLiveTurn(rawId,pid,turn,images){if(missedWakes.delete(rawId),clearExportPoll(rawId),!turn.startedIso&&prepareLiveTurn(rawId,turn),(turn.userText||images.length)&&(appendLiveInput(turn,liveUserInput(turn.userText,turn.clientMsgId,turn.startedIso,images)),turn.clientMsgId)){for(sentMsgIds.set(`${rawId}:${turn.inputCount}`,{text:comparableInput(turn.userText),clientMsgId:turn.clientMsgId});sentMsgIds.size>512;)sentMsgIds.delete(sentMsgIds.keys().next().value);bumpSentMsgVersion(rawId)}promptFailures.delete(rawId),promptTurns.set(pid,turn),clearSessionReadFlights(rawId),rt.streamEnd(pid),syncTranscriptAppend(rawId),rt.sessionsChanged(0)}function rememberPromptNotice(rawId, turn, text, error) {
     const input = turn.liveSteps[0];
     if (input?.type !== "USER_INPUT") return false;
     const notice = { text, ts: new Date().toISOString(), error };
@@ -3381,17 +3424,7 @@ function refusalFollowUpParams(rawId,pid,refusals,{isAsst,params,acp}){const env
     turn.liveSteps[0] = { ...input, prompt_notice: notice };
     return true;
   }
-function withPromptNotices(rawId,steps){const receipts=promptNotices.get(rawId);if(!receipts)return steps;let inputs=0;return steps.map(step=>{if(!explicitInput(step))return step;const receipt=receipts.get(++inputs);return!receipt||!atOrAfter(Date.parse(step.created_at),receipt.startedAt)||Date.parse(step.created_at)>Date.parse(receipt.notice.ts)||comparableInput(cleanUserText(step.content))!==receipt.text?step:{...step,prompt_notice:receipt.notice}})}function promptWork(turn,exportedSteps){return!!(turn.streamingText.trim()||turn.toolActivity||exportedSteps.some(exportedWork))}function exportedWork(step){return step.type==="GENERIC"||step.type==="CHECKPOINT"||step.tool_calls?.length||step.type==="PLANNER_RESPONSE"&&typeof step.content=="string"&&step.content.trim()}function atOrAfter(at,bound){return at>=(at%1e3===0?Math.floor(bound/1e3)*1e3:bound)}function transient401(error){if(!error)return!1;const text=typeof error=="string"?error:`${error.message??error.error??""} ${error.code??""} ${error.turn_error??""} ${error.content??""} ${JSON.stringify(error.data??"")}`;return/\b401\b/.test(text)&&/\bUNAUTHENTICATED\b/i.test(text)&&/missing (?:the )?(?:required )?(?:authentication |auth )?credentials?\b/i.test(text)&&!SIGNED_OUT.test(text)}function withoutRetriedInputs(rawId,steps){const retries=promptRetries.get(rawId);if(!retries)return steps;const hidden=new Set;for(const retry of retries){let inputs=0,firstInput=!1;for(const step of steps){if(hidden.has(step))continue;const input=explicitInput(step);if(input&&inputs++,step.step_index<=retry.base||inputs<retry.inputCount)continue;const at=Date.parse(step.created_at);if(!Number.isNaN(at)&&(!atOrAfter(at,retry.startedAt)||at>retry.endedAt))break;if(input){if(comparableInput(cleanUserText(step.content))!==retry.text)break;if(firstInput){atOrAfter(at,retry.retriedAt)&&hidden.add(step);break}firstInput=!0}else{if(exportedWork(step))break;step.type==="ERROR_MESSAGE"&&at<=retry.retriedAt&&transient401(step)&&hidden.add(step)}}}return hidden.size?steps.filter(step=>!hidden.has(step)):steps}function promptSteps(rawId,turn){let inputs=0;return exportedTranscriptOf(rawId).steps.filter(step=>(explicitInput(step)&&inputs++,step.step_index>turn.exportedBaseMax&&(turn.priorPending.length?inputs===turn.inputCount:inputs<=turn.inputCount)))}const EMPTY_RESPONSE="No response returned. Please try again.";function emptyPrompt(turn,result,steps){return!isCompactCommand(turn.userText)&&result?.stopReason==="end_turn"&&turn.liveSteps[0]?.type==="USER_INPUT"&&!promptWork(turn,steps)&&!steps.some(step=>step.type==="ERROR_MESSAGE"||["ERROR","CANCELLED","CANCELED"].includes(step.status))}async function retryPrompt(acp,rawId,blocks,turn,{failure,result,cancelled,allowAuthRetry}){if(failure?.noPromptReplay||cancelled()||result?.stopReason==="cancelled"||promptWork(turn,[])||failure&&(!allowAuthRetry||!transient401(failure)))return;const steps=promptSteps(rawId,turn),last=steps.findLast(step=>["USER_INPUT","PLANNER_RESPONSE","GENERIC","ERROR_MESSAGE"].includes(step.type)),authRetry=allowAuthRetry&&(failure||last?.type==="ERROR_MESSAGE"&&atOrAfter(Date.parse(last.created_at),Date.parse(turn.startedIso))&&transient401(last));if(promptWork(turn,steps)||!authRetry&&!emptyPrompt(turn,result,steps))return;if(acp.closeError?.signInReplaced)return{failure:acp.closeError};const retry=new AbortController;turn.retry=retry;try{await delay(promptRetryDelayMs,void 0,{signal:retry.signal})}catch(err){if(!retry.signal.aborted)throw err}finally{turn.retry=void 0}if(retry.signal.aborted&&retry.signal.reason?.signInReplaced)return{failure:retry.signal.reason};if(acp.closeError?.signInReplaced)return{failure:acp.closeError};if(cancelled())return;const settled=promptSteps(rawId,turn);if(authRetry?promptWork(turn,settled):!emptyPrompt(turn,result,settled))return;const marker={base:turn.exportedBaseMax,inputCount:turn.inputCount,text:comparableInput(turn.userText),startedAt:Date.parse(turn.startedIso),retriedAt:Date.now(),endedAt:1/0},retries=promptRetries.get(rawId)??[];promptRetries.set(rawId,[...retries,marker]),turn.streamingText="",turn.activeThoughtStep=null,turn.pendingThought="";try{return{result:await acp.prompt(rawId,blocks)}}catch(err){return{failure:err}}finally{const ongoing=promptRetries.get(rawId);if(ongoing?.includes(marker))promptRetries.set(rawId,ongoing.map(entry=>entry===marker?{...marker,endedAt:Date.now()}:entry))}}function buildPromptBlocks(params,images){const blocks=[];if(typeof params.context=="string"&&params.context.trim()){const ctx=params.context.trim();blocks.push({type:"resource",resource:{uri:"persona-context:///snapshot.txt",mimeType:"text/plain",text:contextWrapped(ctx)?ctx:`<persona-context>
-${ctx}
-</persona-context>`}})}
-  if (params.text) {
-    const user = {type: "text", text: params.text};
-    // agy keeps a request prefix in its compaction checkpoint. Put ordinary text first.
-    // Slash-leading inputs keep their existing routing, including the workflow command ordering.
-    if (blocks.length > 0 && typeof params.text === "string" && !params.text.trimStart().startsWith("/")) blocks.unshift(user);
-    else blocks.push(user);
-  }
-  let refused=0;for(const img of images){if(!inspectImage(Buffer.from(img.data,"base64")).ok){refused++;continue}blocks.push({type:"image",data:img.data,mimeType:img.mime})}refused&&blocks.push({type:"text",text:`[${refused} attached picture${refused>1?"s were":" was"} incomplete or damaged and not sent; tell the user and go on without it]`});return blocks}
+function withPromptNotices(rawId,steps){const receipts=promptNotices.get(rawId);if(!receipts)return steps;let inputs=0;return steps.map(step=>{if(!explicitInput(step))return step;const receipt=receipts.get(++inputs);return!receipt||!atOrAfter(Date.parse(step.created_at),receipt.startedAt)||Date.parse(step.created_at)>Date.parse(receipt.notice.ts)||comparableInput(cleanUserText(step.content))!==receipt.text?step:{...step,prompt_notice:receipt.notice}})}
 function send(params){return sendTurn(params,!1)}async function sendTurn(params, preserveLatest = false, policyFollowUpCount = 0) {
     const rawId = ownedId(params.session_id), pid = toPersonaId(rawId);brainCandidateCache.delete(rawId);if (rewinding.has(pid)) throw new RpcError("The conversation is being rewound", "rewind_busy");
     if (forking.has(pid)) throw new RpcError("The conversation is being forked", "fork_turn_running");
@@ -3401,11 +3434,12 @@ function send(params){return sendTurn(params,!1)}async function sendTurn(params,
       if (unreadable && !statesFailed && statPresence(join(agyDir, "conversations", `${rawId}.db`)) >= 0) throw new RpcError(unreadable.msg, "not_found", { delivered: "none", reason: "session_unreadable", retryable: false });
     }
     const cwd = sessionCwds.get(rawId) || home, isAsst = isAssistant(rawId, params.assistant, cwd);
+    const runner = activeTurns.get(pid), release = runner?.turn?.bgSettledIndex !== undefined || runner?.waiting && !runner.finishPending;
     if (params.origin === INBOX_ORIGIN && !isAsst) throw new RpcError("Inbox session requires assistant mode", INBOX_POLICY_ERROR_CODE);
     const wantGuest = wantGuestOf(rawId, params.guest_policy, params.origin);
     if (wantGuest && !isAsst) throw new RpcError("Guest session requires assistant mode", GUEST_POLICY_ERROR_CODE);
     if (wantGuest && params.mode && params.mode !== "default") throw new RpcError("Guest sessions only support default permission mode", "invalid_permission_mode");
-    if ((isAsst && !isAssistant(rawId) || params.origin !== void 0 && params.origin === INBOX_ORIGIN !== isInboxSession(rawId) || params.guest_policy !== void 0 && !isGuestSession(rawId) || params.restart_worker === true) && (hasLiveWork(pid) || nativeWorking(nativeStateOf(rawId)))) throw new RpcError("Antigravity session is busy", "busy");
+    if ((isAsst && !isAssistant(rawId) || params.origin !== void 0 && params.origin === INBOX_ORIGIN !== isInboxSession(rawId) || params.guest_policy !== void 0 && !isGuestSession(rawId) || params.restart_worker === true) && !release && (hasLiveWork(pid) || nativeWorking(nativeStateOf(rawId)))) throw new RpcError("Antigravity session is busy", "busy");
     const { hasPolicy, policy: requestedPolicy } = validatePolicyParam(params);
     let prevPolicy = "";
     try {
@@ -3416,104 +3450,141 @@ function send(params){return sendTurn(params,!1)}async function sendTurn(params,
     const expectedPolicy = personaSessions.get(rawId)?.supervision_policy;
     if (!hasPolicy && expectedPolicy && policyHash(prevPolicy) !== expectedPolicy) throw new RpcError("The persisted supervision policy changed; the node must supply the current policy", SUPERVISION_ERROR_CODE);
     const nextPolicy = hasPolicy ? requestedPolicy : prevPolicy;
-    if (hasPolicy && nextPolicy !== prevPolicy && (hasLiveWork(pid) || nativeWorking(nativeStateOf(rawId)))) throw new RpcError("Wait for the current turn to finish before changing supervision policy", "busy");
+    if (hasPolicy && nextPolicy !== prevPolicy && !release && (hasLiveWork(pid) || nativeWorking(nativeStateOf(rawId)))) throw new RpcError("Wait for the current turn to finish before changing supervision policy", "busy");
     isAsst || markPersonaDriven(rawId), retireAutonomousTurn(rawId);
     const entry = { params, cwd, isAsst, hasPolicy, prevPolicy, nextPolicy, preserveLatest, policyFollowUpCount, queueText: params.text || "", images: Array.isArray(params.images) ? params.images.filter((img) => typeof img?.data == "string" && img.data).map((img) => ({ mime: img.media_type || img.mime || "image/png", data: img.data })) : [] };
-    if (activeTurns.has(pid)) {
-      const runner2 = activeTurns.get(pid);
-      if ((params.steer === true || runner2.turn?.compactionContinued === true || runner2.turn?.bgSettledIndex !== undefined) && !runner2.turn?.cancelled && !cancelling.has(rawId) && !queuedTurns.get(pid)?.length && !permissionAsks.get(rawId)?.size && !isCompactCommand(cleanUserText(params.text || "")) && optionsMatchActiveTurn(rawId, runner2, entry)) {
-        if (typeof runner2?.steer == "function") return runner2.steer(entry), {};
-        if (runner2?.setupPending) return runner2.pendingSteers.push(entry), {};
+    if (runner) {
+    const queue = queuedTurns.get(pid) ?? [];
+    if (params.client_msg_id && queue.some(item => item.params.client_msg_id === params.client_msg_id)) return { queued: true };
+    if (!queue.length && !release && (params.steer === true || runner.turn?.compactionContinued) &&
+        steerEligible(rawId, runner, entry)) {
+      if (runner.steer) return runner.steer(entry), {};
+      if (runner.setupPending) return runner.pendingSteers.push(entry), {};
+    }
+    queuedTurns.set(pid, queue);
+    queue.push(entry);
+    const ready = release && queue.length === 1 && promiseForEntry(entry);
+    runner.nativePrompt?.wake();
+    rt.sessionsChanged(0);
+    return ready || { queued: true };
+  }
+  const ready = promiseForEntry(entry), started = {};
+  activeTurns.set(pid, started);
+  started.promise = runQueue(rawId, pid, started, entry);
+  rt.sessionsChanged(0);
+  return ready;
+}function promiseForEntry(entry) {
+  return new Promise((resolve, reject) => Object.assign(entry, { resolve, reject }));
+}
+
+  function queuedPromptBusy() {
+  return new RpcError("Antigravity session is busy", "busy", { delivered: "none", reason: "agy_prompt_busy", retryable: true });
+}
+
+  function markUndeliveredHead(rawId, entry) {
+  const error = queuedPromptBusy();
+  entry.reject?.(error);
+  entry.resolve = entry.reject = undefined;
+  promptFailures.set(rawId, { input: inputKey(rawId), fields: { turn_error: error.message, turn_error_kind: "transient", turn_error_after_work: false } });
+  rt.sessionsChanged(0);
+}
+
+  async function runQueue(rawId, pid, runner, entry) {
+  const abandoned = () => stopped || archived.has(rawId) || unreadableSessions.has(rawId);
+  try {
+    while (entry) {
+      try {
+        await runTurn(rawId, pid, runner, entry);
+      } catch (error) {
+        entry.reject?.(error);
+        log(`agy prompt error (${pid}): ${error.message}`);
       }
-      let queue = queuedTurns.get(pid);
-      return queue || queuedTurns.set(pid, queue = []), queue.push(entry), rt.sessionsChanged(0), { queued: true };
-    }
-    const ready = new Promise((resolve2, reject) => Object.assign(entry, { resolve: resolve2, reject })), runner = {};
-    return activeTurns.set(pid, runner), runner.promise = runQueue(rawId, pid, runner, entry), rt.sessionsChanged(0), ready;
-  }async function runQueue(rawId, pid, runner, first) {
-    let entry = first;
-    try {
-      for (; entry; ) {
-        try {
-          await runTurn(rawId, pid, runner, entry);
-        } catch (err) {
-          entry.reject?.(err), log(`agy prompt error (${pid}): ${err.message}`);
-        }
-        if (stopped || archived.has(rawId)) break;
-        if (unreadableSessions.has(rawId)) {
-          queuedTurns.delete(pid);
-          break;
-        }
-        syncTranscriptAppend(rawId);
-        const done = runner.turn;
-        if (done && !done.cancelled && !done.pendingDetach && !done.failed && !cancelling.has(rawId)) {
-          const usedPolicy = entry.policyFollowUpCount || 0, canPolicy = !!done.gateRuleDenials?.length && usedPolicy < MAX_GATE_RULE_FOLLOW_UPS, followUps = [...done.refusals || [], ...canPolicy ? [formatGateRuleFollowUp(done.gateRuleDenials)] : []];
-          if (followUps.length) {
-            entry = { params: refusalFollowUpParams(rawId, pid, followUps, { isAsst: entry.isAsst, params: entry.params, acp: runner.acp }), cwd: entry.cwd, isAsst: entry.isAsst, hasPolicy: false, prevPolicy: entry.nextPolicy, nextPolicy: entry.nextPolicy, preserveLatest: true, policyFollowUpCount: usedPolicy + (canPolicy ? 1 : 0), queueText: "", images: [] };
-            continue;
-          }
-        }
-        const queue = queuedTurns.get(pid);
-        entry = queue?.shift(), entry && (entry.fromQueue = true, queue.length === 0 && queuedTurns.delete(pid), rt.sessionsChanged(0));
+      if (abandoned()) {
+        if (unreadableSessions.has(rawId)) queuedTurns.delete(pid);
+        break;
       }
-    } finally {
-      activeTurns.get(pid) === runner && (activeTurns.delete(pid), cancelling.delete(rawId), runner.hadTurn && completedTurns.add(pid), syncTranscriptAppend(rawId), bumpWatchedPoll(pid), rt.sessionsChanged(0), runner.exportPoll && scheduleExportPoll(rawId, ...runner.exportPoll)), (pendingSharedStarts.size || runner.acp && (acpPool.isSuperseded(runner.acp.poolKey, runner.acp) || staleReason(runner.acp))) && queueMicrotask(reapAssistants), want && maybeExit();
+      syncTranscriptAppend(rawId);
+      const done = runner.turn;
+      let followUp;
+      if (done && !done.cancelled && !done.pendingDetach && !done.failed && !cancelling.has(rawId)) {
+        const usedPolicy = entry.policyFollowUpCount || 0;
+        const canPolicy = !!done.gateRuleDenials?.length && usedPolicy < MAX_GATE_RULE_FOLLOW_UPS;
+        const followUps = [...done.refusals || [], ...canPolicy ? [formatGateRuleFollowUp(done.gateRuleDenials)] : []];
+        if (followUps.length) {
+          followUp = { params: refusalFollowUpParams(rawId, pid, followUps, { isAsst: entry.isAsst, params: entry.params, acp: runner.acp }), cwd: entry.cwd, isAsst: entry.isAsst, hasPolicy: false, prevPolicy: entry.nextPolicy, nextPolicy: entry.nextPolicy, preserveLatest: true, policyFollowUpCount: usedPolicy + (canPolicy ? 1 : 0), queueText: "", images: [] };
+        }
+      }
+      const head = () => (!done?.cancelled && followUp) || queuedTurns.get(pid)?.[0];
+      const native = runner.nativePrompt;
+      runner.waiting = !!(native?.open || runner.finishPending);
+      do {
+        entry = runner.waiting ? await native.next(head, {
+          abandoned,
+          ready: () => !runner.finishPending || done.bgSettledIndex !== undefined || done.cancelled || !runner.acp.proc,
+          compatible: head => handoffEligible(rawId, runner, head),
+          timeoutMs: interruptSettleMs,
+          expired: head => markUndeliveredHead(rawId, head),
+        }) : head();
+        // Queue edits can arrive while the scheduler awaits the native request.
+      } while (!abandoned() && entry !== head());
+      runner.waiting = false;
+      const finish = runner.finishPending;
+      runner.finishPending = undefined;
+      finish?.();
+      if (!entry || abandoned()) break;
+      entry.continuation = native?.open ? native : undefined;
+      entry.fromQueue = entry !== followUp;
+      if (entry.fromQueue && !entry.continuation) shiftQueue(pid);
     }
-  }async function runTurn(rawId, pid, runner, entry) {
-    const { params, images, cwd, isAsst, hasPolicy, prevPolicy, resolve: readyResolve, reject: readyReject } = entry;
-    let { nextPolicy } = entry;
-    const blocks = buildPromptBlocks(params, images);
-    const userText = cleanUserText(params.text || "");
-    const compaction = isCompactCommand(userText) ? { state: "running", started_at: new Date().toISOString() } : undefined;
-    const turn = { seq: nextTurnSeq++, historySeq: void 0, userText, compaction, clientMsgId: typeof params.client_msg_id == "string" && params.client_msg_id ? params.client_msg_id : void 0, streamingText: "", liveSteps: [], activeThoughtStep: null, pendingThought: "", liveToolsById: /* @__PURE__ */ new Map(), nextToolNum: 0, thoughtTimer: void 0, priorPending: [], exportedBaseMax: void 0, baseMaxIndex: void 0, nextStepIndex: void 0, startedIso: "", failed: false, newMessage: false, startedAt: Date.now(), lastSessionUpdateAt: Date.now(), bgSettledIndex: void 0, pollTimer: void 0, cancelled: false };
-    runner.turn = turn, runner.acp = void 0, runner.exportPoll = void 0, runner.setupPending = true, runner.pendingSteers = [], runner.activeIsAsst = isAsst, runner.activePolicy = nextPolicy, runner.activeChannelKey = params.channel ? normalizeChannel(params.channel, providerEnv, agyDir).key : (isAsst ? assistantAcps.get(rawId)?.channelSpec?.key : acpPool.sessionPools.has(rawId) ? acpPool.forSession(rawId)?.channelSpec?.key : void 0) || (personaSessions.get(rawId)?.channel ? normalizeChannel(personaSessions.get(rawId).channel, providerEnv, agyDir).key : defaultChannel.key), runner.activeGuest = false, runner.activeInbox = false, runner.activeGuestPolicyKey = "", runner.activeInboxPolicyKey = "", runner.activeModel = params.model || sessionModels.get(rawId) || readStoredModel(rawId) || configuredModel() || "", runner.activeMode = params.mode || effectiveModeOf(rawId), runner.activeEffort = params.effort || readStoredMode(rawId)?.effort || "";
-    try {
-      const g = wantGuestOf(rawId, params.guest_policy, params.origin), i = !g && (params.origin !== void 0 ? params.origin === INBOX_ORIGIN : isInboxSession(rawId));
-      runner.activeGuest = g, runner.activeInbox = i, g && (runner.activeGuestPolicyKey = JSON.stringify(normalizeGuestPolicy(params.guest_policy ?? guestSessions.get(rawId)?.rawPolicy ?? personaSessions.get(rawId)?.guest_policy))), i && (runner.activeInboxPolicyKey = JSON.stringify(normalizeInboxPolicy(params.inbox_policy ?? inboxSessions.get(rawId)?.rawPolicy ?? personaSessions.get(rawId)?.inbox_policy, agyDir, home)));
-    } catch {
+  } finally {
+    runner.finishPending?.();
+    if (activeTurns.get(pid) === runner) {
+      activeTurns.delete(pid);
+      cancelling.delete(rawId);
+      if (runner.hadTurn) completedTurns.add(pid);
+      syncTranscriptAppend(rawId);
+      bumpWatchedPoll(pid);
+      rt.sessionsChanged(0);
+      if (runner.exportPoll) scheduleExportPoll(rawId, ...runner.exportPoll);
     }
-    try {
-      runner.activeOrchestrator = validateOrchestratorParam(params.orchestrator);
-    } catch {
-      runner.activeOrchestrator = { planner: "", executor: "" };
-    }
-    let wasCancelled = false;
-    try {
-      const isCompact = !!turn.compaction;
-      let prepared = false, earlyPrepared = false, compactPrompted = false, compactErr = "";
-      const startLive = () => {
+    if (pendingSharedStarts.size || runner.acp && (acpPool.isSuperseded(runner.acp.poolKey, runner.acp) || staleReason(runner.acp))) queueMicrotask(reapAssistants);
+    if (want) maybeExit();
+  }
+}async function runTurn(rawId,pid,runner,entry){const{params,images,cwd,isAsst,hasPolicy,prevPolicy,resolve:readyResolve,reject:readyReject,continuation}=entry;let{nextPolicy}=entry;const blocks=buildPromptBlocks(params,images);const userText=cleanUserText(params.text||"");
+const compaction = isCompactCommand(userText) ? { state: "running", started_at: new Date().toISOString() } : undefined;
+const turn={seq:nextTurnSeq++,historySeq:void 0,userText,compaction,clientMsgId:typeof params.client_msg_id=="string"&&params.client_msg_id?params.client_msg_id:void 0,streamingText:"",liveSteps:[],activeThoughtStep:null,pendingThought:"",liveToolsById:new Map,nextToolNum:0,thoughtTimer:void 0,priorPending:[],exportedBaseMax:void 0,baseMaxIndex:void 0,nextStepIndex:void 0,startedIso:"",failed:!1,newMessage:!1,startedAt:Date.now(),lastSessionUpdateAt:Date.now(),bgSettledIndex:void 0,pollTimer:void 0,cancelled:!1};runner.turn=turn,runner.exportPoll=void 0,runner.setupPending=!0,runner.pendingSteers=[];
+if (!continuation) {
+runner.acp=void 0,runner.nativePrompt=void 0,runner.activeIsAsst=isAsst,runner.activePolicy=nextPolicy,runner.activeChannelKey=params.channel?normalizeChannel(params.channel,providerEnv,agyDir).key:(isAsst?assistantAcps.get(rawId)?.channelSpec?.key:acpPool.sessionPools.has(rawId)?acpPool.forSession(rawId)?.channelSpec?.key:void 0)||(personaSessions.get(rawId)?.channel?normalizeChannel(personaSessions.get(rawId).channel,providerEnv,agyDir).key:defaultChannel.key),runner.activeGuest=!1,runner.activeInbox=!1,runner.activeGuestPolicyKey="",runner.activeInboxPolicyKey="",runner.activeModel=params.model||sessionModels.get(rawId)||readStoredModel(rawId)||configuredModel()||"",runner.activeMode=params.mode||effectiveModeOf(rawId),runner.activeEffort=params.effort||readStoredMode(rawId)?.effort||"";try{const g=wantGuestOf(rawId,params.guest_policy,params.origin),i=!g&&(params.origin!==void 0?params.origin===INBOX_ORIGIN:isInboxSession(rawId));runner.activeGuest=g,runner.activeInbox=i,g&&(runner.activeGuestPolicyKey=JSON.stringify(normalizeGuestPolicy(params.guest_policy??guestSessions.get(rawId)?.rawPolicy??personaSessions.get(rawId)?.guest_policy))),i&&(runner.activeInboxPolicyKey=JSON.stringify(normalizeInboxPolicy(params.inbox_policy??inboxSessions.get(rawId)?.rawPolicy??personaSessions.get(rawId)?.inbox_policy,agyDir,home)))}catch{}try{runner.activeOrchestrator=validateOrchestratorParam(params.orchestrator)}catch{runner.activeOrchestrator={planner:"",executor:""}}
+}
+let wasCancelled=!1;try{const isCompact=!!turn.compaction;let prepared=!1,earlyPrepared=!1,compactPrompted=!1,compactErr="";const startLive = () => {
         cancelling.delete(rawId), staleWorkingAt.delete(rawId), completedTurns.delete(pid), settledTurns.delete(rawId), noCutChecks.delete(rawId), deleteListedTranscript(rawId), deleteRollingTail(rawId),deleteListedIncState(rawId),writePrivate(brainDirOf(rawId), TURN_COMPLETION, ""), beginLiveTurn(rawId, pid, turn, blocks.filter((block) => block.type === "image"));
-      };
-      let acp;
-      try {
-        await checkCredentials();
-        if (stopped || turn.cancelled || archived.has(rawId)) {
-          readyResolve?.();
-          return;
+      };let acp = continuation?.acp;
+try {
+if (!acp) {
+if(await checkCredentials(),stopped||turn.cancelled||archived.has(rawId)){readyResolve?.();return}
+acp=acpFor(rawId,isAsst,params.env,params.channel,cwd,{origin:params.origin,inboxPolicy:params.inbox_policy,guestPolicy:params.guest_policy,restartWorker:params.restart_worker===!0,markLatest:!entry.preserveLatest})}}catch(err){turn.failed=!0,!readyResolve&&!stopped&&!turn.cancelled&&!archived.has(rawId)&&!cancelling.has(rawId)&&(promptFailures.set(rawId,{input:inputKey(rawId),fields:{turn_error:err.message,turn_error_after_work:!1}}),rt.sessionsChanged(0));throw err}runner.acp=acp,runner.activeChannelKey=acp.channelSpec?.key||runner.activeChannelKey,runner.activeGuest=!!acp.guest,runner.activeInbox=!!acp.inbox,runner.activeGuestPolicyKey=acp.guest?acp.guestPolicyKey:"",runner.activeInboxPolicyKey=acp.inbox?acp.inboxPolicyKey:"";let retireUnreadable=!1,markedUnreadable=!1,keepForeground=false;
+const finish = () => {try{    if (compactPrompted) acp.invalidateMcp(rawId);
+    if(clearTimeout(turn.thoughtTimer),turn.thoughtTimer=void 0,clearInterval(turn.pollTimer),wasCancelled=turn.cancelled||cancelling.has(rawId),(promptTurns.get(pid)===turn||activeTurns.get(pid)?.turn===turn)&&cancelling.delete(rawId),((wasCancelled||turn.gateStopped||turn.inactive)&&turn.exportedBaseMax!==void 0||turn.signInReplaced)){const count=readConversationStates().get(rawId)?.step_count;staleWorkingAt.set(rawId,Number.isInteger(count)?count:-1)}withdrawPermissionAsks(rawId,"the turn ended");const missingSteers=!stopped&&!archived.has(rawId)&&finishSteerInputs(rawId,pid,turn);const expectReply=!!turn.streamingText.trim(),rollbackEarly=earlyPrepared&&!prepared;rollbackEarly&&(turn.liveSteps.length=0,turn.clientMsgId&&sentMsgIds.get(`${rawId}:${turn.inputCount}`)?.clientMsgId===turn.clientMsgId&&(sentMsgIds.delete(`${rawId}:${turn.inputCount}`),bumpSentMsgVersion(rawId)));let awaitExport=!1;if(!rollbackEarly&&!stopped&&!archived.has(rawId)&&turn.exportedBaseMax!==void 0){const notice=turn.streamedError?`API Error: ${turn.streamedError.turn_error}`:wasCancelled&&!expectReply&&!turn.pendingDetach?"\u5DF2\u4E2D\u65AD":turn.emptyResponse?`API Error: ${EMPTY_RESPONSE}`:!wasCancelled&&!turn.pendingDetach&&!turn.failed&&turn.gateRuleDenials?.length&&(entry.policyFollowUpCount||0)>=MAX_GATE_RULE_FOLLOW_UPS&&!turn.repliedAfterGateRule?formatGateRuleNotice(turn.gateRuleDenials):"",recorded=notice&&rememberPromptNotice(rawId,turn,notice,turn.streamedError),keepPartial=wasCancelled&&expectReply&&!turn.pendingDetach,keepPrior=!recorded&&!keepPartial&&(wasCancelled||turn.failed)&&turn.priorPending.length>0;if(recorded||keepPartial||!wasCancelled&&!turn.failed){const exported=exportedTranscriptOf(rawId);
+        if (acp.verifyPersonaMcp && exported.steps.findLast(step => step.type === "CHECKPOINT")?.step_index > turn.exportedBaseMax) {
+          acp.invalidateMcp(rawId);
         }
-        acp = acpFor(rawId, isAsst, params.env, params.channel, cwd, { origin: params.origin, inboxPolicy: params.inbox_policy, guestPolicy: params.guest_policy, restartWorker: params.restart_worker === true, markLatest: !entry.preserveLatest });
-      } catch (err) {
-        turn.failed = true, !readyResolve && !stopped && !turn.cancelled && !archived.has(rawId) && !cancelling.has(rawId) && (promptFailures.set(rawId, { input: inputKey(rawId), fields: { turn_error: err.message, turn_error_after_work: false } }), rt.sessionsChanged(0));
-        throw err;
-      }
-      runner.acp = acp, runner.activeChannelKey = acp.channelSpec?.key || runner.activeChannelKey, runner.activeGuest = !!acp.guest, runner.activeInbox = !!acp.inbox, runner.activeGuestPolicyKey = acp.guest ? acp.guestPolicyKey : "", runner.activeInboxPolicyKey = acp.inbox ? acp.inboxPolicyKey : "";
-      let retireUnreadable = false, markedUnreadable = false;
-      try {
-        entry.fromQueue && !acp.guest && !acp.inbox && (!hasPolicy || nextPolicy === prevPolicy) && !stopped && !turn.cancelled && !archived.has(rawId) && (startLive(), earlyPrepared = true);
-        await busyCall(acp, async () => {
-          if (stopped || turn.cancelled || archived.has(rawId)) {
-            readyResolve?.();
-            return;
+        const curMax=maxStepIndex(exported.steps),exportedReply=expectReply&&exportedHasReply(exported.steps,turn.exportedBaseMax,turn.streamingText,turn.inputCount,!0)?lastRelevantStep(exported.steps)?.step_index:void 0;let replyIndex;if((!(recorded||missingSteers)||explicitInputs(exported.steps)>=turn.inputCount)&&curMax>turn.exportedBaseMax&&(!expectReply||exportedHasReply(exported.steps,turn.exportedBaseMax,turn.streamingText,turn.inputCount))){
+          unexportedTurns.delete(rawId);
+          // A native export can renumber the live items. Deliver the reply under
+          // the current watch history before the export replaces that projection.
+          if (expectReply && !recorded && !wasCancelled && !turn.failed && !turn.pendingDetach &&
+              promptTurns.get(pid) === turn && rt.watching(pid) && appendLiveText(turn)) {
+            syncTranscriptAppend(rawId);
           }
-          if (!readyResolve && !hasPolicy) try {
-            nextPolicy = readPolicy(policyRoot, rawId), runner.activePolicy = nextPolicy;
-          } catch {
-          }
-          const cancelled = () => turn.cancelled || stopped || archived.has(rawId);
-          let retried = false, steered = false;
-          let resumed = false;
-          for (let attempt = 0; ; attempt++) try {
-            const runSetup = async () => {
+          replyIndex = lastRelevantStep(exported.steps)?.step_index;
+        }else{const settled=[...turn.priorPending,...turn.liveSteps];expectReply&&(turn.liveTextCommitted?replyIndex=settled.findLast(step=>step?.type==="PLANNER_RESPONSE")?.step_index:(settled.push({step_index:Math.max(curMax,settled.length?maxStepIndex(settled):turn.baseMaxIndex)+1,type:"PLANNER_RESPONSE",source:"MODEL",status:"DONE",created_at:new Date().toISOString(),content:turn.streamingText.trim()}),replyIndex=settled.at(-1)?.step_index)),settled.length&&(unexportedTurns.set(rawId,{base:turn.base,baseMaxIndex:turn.exportedBaseMax,seq:turn.historySeq??turn.seq,steps:settled,hasReply:expectReply,replyText:turn.streamingText,inputCount:turn.inputCount,waitForInput:recorded||missingSteers,expiresAt:Date.now()+exportSettleTimeoutMs}),awaitExport=!0)}!recorded&&!wasCancelled&&!turn.failed&&!keepForeground&&turn.bgSettledIndex===void 0&&rememberSettledTurn(rawId,turn,expectReply?exportedReply!==void 0?exported:null:exported,exportedReply??replyIndex)}else if(keepPrior){const exported=exportedTranscriptOf(rawId),curMax=maxStepIndex(exported.steps);curMax<=turn.exportedBaseMax&&(unexportedTurns.set(rawId,{base:turn.base,baseMaxIndex:turn.exportedBaseMax,seq:turn.historySeq??turn.seq,steps:turn.priorPending,hasReply:!1,replyText:"",inputCount:turn.inputCount-1,waitForInput:!1,expiresAt:Date.now()+exportSettleTimeoutMs}),awaitExport=!0)}}promptTurns.get(pid)===turn&&(promptTurns.delete(pid),rt.streamEnd(pid)),rollbackEarly&&!stopped&&!archived.has(rawId)&&syncTranscriptAppend(rawId),(prepared||!readyResolve)&&(runner.hadTurn=!0),awaitExport&&(runner.exportPoll=[turn.exportedBaseMax,expectReply])}finally{turn.releaseTranscript?.(),compactPrompted&&!stopped&&!Number.isInteger(turn.compactionCheckpoint)&&rt.compactionSettled(pid,compactErr||(wasCancelled||archived.has(rawId)?"Compaction cancelled":turn.failed?"Compaction failed":void 0)),persistSessionMode(rawId),persistSessionModel(rawId),!stopped&&(turn.inactive||turn.stalled)&&acp.proc&&acp.sequence===acp.stalledSequence&&setImmediate(()=>{replaceStalledAcp(acp,0).catch(()=>{})}),!stopped&&!turn.inactive&&!turn.stalled&&!turn.signInReplaced&&turn.exportedBaseMax!==void 0&&(refreshUsageWindows({acp}),setImmediate(()=>{!stopped&&!activeTurns.has(pid)&&readNativeError(rawId)}))}
+};
+try{!continuation&&entry.fromQueue&&!acp.guest&&!acp.inbox&&(!hasPolicy||nextPolicy===prevPolicy)&&!stopped&&!turn.cancelled&&!archived.has(rawId)&&(startLive(),earlyPrepared=!0);await (continuation ? withAcp : busyCall)(acp,async()=>{if(stopped||turn.cancelled||archived.has(rawId)){readyResolve?.();return}if(!readyResolve&&!hasPolicy)try{nextPolicy=readPolicy(policyRoot,rawId),runner.activePolicy=nextPolicy}catch{}const cancelled=()=>{
+  if(turn.cancelled||stopped||archived.has(rawId))return true;
+  if (continuation && !turn.written && (!handoffEligible(rawId, runner, entry) ||
+      entry.fromQueue && queuedTurns.get(pid)?.[0] !== entry)) return true;
+  return false
+};let retried=!1,steered=!1;for(let attempt=0;;attempt++){let resumed=!1;try{const runSetup = async () => {
               resumed = false;
               if (acp.guest && !isAttestedGuestAcp(acp) && (typeof params.guest_token != "string" || !SAFE_TOKEN_RE.test(params.guest_token))) {
                 await retireAssistantAcp(acp,void 0,"attestation_failed");
@@ -3568,202 +3639,160 @@ function send(params){return sendTurn(params,!1)}async function sendTurn(params,
                 throw err && typeof err == "object" && (err._fork = forkInfo), err;
               }
               forkInfo.hadFork && forkOptions.delete(rawId), persistSessionMode(rawId);
-            };
-            try {
-              await retryStaleModels(acp, runSetup);
-            } catch (err) {
-              const stage = !cancelled() && recoverForkOption(rawId, err);
-              if (stage === "model") await retryStaleModels(acp, runSetup);
-              else if (stage === "effort") persistSessionMode(rawId), rt.sessionsChanged();
-              else throw err;
-            }
-            if (cancelled()) {
-              readyResolve?.();
-              return;
-            }
-            prepared || (earlyPrepared || startLive(), turn.pollTimer = setInterval(() => {
-              if (turn.liveSteps.length > 0 && !backgroundWaitTurnIdle(turn, bgWaitGraceMs)) {
-                const delta = pollTurnExportDeltaSync(rawId, turn);
-                if (delta) {
-                  syncLiveWake(rawId, pid, turn, false, { exported: { steps: delta.steps } }, turn.exportBaseInputs);
-                  if (observePromptReport(rawId, delta.steps) && !turn.pendingDetach) acp.setPromptPaused(rawId, false);
-                  syncTranscriptAppend(rawId);
-                  settleCompactionTurn(rawId, pid, turn, delta.steps);
-                  if (quietSettleDue(turn, quietSettleMs) && Date.now() - (turn.quietCheckedAt ?? 0) >= 60_000) {
-                    turn.quietCheckedAt = Date.now();
-                    settleForegroundTurn(rawId, turn, acp, readTurnExport(rawId));
-                  }
-                  return;
-                }
-              }
-              const snapshot = readTurnExport(rawId);
-              syncLiveWake(rawId, pid, turn, false, snapshot);
-              pollForegroundTurn(rawId, turn, acp, snapshot);
-              settleCompactionTurn(rawId, pid, turn, snapshot.exported.steps);
-            }, exportPollMs), turn.pollTimer.unref?.(), prepared = true), acp.isAsst && acp.proc?.pid && (!acp.inbox || isAttestedInboxAcp(acp)) && (!acp.guest || isAttestedGuestAcp(acp)) && rt.assistantPid(pid, acp.proc.pid), deferredStarts.delete(rawId), persistPersonaSession(rawId, { awaiting_first_message: false, supervision_policy: policyHash(nextPolicy), origin: acp.inbox ? INBOX_ORIGIN : "", inbox_policy: acp.inbox ? params.inbox_policy ?? inboxSessions.get(rawId)?.rawPolicy : void 0, guest_policy: acp.guest ? params.guest_policy ?? guestSessions.get(rawId)?.rawPolicy : void 0 }), readyResolve?.(), isCompact && (compactPrompted = true);
-            const steeredPromises = [], steerAbort = new AbortController(), promptProc = acp.proc;
-            runner.activeModel = sessionModels.get(rawId) || runner.activeModel;
-            runner.activeMode = effectiveModeOf(rawId);
-            runner.activeEffort = params.effort || readStoredMode(rawId)?.effort || "";
-            runner.activeOrchestrator = validateOrchestratorParam(params.orchestrator);
-            runner.steer = steerEntry => {
-                const steerBlocks = buildPromptBlocks(steerEntry.params, steerEntry.images);
-                const images = steerBlocks.filter(block => block.type === "image");
-                const text = cleanUserText(steerEntry.params.text || "");
-                const clientMsgId = typeof steerEntry.params.client_msg_id === "string" && steerEntry.params.client_msg_id || undefined;
-                const next = acp.prompt(rawId, steerBlocks, {
-                  signal: steerAbort.signal, cancelled, expectedProc: promptProc,
-                  onSent: () => {
-                    steered = true;
-                    turn.inputCount++;
-                    turn.lastSessionUpdateAt = Date.now();
-                    resumeBackgroundTurn(rawId, pid, turn);
-                    if (text || images.length) {
-                      const input = liveUserInput(text, clientMsgId, new Date().toISOString(), images);
-                      input.steered = true;
-                      if (clientMsgId) {
-                        sentMsgIds.set(rawId + ":" + turn.inputCount, { text: comparableInput(text), clientMsgId });
-                        if (sentMsgIds.size > 512) sentMsgIds.delete(sentMsgIds.keys().next().value);
-                        bumpSentMsgVersion(rawId);
-                      }
-                      recordSteeredInput(rawId, turn.inputCount, text, clientMsgId);
-                      // ACP receives the write before it finishes the preceding reply. Use the exported input as the boundary.
-                      if (turn.deferredSteers?.length || (!turn.liveTextCommitted && turn.streamingText.trim())) {
-                        (turn.deferredSteers ??= []).push({ ordinal: turn.inputCount, input });
-                      } else {
-                        appendLiveInput(turn, input);
-                        syncTranscriptAppend(rawId);
-                      }
-                    }
-                  },
-                });
-                next.catch(() => {});
-                steeredPromises.push(next);
-              };
-            let result, failure;
-            try {
-              const firstPrompt = acp.prompt(rawId, blocks, { cancelled });
-              firstPrompt.catch(() => {
-              }), runner.setupPending = false;
-              const bufferedList = runner.pendingSteers.splice(0);
-              for (let i = 0; i < bufferedList.length; i++) {
-                if (!optionsMatchActiveTurn(rawId, runner, bufferedList[i])) {
-                  queuedTurns.set(pid, [...bufferedList.slice(i), ...queuedTurns.get(pid) || []]), rt.sessionsChanged(0);
-                  break;
-                }
-                runner.steer(bufferedList[i]);
-              }
-              for (result = await firstPrompt; steeredPromises.length > 0 && !cancelled(); ) result = await steeredPromises.shift();
-            } catch (err) {
-              failure = err;
-            } finally {
-              runner.steer = null, runner.setupPending = false;
-              const draining = steeredPromises.splice(0);
-              if (draining.length > 0) {
-                if (stopped || failure?.promptInactive || !acp.proc || acp.proc !== promptProc) steerAbort.abort(failure || new Error("steered prompt aborted"));
-                else if (!await waitBounded(Promise.allSettled(draining), Math.max(1, Math.min(interruptSettleMs, 2e3)))) steerAbort.abort(new Error("steered prompt drain timed out")), turn.stalled = true, acp.stalledSequence = acp.sequence;
-              }
-            }
-            const retry = steered ? void 0 : await retryPrompt(acp, rawId, blocks, turn, { failure, result, cancelled, allowAuthRetry: attempt === 0 });
-            if (cancelled()) return;
-            if (retry) {
-              if (retried = true, retry.failure) throw retry.failure;
-              if (result = retry.result, emptyPrompt(turn, result, promptSteps(rawId, turn))) throw turn.emptyResponse = true, new Error(EMPTY_RESPONSE);
-            } else if (failure) throw failure;
-            const streamed = streamedErrorInfo(turn.streamingText);
-            if (streamed) throw turn.streamingText = "", turn.streamedError = streamed, new Error(streamed.turn_error);
-            return result?.stopReason === "cancelled" && (!turn.cancelled && !cancelling.has(rawId) && turn.gateRuleDenials?.length ? turn.gateStopped = true : turn.cancelled = true), result;
-          } catch (err) {
-            const unreadableStates = err?.invalidSession && !prepared && !cancelled() ? readConversationStatesChecked() : null, unreadableFailed = summaryReadFailure.count > 0;
-            let fallbackMs = 0;
-            if (unreadableStates && !resumed && !createdAt.has(rawId)) {
-              const logs = join(brainDirOf(rawId), ".system_generated", "logs");
-              fallbackMs = Math.max(fileMtimeMs(join(logs, "transcript_full.jsonl")), fileMtimeMs(join(logs, "transcript.jsonl"))) || fileMtimeMs(brainDirOf(rawId));
-            }
-            const localMissing = !!unreadableStates && !resumed && localDbAbsent(rawId, unreadableStates, unreadableFailed, false, true, void 0, void 0, fallbackMs);
-            if (!err?.invalidSession || attempt > 0 || localMissing || retried || cancelled()) {
-              if (err?.invalidSession && (attempt > 0 || localMissing) && !prepared && !cancelled()) {
-                putLru(unreadableSessions, rawId, unreadableStateOf(rawId, unreadableStates, unreadableFailed, err.message), 512);
-                deferredStarts.delete(rawId);
-                turn.discardPending = true;
-                retireUnreadable = !!acp.isAsst;
-                markedUnreadable = true;
-                throw new RpcError(err.message, "not_found", { delivered: "none", reason: "session_unreadable", retryable: false });
-              }
-              throw err;
-            }
-          }
-        });
-      } catch (err) {
-        if (retireUnreadable && acp?.isAsst) try {
-          await retireAssistantAcp(acp, void 0, "session_unreadable");
-        } catch {
+            };try{if(!continuation)await retryStaleModels(acp,runSetup)}catch(err){const stage=!cancelled()&&recoverForkOption(rawId,err);if(stage==="model")await retryStaleModels(acp,runSetup);else if(stage==="effort")persistSessionMode(rawId),rt.sessionsChanged();else throw err}if(!continuation&&cancelled()){readyResolve?.();return}
+const prepare = () => {
+prepared||(earlyPrepared||startLive(),turn.pollTimer=setInterval(() => {
+    if (turn.liveSteps.length > 0 && !backgroundWaitTurnIdle(turn, bgWaitGraceMs)) {
+      const delta = pollTurnExportDeltaSync(rawId, turn);
+      if (delta) {
+        syncLiveWake(rawId, pid, turn, false, { exported: { steps: delta.steps } }, turn.exportBaseInputs);
+        if (observePromptReport(rawId, delta.steps) && !turn.pendingDetach) acp.setPromptPaused(rawId, false);
+        syncTranscriptAppend(rawId);
+        settleCompactionTurn(rawId, pid, turn, delta.steps);
+        if (quietSettleDue(turn, quietSettleMs) && Date.now() - (turn.quietCheckedAt ?? 0) >= 60_000) {
+          turn.quietCheckedAt = Date.now();
+          settleForegroundTurn(rawId, turn, acp, readTurnExport(rawId));
         }
-        if (markedUnreadable && !stopped) rt.sessionsChanged();
-        if (isCompact && (compactErr = err?.message || "Compaction failed"), readyReject?.(err), !prepared && hasPolicy && nextPolicy !== prevPolicy) try {
-          syncPolicy(policyRoot, rawId, prevPolicy);
-        } catch {
-        }
-        turn.failed = true, turn.inactive = err.promptInactive === true, turn.signInReplaced = err?.signInReplaced === true, turn.inactive && (acp.stalledSequence = acp.sequence), turn.signInReplaced || noteAccountTrouble(acp, turn.streamedError || err), (prepared || !readyResolve) && !stopped && !turn.cancelled && !turn.pendingDetach && !cancelling.has(rawId) && !isInterruptedErrorText(err.message) && promptFailures.set(rawId, { input: inputKey(rawId), fields: { turn_error: err.message, ...turn.signInReplaced ? { turn_error_kind: "stopped" } : turn.streamedError, turn_error_after_work: promptWork(turn, []) } }), log(`agy prompt error (${pid}): ${err.message}`);
-      } finally {
-        try {
-          if (compactPrompted) acp.invalidateMcp(rawId);
-          if (clearTimeout(turn.thoughtTimer), turn.thoughtTimer = void 0, clearInterval(turn.pollTimer), wasCancelled = turn.cancelled || cancelling.has(rawId), (promptTurns.get(pid) === turn || activeTurns.get(pid)?.turn === turn) && cancelling.delete(rawId), (wasCancelled || turn.gateStopped || turn.inactive) && turn.exportedBaseMax !== void 0 || turn.signInReplaced) {
-            const count = readConversationStates().get(rawId)?.step_count;
-            staleWorkingAt.set(rawId, Number.isInteger(count) ? count : -1);
-          }
-          withdrawPermissionAsks(rawId, "the turn ended");
-          const missingSteers = !stopped && !archived.has(rawId) && finishSteerInputs(rawId, pid, turn);
-          const expectReply = !!turn.streamingText.trim(), rollbackEarly = earlyPrepared && !prepared;
-          rollbackEarly && (turn.liveSteps.length = 0, turn.clientMsgId && sentMsgIds.get(`${rawId}:${turn.inputCount}`)?.clientMsgId === turn.clientMsgId && (sentMsgIds.delete(`${rawId}:${turn.inputCount}`), bumpSentMsgVersion(rawId)));
-          let awaitExport = false;
-          if (!rollbackEarly && !stopped && !archived.has(rawId) && turn.exportedBaseMax !== void 0) {
-            const notice = turn.streamedError ? `API Error: ${turn.streamedError.turn_error}` : wasCancelled && !expectReply && !turn.pendingDetach ? "\u5DF2\u4E2D\u65AD" : turn.emptyResponse ? `API Error: ${EMPTY_RESPONSE}` : !wasCancelled && !turn.pendingDetach && !turn.failed && turn.gateRuleDenials?.length && (entry.policyFollowUpCount || 0) >= MAX_GATE_RULE_FOLLOW_UPS && !turn.repliedAfterGateRule ? formatGateRuleNotice(turn.gateRuleDenials) : "", recorded = notice && rememberPromptNotice(rawId, turn, notice, turn.streamedError), keepPartial = wasCancelled && expectReply && !turn.pendingDetach, keepPrior = !recorded && !keepPartial && (wasCancelled || turn.failed) && turn.priorPending.length > 0;
-            if (recorded || keepPartial || !wasCancelled && !turn.failed) {
-              const exported = exportedTranscriptOf(rawId);
-              if (acp.verifyPersonaMcp && exported.steps.findLast(step => step.type === "CHECKPOINT")?.step_index > turn.exportedBaseMax) {
-                acp.invalidateMcp(rawId);
-              }
-              const curMax = maxStepIndex(exported.steps), exportedReply=expectReply&&exportedHasReply(exported.steps,turn.exportedBaseMax,turn.streamingText,turn.inputCount,!0)?lastRelevantStep(exported.steps)?.step_index:void 0;
-              let replyIndex;
-              if ((!(recorded || missingSteers) || explicitInputs(exported.steps) >= turn.inputCount) && curMax > turn.exportedBaseMax && (!expectReply || exportedHasReply(exported.steps, turn.exportedBaseMax, turn.streamingText, turn.inputCount))) {
-                unexportedTurns.delete(rawId);
-                // A native export can renumber the live items. Deliver the reply under
-                // the current watch history before the export replaces that projection.
-                if (expectReply && !recorded && !wasCancelled && !turn.failed && !turn.pendingDetach &&
-                    promptTurns.get(pid) === turn && rt.watching(pid) && appendLiveText(turn)) {
-                  syncTranscriptAppend(rawId);
-                }
-                replyIndex = exported.steps.findLast(step => ["USER_INPUT", "PLANNER_RESPONSE", "GENERIC", "ERROR_MESSAGE"].includes(step?.type))?.step_index;
-              } else {
-                const settled = [...turn.priorPending, ...turn.liveSteps];
-                expectReply && (turn.liveTextCommitted ? replyIndex = settled.findLast((step) => step?.type === "PLANNER_RESPONSE")?.step_index : (settled.push({ step_index: Math.max(curMax, settled.length ? maxStepIndex(settled) : turn.baseMaxIndex) + 1, type: "PLANNER_RESPONSE", source: "MODEL", status: "DONE", created_at: (/* @__PURE__ */ new Date()).toISOString(), content: turn.streamingText.trim() }), replyIndex = settled.at(-1)?.step_index)), settled.length && (unexportedTurns.set(rawId, { base: turn.base, baseMaxIndex: turn.exportedBaseMax, seq: turn.historySeq ?? turn.seq, steps: settled, hasReply: expectReply, replyText: turn.streamingText, inputCount: turn.inputCount, waitForInput: recorded || missingSteers, expiresAt: Date.now() + exportSettleTimeoutMs }), awaitExport = true);
-              }
-              !recorded && !wasCancelled && !turn.failed && rememberSettledTurn(rawId, turn, expectReply ? exportedReply !== void 0 ? exported : null : exported, exportedReply ?? replyIndex);
-            } else if (keepPrior) {
-              const exported = exportedTranscriptOf(rawId), curMax = maxStepIndex(exported.steps);
-              curMax <= turn.exportedBaseMax && (unexportedTurns.set(rawId, { base: turn.base, baseMaxIndex: turn.exportedBaseMax, seq: turn.historySeq ?? turn.seq, steps: turn.priorPending, hasReply: false, replyText: "", inputCount: turn.inputCount - 1, waitForInput: false, expiresAt: Date.now() + exportSettleTimeoutMs }), awaitExport = true);
-            }
-          }
-          promptTurns.get(pid) === turn && (promptTurns.delete(pid), rt.streamEnd(pid)), rollbackEarly && !stopped && !archived.has(rawId) && syncTranscriptAppend(rawId), (prepared || !readyResolve) && (runner.hadTurn = true), awaitExport && (runner.exportPoll = [turn.exportedBaseMax, expectReply]);
-        } finally {
-          turn.releaseTranscript?.(), compactPrompted && !stopped && !Number.isInteger(turn.compactionCheckpoint) && rt.compactionSettled(pid, compactErr || (wasCancelled || archived.has(rawId) ? "Compaction cancelled" : turn.failed ? "Compaction failed" : void 0)), persistSessionMode(rawId), persistSessionModel(rawId), !stopped && (turn.inactive || turn.stalled) && acp.proc && acp.sequence === acp.stalledSequence && setImmediate(() => {
-            replaceStalledAcp(acp, 0).catch(() => {
-            });
-          }), !stopped && !turn.inactive && !turn.stalled && !turn.signInReplaced && turn.exportedBaseMax !== void 0 && (refreshUsageWindows({ acp }), setImmediate(() => {
-            !stopped && !activeTurns.has(pid) && readNativeError(rawId);
-          }));
-        }
+        return;
       }
-    } finally {
-      runner.setupPending = false;
-      if (runner.pendingSteers?.length) {
-        const undelivered = runner.pendingSteers.splice(0);
-        !stopped && !archived.has(rawId) && !turn.discardPending && (queuedTurns.set(pid, [...undelivered, ...queuedTurns.get(pid) || []]), rt.sessionsChanged(0));
-      }
-      (promptTurns.get(pid) === turn || activeTurns.get(pid)?.turn === turn) && cancelling.delete(rawId);
     }
-  }  function getQueue(pid){const queue=queuedTurns.get(pid);if(!queue?.length)throw new RpcError("Nothing is queued for the conversation","nothing_queued");return queue}function editQueue({session_id,keep}){const pid=toPersonaId(ownedId(session_id)),queued=getQueue(pid),indexes=keep??[];if(!Array.isArray(indexes)||new Set(indexes).size!==indexes.length||indexes.some(index=>!Number.isInteger(index)||index<0||index>=queued.length))throw new RpcError("The queue changed meanwhile: look again","queue_changed");const queue=queued.map(entry=>entry.queueText),images=queued.map(entry=>entry.images.length?entry.images:null);return indexes.length?queuedTurns.set(pid,indexes.map(index=>queued[index])):queuedTurns.delete(pid),rt.sessionsChanged(0),{queue,...images.some(Boolean)?{images}:{}}}async function sendNow({session_id}){const rawId=ownedId(session_id),pid=toPersonaId(rawId),queue=getQueue(pid),runner=activeTurns.get(pid),head=queue[0];if(head&&typeof runner?.steer=="function"&&!runner.turn?.cancelled&&!cancelling.has(rawId)&&!permissionAsks.get(rawId)?.size&&!isCompactCommand(cleanUserText(head.params?.text||""))&&optionsMatchActiveTurn(rawId,runner,head)){queue.shift(),queue.length===0&&queuedTurns.delete(pid),runner.steer(head),rt.sessionsChanged(0);return}const running=runner?.turn;running&&await cancelPrompt(rawId,running),rt.sessionsChanged(0)}async function cancelPrompt(rawId,running){selfCancels.set(rawId,Date.now()),running&&(cancelling.add(rawId),running.cancelled=!0,running.retry?.abort()),withdrawPermissionAsks(rawId,"interrupted"),await acpOf(rawId)?.cancel(rawId,"cancel_turn")}async function cancelTurn(rawId){const pid=toPersonaId(rawId),autonomous=autonomousTurns.has(pid)&&retireAutonomousTurn(rawId,readConversationStates().get(rawId));autonomous&&cancelling.add(rawId);const runner=activeTurns.get(pid);runner?.turn&&(runner.turn.discardPending=!0),runner?.pendingSteers&&(runner.pendingSteers.length=0),queuedTurns.delete(pid)&&rt.sessionsChanged(0);try{return await cancelPrompt(rawId,runner?.turn),runner}finally{autonomous&&!activeTurns.has(pid)&&cancelling.delete(rawId)}}async function interrupt(params) {
+    const snapshot = readTurnExport(rawId);
+    syncLiveWake(rawId, pid, turn, false, snapshot);
+    pollForegroundTurn(rawId, turn, acp, snapshot);
+    settleCompactionTurn(rawId, pid, turn, snapshot.exported.steps);
+  }, exportPollMs),turn.pollTimer.unref?.(),prepared=!0),acp.isAsst&&acp.proc?.pid&&(!acp.inbox||isAttestedInboxAcp(acp))&&(!acp.guest||isAttestedGuestAcp(acp))&&rt.assistantPid(pid,acp.proc.pid),deferredStarts.delete(rawId),persistPersonaSession(rawId,{awaiting_first_message:!1,supervision_policy:policyHash(nextPolicy),origin:acp.inbox?INBOX_ORIGIN:"",inbox_policy:acp.inbox?params.inbox_policy??inboxSessions.get(rawId)?.rawPolicy:void 0,guest_policy:acp.guest?params.guest_policy??guestSessions.get(rawId)?.rawPolicy:void 0});
+if(isCompact)compactPrompted=true;
+};
+if(!continuation){prepare();readyResolve?.();}
+runner.activeModel=sessionModels.get(rawId)||runner.activeModel;runner.activeMode=effectiveModeOf(rawId);runner.activeEffort=params.effort||readStoredMode(rawId)?.effort||"";
+if(!continuation)runner.activeOrchestrator=validateOrchestratorParam(params.orchestrator);
+const nativePrompt = runner.nativePrompt = continuation ?? new PromptSession(acp, rawId);
+const onInactive = error => {
+  if (runner.turn !== turn || turn.bgSettledIndex === undefined || stopped || archived.has(rawId)) return;
+  turn.inactive = true;
+  acp.stalledSequence = acp.sequence;
+  promptFailures.set(rawId, { input: inputKey(rawId), fields: { turn_error: error.message, turn_error_after_work: true } });
+};
+const { result: nativeResult, failure, semantic } = await nativePrompt.run(blocks, {
+    cancelled,
+    continuing: !!continuation,
+    onInactive,
+    beforeSend: continuation ? () => {
+      // Capture the input cursor before agy can append the native input.
+      if (!turn.startedIso) prepareLiveTurn(rawId, turn);
+    } : undefined,
+    onSent: continuation ? () => {
+      turn.written = true;
+      if (entry.fromQueue) shiftQueue(pid);
+      recordSteeredInput(rawId, turn.inputCount, turn.userText, turn.clientMsgId);
+      prepare();
+      readyResolve?.();
+    } : undefined,
+    drain: async (pending, failure) => {
+      if (stopped || failure?.promptInactive || !acp.proc) return false;
+      if (await waitBounded(pending, Math.max(1, Math.min(interruptSettleMs, 2e3)))) return true;
+      turn.stalled = true;
+      acp.stalledSequence = acp.sequence;
+      return false;
+    },
+    stopSteering: () => {
+      runner.steer = null;
+      runner.setupPending = false;
+      runner.steeringHead = undefined;
+    },
+    startSteering: send => {
+      runner.steer = (steerEntry, delivery) => {
+        const steerBlocks = buildPromptBlocks(steerEntry.params, steerEntry.images);
+        const images = steerBlocks.filter(block => block.type === "image");
+        const text = cleanUserText(steerEntry.params.text || "");
+        const clientMsgId = typeof steerEntry.params.client_msg_id === "string" && steerEntry.params.client_msg_id || undefined;
+        send(steerBlocks, { ...delivery, onSent: () => {
+          delivery?.onSent();
+          steered = true;
+          turn.inputCount++;
+          turn.lastSessionUpdateAt = Date.now();
+          resumeBackgroundTurn(rawId, pid, turn);
+          if (text || images.length) {
+            const input = liveUserInput(text, clientMsgId, new Date().toISOString(), images);
+            input.steered = true;
+            if (clientMsgId) {
+              sentMsgIds.set(rawId + ":" + turn.inputCount, { text: comparableInput(text), clientMsgId });
+              if (sentMsgIds.size > 512) sentMsgIds.delete(sentMsgIds.keys().next().value);
+              bumpSentMsgVersion(rawId);
+            }
+            recordSteeredInput(rawId, turn.inputCount, text, clientMsgId);
+            // ACP can receive queued input before the previous reply finishes.
+            if (turn.deferredSteers?.length || (!turn.liveTextCommitted && turn.streamingText.trim())) {
+              (turn.deferredSteers ??= []).push({ ordinal: turn.inputCount, input });
+            } else {
+              appendLiveInput(turn, input);
+              syncTranscriptAppend(rawId);
+            }
+          }
+        } });
+      };
+      runner.setupPending = false;
+      const buffered = runner.pendingSteers.splice(0);
+      for (const [index, entry] of buffered.entries()) {
+        if (!optionsMatchActiveTurn(rawId, runner, entry)) {
+          queuedTurns.set(pid, buffered.slice(index).concat(queuedTurns.get(pid) ?? []));
+          rt.sessionsChanged(0);
+          break;
+        }
+        runner.steer(entry);
+      }
+    },
+  });
+  if (semantic) {
+    keepForeground = nativePrompt.open;
+    return;
+  }
+  if (continuation && !turn.written) {
+    turn.failed = true;
+    entry.steerFailed = true;
+    if (entry.fromQueue && queuedTurns.get(pid)?.[0] === entry && !turn.cancelled) markUndeliveredHead(rawId, entry);
+    return;
+  }
+  let result = nativeResult;
+  const retry = steered || continuation ? undefined : await retryPrompt(rawId, turn, {
+    result, failure, cancelled, allowAuthRetry: attempt === 0, closeError: () => acp.closeError,
+    send: () => nativePrompt.run(blocks, { cancelled, continuing: false, onInactive, stopSteering() {}, drain: () => false }),
+  });
+  if (retry?.semantic || turn.bgSettledIndex !== undefined) {
+    keepForeground = nativePrompt.open;
+    return;
+  }
+  if(cancelled())return;
+  if (retry) {
+    retried = true;
+    if (retry.failure) {
+      turn.emptyResponse = retry.failure.emptyResponse;
+      throw retry.failure;
+    }
+    result = retry.result;
+  } else if(failure)throw failure;const streamed=streamedErrorInfo(turn.streamingText);if(streamed)throw turn.streamingText="",turn.streamedError=streamed,new Error(streamed.turn_error);return result?.stopReason==="cancelled"&&(!turn.cancelled&&!cancelling.has(rawId)&&turn.gateRuleDenials?.length?turn.gateStopped=!0:turn.cancelled=!0),result}catch(err){const unreadableStates=err?.invalidSession&&!prepared&&!cancelled()?readConversationStatesChecked():null,unreadableFailed=summaryReadFailure.count>0;let fallbackMs=0;if(unreadableStates&&!resumed&&!createdAt.has(rawId)){const logs=join(brainDirOf(rawId),".system_generated","logs");fallbackMs=Math.max(fileMtimeMs(join(logs,"transcript_full.jsonl")),fileMtimeMs(join(logs,"transcript.jsonl")))||fileMtimeMs(brainDirOf(rawId))}const localMissing=!!unreadableStates&&!resumed&&localDbAbsent(rawId,unreadableStates,unreadableFailed,!1,!0,void 0,void 0,fallbackMs);if(!err?.invalidSession||attempt>0||localMissing||retried||steered||cancelled()){if(err?.invalidSession&&(attempt>0||localMissing)&&!prepared&&!cancelled()){putLru(unreadableSessions,rawId,unreadableStateOf(rawId,unreadableStates,unreadableFailed,err.message),512),deferredStarts.delete(rawId),turn.discardPending=!0,retireUnreadable=!!acp.isAsst,markedUnreadable=!0;throw new RpcError(err.message,"not_found",{delivered:"none",reason:"session_unreadable",retryable:!1})}throw err}}}})}catch(err){if(retireUnreadable&&acp?.isAsst)try{await retireAssistantAcp(acp,void 0,"session_unreadable")}catch{}if(markedUnreadable&&!stopped)rt.sessionsChanged();if(isCompact&&(compactErr=err?.message||"Compaction failed"),readyReject?.(continuation && turn.written
+  ? new RpcError(err.message, "echo_unconfirmed", { delivered: "unknown" })
+  : err),!prepared&&hasPolicy&&nextPolicy!==prevPolicy)try{syncPolicy(policyRoot,rawId,prevPolicy)}catch{}turn.failed=!0,turn.inactive=err.promptInactive===!0,turn.signInReplaced=err?.signInReplaced===!0,turn.inactive&&(acp.stalledSequence=acp.sequence),turn.signInReplaced||noteAccountTrouble(acp,turn.streamedError||err),(prepared||!readyResolve)&&!stopped&&!turn.cancelled&&!turn.pendingDetach&&!cancelling.has(rawId)&&!isInterruptedErrorText(err.message)&&promptFailures.set(rawId,{input:inputKey(rawId),fields:{turn_error:err.message,...turn.signInReplaced?{turn_error_kind:"stopped"}:turn.streamedError,turn_error_after_work:promptWork(turn,[])}}),log(`agy prompt error (${pid}): ${err.message}`)}finally{
+  if (keepForeground) runner.finishPending = finish;
+  else finish();
+}
+}finally{runner.setupPending=!1;if(runner.pendingSteers?.length){const undelivered=runner.pendingSteers.splice(0);!stopped&&!archived.has(rawId)&&!turn.discardPending&&(queuedTurns.set(pid,[...undelivered,...queuedTurns.get(pid)||[]]),rt.sessionsChanged(0))}(promptTurns.get(pid)===turn||activeTurns.get(pid)?.turn===turn)&&cancelling.delete(rawId)}}  function getQueue(pid){const queue=queuedTurns.get(pid);if(!queue?.length)throw new RpcError("Nothing is queued for the conversation","nothing_queued");return queue}function editQueue({session_id,keep}){const pid=toPersonaId(ownedId(session_id)),queued=getQueue(pid),indexes=keep??[];if(!Array.isArray(indexes)||new Set(indexes).size!==indexes.length||indexes.some(index=>!Number.isInteger(index)||index<0||index>=queued.length))throw new RpcError("The queue changed meanwhile: look again","queue_changed");const queue=queued.map(entry=>entry.queueText),images=queued.map(entry=>entry.images.length?entry.images:null);for (const [index, entry] of queued.entries()) {
+    if (!indexes.includes(index)) entry.reject?.(new RpcError("request cancelled", "cancelled", { delivered: "none" }));
+  }
+  return indexes.length?queuedTurns.set(pid,indexes.map(index=>queued[index])):queuedTurns.delete(pid),activeTurns.get(pid)?.nativePrompt?.wake(),rt.sessionsChanged(0),{queue,...images.some(Boolean)?{images}:{}}}async function sendNow({ session_id }) {
+  const rawId = ownedId(session_id), pid = toPersonaId(rawId), head = getQueue(pid)[0], runner = activeTurns.get(pid);
+  if (steerHead(rawId, pid, runner, head)) return;
+  if (runner?.waiting && (!runner.finishPending || runner.turn.bgSettledIndex !== undefined)) {
+    if (runner.nativePrompt.open && !handoffEligible(rawId, runner, head)) throw queuedPromptBusy();
+    runner.nativePrompt.wake();
+    return;
+  }
+  if (runner?.turn) await cancelPrompt(rawId, runner.turn);
+  rt.sessionsChanged(0);
+}async function cancelPrompt(rawId,running){selfCancels.set(rawId,Date.now()),running&&(cancelling.add(rawId),running.cancelled=!0,running.retry?.abort()),withdrawPermissionAsks(rawId,"interrupted"),await acpOf(rawId)?.cancel(rawId,"cancel_turn")}async function cancelTurn(rawId){const pid=toPersonaId(rawId),autonomous=autonomousTurns.has(pid)&&retireAutonomousTurn(rawId,readConversationStates().get(rawId));autonomous&&cancelling.add(rawId);const runner=activeTurns.get(pid);runner?.turn&&(runner.turn.discardPending=!0),runner?.pendingSteers&&(runner.pendingSteers.length=0);
+for (const entry of queuedTurns.get(pid) ?? []) entry.reject?.(new RpcError("request cancelled", "cancelled", { delivered: "none" }));
+if (queuedTurns.delete(pid)) rt.sessionsChanged(0);
+runner?.nativePrompt?.wake();try{return await cancelPrompt(rawId,runner?.turn),runner}finally{autonomous&&!activeTurns.has(pid)&&cancelling.delete(rawId)}}async function interrupt(params) {
     const rawId = ownedId(params.session_id), pid = toPersonaId(rawId);
     if (rewinding.has(pid)) throw new RpcError("The conversation is being rewound", "busy");
     if (forking.has(pid)) throw new RpcError("The conversation is being forked", "busy");

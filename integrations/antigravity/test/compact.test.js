@@ -147,7 +147,7 @@ rl.on('line', (line) => {
   assert.deepEqual(cp.compact, { pre_tokens: 250000 })
 })
 
-async function setupCompactRuntime(t, { summaryStepCount = 2, promptHandler }) {
+async function setupCompactRuntime(t, { summaryStepCount = 2, promptHandler, runtimeOptions }) {
   const dir = mkdtempSync(join(tmpdir(), 'agy-compact-settle-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const agyDir = join(dir, 'agy')
@@ -221,6 +221,7 @@ rl.on('line', (line) => {
     exportPollMs: 20,
     transient401RetryDelayMs: 20,
     retryMs: 50,
+    ...runtimeOptions,
   })
   runtime.start()
   t.after(async () => { await runtime.stop() })
@@ -372,13 +373,18 @@ test('a /compact turn settles its compaction at the checkpoint while agy keeps t
 })
 
 test("the owner's messages go into a /compact turn agy keeps working in after its checkpoint (#28400)", async (t) => {
-  const setup = await setupCompactRuntime(t, { promptHandler: compactThenKeepWorking })
+  const setup = await setupCompactRuntime(t, {
+    promptHandler: compactThenKeepWorking,
+    runtimeOptions: { promptInactivityMs: 0, quietSettleMs: 80 },
+  })
   const { node, row } = setup
   const { flag, prompts, answered } = compactFlags(setup)
   await node.peer.call('session.send', { session_id: SESSION, text: '/compact' })
   await until('compaction running', () => row()?.compaction?.state === 'running')
 
-  const queued = await node.peer.call('session.send', { session_id: SESSION, text: 'sent during the compaction' })
+  const queued = await node.peer.call('session.send', {
+    session_id: SESSION, text: 'sent during the compaction', client_msg_id: 'during-compact',
+  })
   assert.equal(queued.queued, true)
   await until('message queued behind the compaction', () => row()?.queued?.length === 1)
 
@@ -400,6 +406,12 @@ test("the owner's messages go into a /compact turn agy keeps working in after it
   assert.deepEqual(prompts()[1], { text: 'sent while agy keeps working', compactOpen: true })
   assert.equal(row()?.queued, undefined)
 
+  await until('the later foreground settles while the compaction response is held', () => row()?.status === 'done')
+  const page = await node.peer.call('session.items', { session_id: SESSION, limit: 20 })
+  const delivered = page.items.find(item => item.client_msg_id === 'during-compact')
+  assert.equal(delivered?.text, 'sent during the compaction')
+  assert.equal(delivered?.queued, true)
+
   flag('.release')
   await answered()
   assert.equal(node.all('session.compaction.settled').length, 1)
@@ -412,13 +424,17 @@ test('a /compact that answers at its checkpoint still runs a queued message as i
   flag('.answer-at-checkpoint')
   await node.peer.call('session.send', { session_id: SESSION, text: '/compact' })
   await until('compaction running', () => row()?.compaction?.state === 'running')
-  const queued = await node.peer.call('session.send', { session_id: SESSION, text: 'next turn' })
+  const queued = await node.peer.call('session.send', { session_id: SESSION, text: 'next turn', client_msg_id: 'after-compact' })
   assert.equal(queued.queued, true)
 
   flag('.checkpoint')
   await until('queued message ran', () => prompts().length === 1)
   assert.deepEqual(prompts()[0], { text: 'next turn', compactOpen: false })
   assert.deepEqual(node.all('session.compaction.settled'), [{ session_id: SESSION }])
+  const page = await node.peer.call('session.items', { session_id: SESSION, limit: 20 })
+  const delivered = page.items.find(item => item.client_msg_id === 'after-compact')
+  assert.equal(delivered?.text, 'next turn')
+  assert.equal(delivered?.queued, undefined)
 })
 
 // #14686: silent and live /compact through the rewind fake, and agy's phantom /compact tail.

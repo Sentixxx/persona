@@ -37,7 +37,8 @@ function scratch(t) {
 
 /** What the fake agent received, in order. */
 function received(record) {
-  return readFileSync(record, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line))
+  // The worker may still be appending the final line.
+  return readFileSync(record, 'utf8').split('\n').slice(0, -1).filter(Boolean).map((line) => JSON.parse(line))
 }
 
 /** The answers to the fake's session/request_permission requests. */

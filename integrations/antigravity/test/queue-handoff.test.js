@@ -6,7 +6,9 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
+import { AgyAcpClient } from '../lib/acp.js'
 import { toPersonaId } from '../lib/map.js'
+import { PromptSession } from '../lib/prompt-session.js'
 import { createAgyRuntime } from '../lib/runtime.js'
 
 const FAKE_REWIND = fileURLToPath(new URL('./fake-acp-rewind.mjs', import.meta.url))
@@ -29,7 +31,7 @@ const readControl = () => {
 
 const configState = { thought_level: 'medium', 'orchestrator.planner': 'test-model', 'orchestrator.executor': 'test-model' }
 const allConfigOptions = () => Object.entries(configState).map(([id, currentValue]) => ({ id, currentValue }))
-const promptIds = []
+let promptIds = []
 let consumed = 0
 let nextPermId = 1
 const openPerms = new Set()
@@ -40,12 +42,17 @@ setInterval(() => {
   try { raw = readFileSync(\`\${dir}/updates.jsonl\`, 'utf8') } catch { return }
   const lines = raw.split('\\n').filter(Boolean)
   for (const line of lines.slice(consumed)) {
-    const { sessionId: target = sessionId, ...update } = JSON.parse(line)
+    const { sessionId: target = sessionId, worker_pid, ...update } = JSON.parse(line)
+    if (worker_pid !== undefined && worker_pid !== process.pid) continue
     if (update.exit) process.exit(0)
     if (update.end && promptIds.length > 0) {
       cancelled = false
       openPerms.clear()
       while (promptIds.length > 0) send({ id: promptIds.shift(), result: { stopReason: 'end_turn' } })
+    } else if (update.replyTo !== undefined) {
+      const id = update.replyTo
+      promptIds = promptIds.filter(pending => pending !== id)
+      send(update.error ? { id, error: update.error } : { id, result: { stopReason: 'end_turn' } })
     } else if (!update.end) {
       send({ method: 'session/update', params: { sessionId: target, update } })
     }
@@ -56,7 +63,7 @@ setInterval(() => {
 const input = createInterface({ input: process.stdin })
 input.on('line', (line) => {
   const req = JSON.parse(line)
-  appendFileSync(\`\${dir}/calls.jsonl\`, \`\${line}\\n\`)
+  appendFileSync(\`\${dir}/calls.jsonl\`, JSON.stringify({ ...req, worker_pid: process.pid }) + '\\n')
   const ctrl = readControl()
   if (req.method === 'initialize') {
     send({ id: req.id, result: { agentCapabilities: { sessionCapabilities: { additionalDirectories: true } } } })
@@ -178,7 +185,11 @@ async function startFixture(t, initialControl = {}, runtimeOpts = {}) {
 
   const pid = toPersonaId(SESSION)
   const calls = () => readFileSync(join(dir, 'calls.jsonl'), 'utf8').split('\n').filter(Boolean).map(JSON.parse)
-  const pushUpdate = (u) => appendJsonLine(join(dir, 'updates.jsonl'), u)
+  const pushUpdate = (update) => {
+    const rawId = update.sessionId ?? SESSION
+    const request = calls().findLast(call => call.method === 'session/prompt' && call.params.sessionId === rawId)
+    appendJsonLine(join(dir, 'updates.jsonl'), { worker_pid: request?.worker_pid, ...update })
+  }
   const setControl = (c) => writeFileSync(join(dir, 'control.json'), JSON.stringify(c))
   const row = (id = pid) => n.last('runtime.sessions')?.sessions.find((s) => s.session_id === id)
   const pushedItems = () => n.all('session.items').flatMap((ev) => ev?.items ?? [])
@@ -189,6 +200,149 @@ function appendJsonLine(path, value) {
   const prev = readFileSync(path, 'utf8')
   writeFileSync(path, `${prev}${JSON.stringify(value)}\n`)
 }
+
+function heldPromptExport(fx) {
+  const brain = join(fx.agyDir, 'brain', SESSION)
+  const log = join(brain, '.system_generated', 'logs', 'transcript_full.jsonl')
+  const marker = join(brain, '.persona-turn-completion')
+  let stepIndex = 0
+  const step = (type, source, content) => appendJsonLine(log, {
+    step_index: stepIndex++, type, source, content, status: 'DONE', created_at: new Date().toISOString(),
+  })
+  const promptRequests = () => fx.calls().filter(call => call.method === 'session/prompt')
+  writeFileSync(log, '')
+  return {
+    marker: () => readFileSync(marker, 'utf8').trim(),
+    input: text => step('USER_INPUT', 'USER_EXPLICIT', text),
+    reply: text => step('PLANNER_RESPONSE', 'MODEL', text),
+    prompts: () => promptRequests().map(call => call.params.prompt[0].text),
+    respond: (index, error) => {
+      const { id, worker_pid } = promptRequests()[index]
+      fx.pushUpdate({ replyTo: id, worker_pid, error })
+    },
+  }
+}
+
+test('settling successive foregrounds retains one passive ACP request for the session', async () => {
+  const client = new AgyAcpClient({ promptInactivityMs: 0 })
+  const writes = []
+  const proc = client.proc = {}
+  client.ready = true
+  client._send = request => writes.push(request)
+  const session = new PromptSession(client, SESSION)
+  const run = continuing => session.run([], {
+    cancelled: () => false, continuing,
+    startSteering: send => {
+      send([], { onSent() {} })
+      send([], { onSent() {} })
+    },
+    stopSteering() {},
+    drain: () => false,
+  })
+
+  for (const continuing of [false, true, true]) {
+    const result = run(continuing)
+    session.settle()
+    assert.deepEqual(await result, { semantic: true })
+    assert.deepEqual([...client.pending.keys()], [writes[0].id])
+  }
+  client._onMessage({ id: writes[0].id, result: { stopReason: 'end_turn' } }, proc)
+  await until('the passive request retires', () => !session.open)
+  assert.equal(client.pending.size, 0)
+})
+
+test('a late reply to the held first ACP prompt cannot settle or displace the handed-off queue head', async (t) => {
+  const fx = await startFixture(t, {}, { promptInactivityMs: 0, quietSettleMs: 70, exportPollMs: 20 })
+  const history = heldPromptExport(fx)
+  const send = (text, steer) => fx.n.peer.call('session.send', {
+    session_id: fx.pid, assistant: true, text, steer, client_msg_id: text,
+  })
+  await fx.n.peer.call('session.start', { cwd: fx.dir, assistant: true, prompt: 'Initial request' })
+  await until('initial request written', () => history.prompts().length === 1)
+  await send('First interjection', true)
+  await send('Second interjection', true)
+  await until('both interjections written', () => history.prompts().length === 3)
+  assert.equal((await send('First queued message')).queued, true)
+  assert.equal((await send('Second queued message')).queued, true)
+
+  const initial = ['Initial request', 'First interjection', 'Second interjection']
+  initial.forEach(history.input)
+  history.reply('Reply after the interjections.')
+  await until('semantic completion hands off the first head', () => history.prompts().length === 4)
+  assert.deepEqual(history.prompts(), [...initial, 'First queued message'])
+
+  history.input('First queued message')
+  history.reply('Reply to the first head.')
+  history.respond(3)
+  await until('its own reply hands off the next head with the first ACP request still open', () => history.prompts().length === 5)
+  const ordered = [...initial, 'First queued message', 'Second queued message']
+  assert.deepEqual(history.prompts(), ordered)
+
+  history.respond(0, { code: -32000, message: 'Invalid session for the initial request' })
+  fx.pushUpdate({ sessionUpdate: 'session_info_update', title: 'Reply barrier' })
+  await until('the worker processed the late reply', () => fx.row()?.title === 'Reply barrier')
+  assert.equal(fx.row().status, 'working')
+  assert.equal(fx.row().turn_error, undefined)
+  assert.equal(fx.row().queued, undefined)
+  assert.deepEqual(history.prompts(), ordered)
+  await assert.rejects(fx.n.peer.call('session.queue.send_now', { session_id: fx.pid }), { code: 'nothing_queued' })
+
+  history.input('Second queued message')
+  history.reply('Reply to the second head.')
+  await until('the second head settles', () => fx.row()?.status === 'done' && history.marker())
+  const items = (await fx.n.peer.call('session.items', { session_id: fx.pid, limit: 50 })).items
+  for (const text of ordered.slice(1)) {
+    assert.deepEqual(items.filter(item => item.role === 'user' && item.text === text).map(item => item.client_msg_id), [text])
+  }
+  assert.equal(fx.calls().filter(call => call.method === 'initialize').length, 1)
+  assert.equal(fx.calls().some(call => call.method === 'session/cancel'), false)
+})
+
+test('incompatible queue heads get a retryable undelivered receipt while the native prompt stays open', async (t) => {
+  for (const [boundary, change, rpc] of [
+    ['model', { model: 'other-model' }, 'session/set_model'],
+    ['permission mode', { mode: 'plan' }, 'session/set_mode'],
+    ['guest permission scope', { guest_policy: { kind: 'guest_chat', tools: ['read_note'] }, guest_token: 'guest-example' }, 'session/resume'],
+    ['origin', { origin: 'inbox', origin_token: 'inbox-example', inbox_policy: { deny_read_paths: [] } }, 'session/resume'],
+  ]) {
+    await t.test(boundary, async (t) => {
+      const fx = await startFixture(t, {}, {
+        promptInactivityMs: 0, quietSettleMs: 70, exportPollMs: 20, interruptSettleMs: 120,
+      })
+      const history = heldPromptExport(fx)
+      await fx.n.peer.call('session.start', { cwd: fx.dir, assistant: true, prompt: 'Hold the native request' })
+      await until('initial prompt written', () => history.prompts().length === 1)
+      history.input('Hold the native request')
+      history.reply('The foreground reply is complete.')
+      await until('foreground releases before the native reply', () => fx.row()?.status === 'done' && history.marker())
+      const original = history.marker()
+      const writes = fx.calls().filter(call => call.method === rpc).length
+      const text = 'Keep this message for safe delivery.'
+      const params = { session_id: fx.pid, assistant: true, text, client_msg_id: 'queued-example', ...change }
+      const busy = {
+        code: 'busy', data: { delivered: 'none', reason: 'agy_prompt_busy', retryable: true },
+      }
+      await assert.rejects(fx.n.peer.call('session.send', params), busy)
+      await until('the queue retains the undelivered message', () => fx.row()?.queued?.[0] === text)
+      assert.equal(fx.row().status, 'done')
+      assert.equal(fx.calls().filter(call => call.method === rpc).length, writes)
+      assert.deepEqual(history.prompts(), ['Hold the native request'])
+      await assert.rejects(fx.n.peer.call('session.queue.send_now', { session_id: fx.pid }), busy)
+      assert.equal(fx.calls().some(call => call.method === 'session/cancel'), false)
+
+      assert.equal((await fx.n.peer.call('session.send', params)).queued, true, 'same message id still names the retained head')
+      history.respond(0)
+      await until('the retained head enters after the native request ends', () => history.prompts().length === 2, SLOW)
+      assert.deepEqual(history.prompts(), ['Hold the native request', text])
+      assert.ok(fx.calls().filter(call => call.method === rpc).length > writes, 'the new configuration is applied before delivery')
+      history.input(text)
+      history.reply('Safe delivery finished.')
+      await until('retained message settles', () => fx.row()?.status === 'done' && history.marker() && history.marker() !== original)
+      const items = (await fx.n.peer.call('session.items', { session_id: fx.pid, limit: 20 })).items
+      assert.deepEqual(items.filter(item => item.text === text).map(item => item.client_msg_id), ['queued-example'])
+    })
+  }
+})
 
 test('flushes turn 1 output immediately and publishes synthetic USER_INPUT for queued turn 2 before delayed setup completes', async (t) => {
   const fx = await startFixture(t)
@@ -1645,7 +1799,8 @@ test('hardens steer drain bounds, microtask ordering, non-assistant channel swit
 
     // Crash during proxy.check() on steer must NOT respawn an unconfigured ACP worker.
     await fx.n.peer.call('session.send', { session_id: fx.pid, text: 'turn 2 before crash', assistant: true, client_msg_id: 'cmsg-px-2' })
-    await until('turn 2 prompt reached ACP', () => fx.calls().filter((c) => c.method === 'session/prompt').length === 2, SLOW)
+    await until('turn 2 is working and its prompt reached ACP', () =>
+      fx.row()?.status === 'working' && fx.calls().filter((c) => c.method === 'session/prompt').length === 2, SLOW)
     const initsBeforeCrash = fx.calls().filter((c) => c.method === 'initialize').length
 
     proxyEntered = new Promise((r) => { proxyEnteredResolve = r })
