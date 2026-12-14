@@ -187,7 +187,7 @@ func (c *imRemote) explain(err error) string {
 	case errors.Is(err, ErrOffline):
 		return c.machine + " 不在线"
 	case errors.Is(err, ErrNodeTooOld):
-		return c.machine + " 上的 personad 太旧，更新后才能读「信息」"
+		return c.machine + " 上的 Persona 太旧，更新后才能读「信息」"
 	case errors.Is(err, ErrNoPermission):
 		return "macOS 不让 Persona 读 " + c.machine + " 上的「信息」：要给它「完全磁盘访问权限」"
 	case errors.Is(err, ErrNoChat):
