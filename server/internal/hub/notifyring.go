@@ -42,6 +42,7 @@ type notifyRing struct {
 
 type ringedNotify struct {
 	at         time.Time
+	required   string
 	card       string // the interaction it is about ("": none), skipped once that card is resolved
 	occurrence string // its exact created_at; empty from an older payload keeps ID-only replay
 	msg        []byte // the notify event as it would have gone to the socket, quiet hours applied
@@ -107,10 +108,10 @@ func ringable(device string) bool {
 
 // replayNotifyRing runs after c's client_hello: it remembers what c declared and sends it what was kept for its device
 // while it had no ws_notify socket, in order, except the cards resolved since and what is past notifyRingMaxAge. A
-// hello without ws_notify forgets the device. The settings were applied when each event was selected; they are not
+// hello without ws_notify forgets the device only after its last notify socket leaves. The settings were applied when each event was selected; they are not
 // applied again.
 func (h *Hub) replayNotifyRing(c *client) {
-	if !ringable(c.device) {
+	if !ringable(c.device) || c.role == roleScoped || c.role == roleReadOnly {
 		return
 	}
 	c.mu.Lock()
@@ -121,7 +122,9 @@ func (h *Hub) replayNotifyRing(c *client) {
 	defer h.mu.Unlock()
 	r := &h.rings
 	if !features["ws_notify"] {
-		delete(r.devices, c.device)
+		if !h.hasNotifySocket(c, "") {
+			delete(r.devices, c.device)
+		}
 		return
 	}
 	now := r.clock()
@@ -129,6 +132,12 @@ func (h *Hub) replayNotifyRing(c *client) {
 	kept := dropStale(d.events, now)
 	d.events = nil
 	for _, e := range kept {
+		if e.required != "" && !features[e.required] {
+			if h.hasNotifySocket(c, e.required) {
+				d.events = append(d.events, e)
+			}
+			continue
+		}
 		if e.card != "" {
 			ix, open := h.pendingInteraction(e.card)
 			if !open {
@@ -143,6 +152,23 @@ func (h *Hub) replayNotifyRing(c *client) {
 		}
 		c.queue(e.msg)
 	}
+}
+
+func (h *Hub) hasNotifySocket(exclude *client, required string) bool {
+	for other := range h.clients {
+		if other != exclude && other.device == exclude.device && other.role != roleScoped && other.role != roleReadOnly &&
+			other.has("ws_notify") && (required == "" || other.has(required)) {
+			return true
+		}
+	}
+	return false
+}
+
+func notifyRequirement(required []string) string {
+	if len(required) > 0 {
+		return required[0]
+	}
+	return ""
 }
 
 // ringNotify keeps a notify event for remembered devices with no accepting ws_notify socket (live), the required
@@ -171,7 +197,7 @@ func (h *Hub) ringNotify(live map[string]bool, required []string, wantsOn func(d
 		payload := msgIn(d.lang)
 		card, _ := payload["interaction_id"].(string)
 		occurrence, _ := payload["interaction_created_at"].(string)
-		d.add(ringedNotify{at: now, card: card, occurrence: occurrence, msg: msg})
+		d.add(ringedNotify{at: now, card: card, occurrence: occurrence, msg: msg, required: notifyRequirement(required)})
 		kept++
 	}
 	return kept

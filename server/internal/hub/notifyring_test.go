@@ -149,6 +149,43 @@ func TestNotifyRingReplaysWhatAnOfflineDeviceMissed(t *testing.T) {
 	}
 }
 
+func TestNotifyRingPreservesPendingCapabilityForOverlappingSocket(t *testing.T) {
+	h := ringHub(t)
+	capable := ringConnect(t, h, "phone", "elicitation", "ws_notify")
+	ringDisconnect(h, capable)
+	payload := notifyPayload(notifyRequest{Title: "form", Level: levelActive}, "", "")
+	h.notifyWSFrom("", "interaction", func(i18n.Lang) map[string]any { return payload }, nil, quietNone, "elicitation")
+	h.mu.Lock()
+	h.clients[capable] = struct{}{}
+	h.mu.Unlock()
+	aux := ringConnect(t, h, "phone", "ws_notify")
+	if got := ringSent(aux); len(got) != 0 {
+		t.Fatalf("socket without elicitation received the form: %q", got)
+	}
+	ringDisconnect(h, capable)
+	ringDisconnect(h, aux)
+	reconnected := ringConnect(t, h, "phone", "elicitation", "ws_notify")
+	if got := ringDecoded(t, ringSent(reconnected)); len(got) != 1 || got[0]["title"] != "form" {
+		t.Fatalf("lost pending form: %v", got)
+	}
+}
+
+func TestNotifyRingPreservedWhenOverlappingSocketOmitsWSNotify(t *testing.T) {
+	h := ringHub(t)
+	capable := ringConnect(t, h, "phone", "ws_notify")
+	aux := ringConnect(t, h, "phone", "app_ping")
+	ringDisconnect(h, capable)
+	ringAlert(h, "pending alert")
+	if got := ringSent(aux); len(got) != 0 {
+		t.Fatalf("socket without ws_notify received an alert: %q", got)
+	}
+	ringDisconnect(h, aux)
+	reconnected := ringConnect(t, h, "phone", "ws_notify")
+	if got := ringDecoded(t, ringSent(reconnected)); len(got) != 1 || got[0]["title"] != "pending alert" {
+		t.Fatalf("lost pending alert: %v", got)
+	}
+}
+
 func TestNotifyRingReplaysOnlyTheDisplayedOccurrence(t *testing.T) {
 	for _, replacement := range []bool{false, true} {
 		t.Run(fmt.Sprint("replacement_", replacement), func(t *testing.T) {

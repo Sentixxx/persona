@@ -331,7 +331,7 @@ func (h *Hub) notifyWSFrom(manager, kind string, build localized, wants func(Not
 		payload := msgIn(d.lang)
 		card, _ := payload["interaction_id"].(string)
 		occurrence, _ := payload["interaction_created_at"].(string)
-		d.add(ringedNotify{at: at, card: card, occurrence: occurrence, msg: msg})
+		d.add(ringedNotify{at: at, card: card, occurrence: occurrence, msg: msg, required: notifyRequirement(required)})
 		reach.kept++
 	}
 	browsers := web.list()
