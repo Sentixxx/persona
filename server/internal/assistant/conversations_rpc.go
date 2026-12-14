@@ -206,7 +206,7 @@ func (s *Service) conversationHistoryOptions(ctx context.Context, includeArchive
 	origins, _ := s.conversationOrigins()
 	return conversationhistory.Window(time.Time{}, time.Time{}, 0, 0).
 		WithArchived(includeArchived).WithMain(here.Main).WithMachines(machines, s.canonical).
-		WithReader(s.call, time.Now).
+		WithReader(s.call, time.Now).Kept(keptConversations{service: s, origins: origins}).
 		WithVisibility(func(ctx context.Context, machine, id string) bool { return s.isGuest(ctx, machine, id) }, s.extensionHidesConversation).
 		WithLedgers(s.isArchived, func(ctx context.Context, machine, id string) bool {
 			_, ok, err := s.deletedConversation(ctx, machine, id)
@@ -253,9 +253,15 @@ func (s *Service) extensionMessages(ctx context.Context, p assistantwire.Assista
 	if err != nil {
 		return out, err
 	}
-	// Find covers the live inventory plus the B4 history window, so conversations older than the live cap or
-	// in Codex archived_sessions are still readable through assistant.messages.
-	c, err := conversationhistory.Find(ctx, s.conversationHistoryOptions(ctx, true), list, p.ID)
+	opts := s.conversationHistoryOptions(ctx, true)
+	if _, index, err := s.logicalIndex(); err != nil {
+		return out, err
+	} else if len(index) > 0 {
+		opts = opts.WithLogical(func(machine, session string) (*db.LogicalConversation, error) {
+			return s.physicalLogicalIndex(index, machine, session)
+		}, s.sameMachine)
+	}
+	c, err := conversationhistory.Find(ctx, opts, list, p.ID)
 	if err != nil {
 		return out, &rpc.Error{Code: assistantwire.CodeConversationNotFound, Message: m + ": no conversation " + p.ID + " in the assistant's own space"}
 	}

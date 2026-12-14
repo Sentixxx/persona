@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/conversationlog"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -260,6 +262,141 @@ func (q *quietSweep) stored(id string) (tail int, ok bool) {
 		return 0, false
 	}
 	return *h.TailSeq, true
+}
+
+func TestHistorySweepCopiesQuietConversationsTheManagerJudgesItsOwn(t *testing.T) {
+	sweep := newQuietSweep(t, newQuietSweepStore(), "a-chat")
+	sweep.rts["quiet-chat"], sweep.rts["agent-chat"] = sweep.rts["a-chat"], sweep.rts["a-chat"]
+	scan := map[string]any{"rows": []proto.Session{{SessionID: "quiet-chat", Cwd: "/home/u/.persona/assistant", Rev: 100},
+		{SessionID: "agent-chat", Assistant: true, Cwd: "/home/u/code", Rev: 100}}}
+	sweep.f.answerNode("sessions.history", func(string, json.RawMessage) (any, error) { return scan, nil })
+	sweep.sweep()
+	if _, quiet := sweep.stored("quiet-chat"); !quiet {
+		t.Fatal("the assistant's quiet conversation was not copied")
+	}
+	if _, agent := sweep.stored("agent-chat"); agent {
+		t.Fatal("a session outside the assistant's directories was copied")
+	}
+}
+
+func TestSweepCopiesQuietConversationsOldestFirstAndBounded(t *testing.T) {
+	sweep := newQuietSweep(t, newQuietSweepStore(), "listed-chat")
+	ids := []string{"quiet-1", "quiet-2", "quiet-3", "quiet-4", "quiet-5", "quiet-6"}
+	var scan []proto.Session
+	for index, id := range ids {
+		sweep.rts[id] = &historyRuntime{history: id, items: sweep.rts["listed-chat"].items}
+		scan = append(scan, proto.Session{SessionID: id, Assistant: true, Rev: 40, Cwd: "/home/u/.persona/assistant",
+			UpdatedAt: sweep.now.Add(time.Duration(index-30) * 24 * time.Hour)})
+	}
+	slices.Reverse(scan)
+	scan = append(scan, sweep.sessions[0],
+		proto.Session{SessionID: "health-chat", Assistant: true, Space: identity.SpaceHealth},
+		proto.Session{SessionID: "pane-agent", Assistant: true, PaneID: "%3"},
+		proto.Session{SessionID: "coding-agent", Cwd: "/home/u/code"},
+		proto.Session{SessionID: "subagent", Assistant: true, IsSubagent: true})
+	scans := 0
+	sweep.f.answerNode("sessions.history", func(string, json.RawMessage) (any, error) {
+		scans++
+		return map[string]any{"rows": scan}, nil
+	})
+	sweep.sweep()
+	for index, id := range ids {
+		if _, ok := sweep.stored(id); ok != (index < quietReadsPerSweep) {
+			t.Fatalf("first sweep stored %s = %v", id, ok)
+		}
+	}
+	if _, ok := sweep.stored("listed-chat"); !ok {
+		t.Fatal("listed conversation was not stored")
+	}
+	for id, want := range map[string]bool{"quiet-6": true, "listed-chat": false, "health-chat": false, "pane-agent": false, "coding-agent": false, "subagent": false} {
+		if _, ok := sweep.s.quietHistorySession("server", id); ok != want {
+			t.Errorf("quiet session %s = %v, want %v", id, ok, want)
+		}
+	}
+	sweep.sweep()
+	for _, id := range ids {
+		if _, ok := sweep.stored(id); !ok {
+			t.Fatalf("second sweep missed %s", id)
+		}
+	}
+	if scans != 1 {
+		t.Fatalf("scan count = %d, want 1", scans)
+	}
+	sweep.advance(quietScanEvery + time.Minute)
+	_, first := sweep.sweep()
+	_, second := sweep.sweep()
+	if scans != 2 || first["quiet-1"] != 0 || second["quiet-1"] != 0 {
+		t.Fatalf("rescan: %d scans, reads %v and %v", scans, first, second)
+	}
+	sweep.advance(2 * quietScanEvery)
+	sweep.s.historySweep(context.WithValue(t.Context(), logicalHistoryOnlyKey{}, true), sweep.st)
+	if scans != 2 {
+		t.Fatal("a logical-only sweep read the history scan")
+	}
+}
+
+func TestSweepLeavesAQuietSourceWithoutHistoryGenerationAtItsRevision(t *testing.T) {
+	sweep := newQuietSweep(t, newQuietSweepStore(), "listed-chat")
+	sweep.rts["nogen-chat"] = &historyRuntime{items: sweep.rts["listed-chat"].items}
+	scans := 0
+	sweep.f.answerNode("sessions.history", func(string, json.RawMessage) (any, error) {
+		scans++
+		return map[string]any{"rows": []proto.Session{{SessionID: "nogen-chat", Cwd: "/home/u/.persona/assistant", Rev: 40}}}, nil
+	})
+	_, first := sweep.sweep()
+	sweep.advance(quietScanEvery + time.Minute)
+	_, second := sweep.sweep()
+	if _, stored := sweep.stored("nogen-chat"); scans != 2 || first["nogen-chat"] != 1 || second["nogen-chat"] != 0 || stored {
+		t.Fatalf("%d scans, reads %v then %v, stored %v", scans, first, second, stored)
+	}
+}
+
+func TestQuietConversationIsImportedOnReadAndServedOnceItsTranscriptIsGone(t *testing.T) {
+	sweep := newQuietSweep(t, newQuietSweepStore(), "listed-chat")
+	service := sweep.s
+	ctx := t.Context()
+	stamp := time.Now().UTC().Truncate(time.Second)
+	sweep.rts["quiet-chat"] = &historyRuntime{history: "generation", items: []proto.Item{
+		{ID: "question", Seq: 1, Role: "user", Kind: proto.KindText, Text: "question"},
+		{ID: "answer", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "answer", TS: stamp},
+	}}
+	sweep.f.answerNode("sessions.history", func(string, json.RawMessage) (any, error) {
+		return map[string]any{"rows": []proto.Session{{SessionID: "quiet-chat", Cwd: "/home/u/.persona/assistant", Rev: 40}}}, nil
+	})
+	service.originSet(ctx, "server", "quiet-chat", OriginUser, "", "")
+	service.originSet(ctx, "server", "never-read", OriginUser, "", "")
+	service.quietScan(ctx, "server", nil)
+	stored := make(chan error, 1)
+	service.history.remembered = func(_ searchKey, err error) { stored <- err }
+	raw := json.RawMessage(`{"session_id":"quiet-chat","after_seq":0,"lazy_images":true}`)
+	if _, handled, err := service.historyCall(ctx, "server", DeviceSessionItems, raw); !handled || err != nil {
+		t.Fatalf("read of a quiet conversation: handled %v, %v", handled, err)
+	}
+	if err := <-stored; err != nil {
+		t.Fatal(err)
+	}
+	sweep.rts["quiet-chat"].offline = true
+	out, handled, err := service.historyCall(ctx, "server", DeviceSessionItems, raw)
+	var page historyPage
+	if !handled || err != nil || json.Unmarshal(out, &page) != nil || len(page.Items) != 2 {
+		t.Fatalf("read after transcript removal: handled %v, %v, %s", handled, err, out)
+	}
+	origins, _ := service.conversationOrigins()
+	keeper := keptConversations{service: service, origins: origins}
+	booked := keeper.Booked(ctx)
+	if len(booked) != 2 {
+		t.Fatalf("booked %+v, want both conversations", booked)
+	}
+	got := keeper.Stored(ctx, booked)
+	if len(got) != 1 || got[0].SessionID != "quiet-chat" || !got[0].UpdatedAt.Equal(stamp) {
+		t.Fatalf("stored %+v, want quiet-chat at the latest message", got)
+	}
+	if err := sweep.st.PutSetting(ctx, conversationHistoryKey, map[string]bool{"enabled": false}); err != nil {
+		t.Fatal(err)
+	}
+	if got := keeper.Stored(ctx, booked); len(got) != 0 {
+		t.Fatalf("copies %+v offered while durable history is off", got)
+	}
 }
 
 // A history sweep over conversations whose stored history is complete, with nothing told of them since, no new

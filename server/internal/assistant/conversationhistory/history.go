@@ -7,7 +7,8 @@
 // assistant-classified rows of history-capable runtimes), merges those rows with the decorated live inventory
 // by canonical machine + session id (live rows win, they carry the manager's titles and archive/origin marks),
 // applies the manager's archive/deletion ledgers and the include_archived contract, and provides Find for the
-// assistant.messages lookup.
+// assistant.messages lookup. A conversation whose transcript is gone from every computer still answers from the
+// manager's durable copy (Keeper, #28304).
 //
 // The package is pure orchestration over injected callbacks so the root package's line ratchet stays closed: no
 // new state or Service field lives here.
@@ -78,6 +79,25 @@ type Options struct {
 	origins func(sessionID string) (origin string, ok bool)
 	// StartedAt returns when the manager knows the conversation began (Service.titleOf's started time).
 	startedAt func(sessionID string) (time.Time, bool)
+	// kept is the manager's durable copy, for the conversations no computer has a transcript of any more (Kept).
+	kept Keeper
+}
+
+// Keeper is the manager's durable copy of its conversations (#28304): Claude Code deletes a
+// transcript left unchanged for cleanupPeriodDays (30 by default), and the conversation is then only in the copy.
+type Keeper interface {
+	// Booked are the conversations in the manager's origin book.
+	Booked(ctx context.Context) []proto.Session
+	// Stored are those of rows, booked conversations, the durable copy holds, each with its UpdatedAt the copy's latest
+	// message when it has none; none while the copy is switched off.
+	Stored(ctx context.Context, rows []proto.Session) []proto.Session
+}
+
+// Kept is o with the manager's durable copy: Run and Find also answer with a booked conversation it holds and neither
+// the live list nor any computer's history scan has.
+func (o Options) Kept(k Keeper) Options {
+	o.kept = k
+	return o
 }
 
 // Window defines the extension's pagination and activity range.
@@ -288,8 +308,41 @@ func Run(ctx context.Context, o Options, live []proto.Session) assistantwire.Ass
 		}
 		merged = append(merged, row)
 	}
-	if o.call != nil && NeedsScan(o.since, o.includeArchived, nowOr(o.now)) {
+	// add merges one row a computer's history scan or the durable copy has of machine's conversation c.
+	add := func(machine string, c proto.Session) {
+		logical, kind := o.classifyLogical(machine, c.SessionID)
+		if kind == logicalUnavailable {
+			return
+		}
+		allowed, ok := historyRowAllowed(ctx, o, machine, c)
+		if !ok {
+			return
+		}
+		if logical != nil {
+			rootKey := canonicalKey(o.canonical, logical.MachineID, logical.SessionID)
+			if kind == logicalPrivate {
+				recordActivity(rootKey, logical, allowed)
+				return // activity only; never emit the private physical id
+			}
+			if i, exists := at[rootKey]; exists {
+				foldLogicalActivity(&merged[i], logical, allowed)
+			}
+			allowed.MachineID, allowed.SessionID = logical.MachineID, logical.SessionID
+			foldLogicalActivity(&allowed, logical, allowed)
+			applyPending(rootKey, &allowed)
+		}
+		key := canonicalKey(o.canonical, allowed.MachineID, allowed.SessionID)
+		if _, seen := at[key]; seen {
+			return // the decorated live row wins (titles, archive and origin marks)
+		}
+		at[key] = len(merged)
+		merged = append(merged, allowed)
+	}
+	if NeedsScan(o.since, o.includeArchived, nowOr(o.now)) {
 		for _, machine := range o.machines {
+			if o.call == nil {
+				break
+			}
 			rows, err := FetchMachine(ctx, o.call, machine, o.since, o.until)
 			if err != nil {
 				// A machine's history failure must not fail the whole conversations read: the decorated live
@@ -300,35 +353,12 @@ func Run(ctx context.Context, o Options, live []proto.Session) assistantwire.Ass
 			for _, r := range rows {
 				c := r.Session
 				c.MachineID = machine
-				logical, kind := o.classifyLogical(machine, c.SessionID)
-				if kind == logicalUnavailable {
-					continue
-				}
-				allowed, ok := historyRowAllowed(ctx, o, machine, c)
-				if !ok {
-					continue
-				}
-				if logical != nil {
-					rootKey := canonicalKey(o.canonical, logical.MachineID, logical.SessionID)
-					if kind == logicalPrivate {
-						recordActivity(rootKey, logical, allowed)
-						continue // activity only; never emit the private physical id
-					}
-					if i, exists := at[rootKey]; exists {
-						foldLogicalActivity(&merged[i], logical, allowed)
-					}
-					allowed.MachineID, allowed.SessionID = logical.MachineID, logical.SessionID
-					foldLogicalActivity(&allowed, logical, allowed)
-					applyPending(rootKey, &allowed)
-				}
-				key := canonicalKey(o.canonical, allowed.MachineID, allowed.SessionID)
-				if _, exists := at[key]; exists {
-					continue // the decorated live row wins (titles, archive and origin marks)
-				}
-
-				at[key] = len(merged)
-				merged = append(merged, allowed)
+				add(machine, c)
 			}
+		}
+		// What no computer has a transcript of any more, from the durable copy (#28304).
+		for _, c := range o.storedOnly(ctx, at) {
+			add(c.MachineID, c)
 		}
 	}
 	return Page(o, merged)
@@ -342,12 +372,15 @@ func Run(ctx context.Context, o Options, live []proto.Session) assistantwire.Ass
 func Find(ctx context.Context, o Options, live []proto.Session, id string) (*proto.Session, error) {
 	for i := range live {
 		if live[i].SessionID == id {
+			if _, kind := o.classifyLogical(live[i].MachineID, id); kind == logicalPrivate || kind == logicalUnavailable {
+				return nil, ErrNotFound
+			}
 			c := overlayManagerState(o, live[i])
 			return &c, nil
 		}
 	}
 	if o.call == nil {
-		return nil, ErrNotFound
+		return o.findStored(ctx, id)
 	}
 	for _, machine := range o.machines {
 		rows, err := FetchMachine(ctx, o.call, machine, time.Time{}, time.Time{})
@@ -360,6 +393,9 @@ func Find(ctx context.Context, o Options, live []proto.Session, id string) (*pro
 			}
 			c := r.Session
 			c.MachineID = machine
+			if _, kind := o.classifyLogical(machine, id); kind == logicalPrivate || kind == logicalUnavailable {
+				return nil, ErrNotFound
+			}
 			allowed, ok := historyRowAllowed(ctx, o, machine, c)
 			if !ok {
 				return nil, ErrNotFound
@@ -367,7 +403,69 @@ func Find(ctx context.Context, o Options, live []proto.Session, id string) (*pro
 			return &allowed, nil
 		}
 	}
+	return o.findStored(ctx, id)
+}
+
+func (o Options) storedMachineAllowed(machine string) bool {
+	if machine == "" {
+		return false
+	}
+	return slices.ContainsFunc(o.machines, func(allowed string) bool {
+		return allowed == machine || allowed != "" && o.canonical != nil && o.canonical(allowed) == o.canonical(machine)
+	})
+}
+
+// findStored is Find's last look: a booked conversation no computer has a transcript of any more, which the durable
+// copy holds (#28304). It applies the same visibility checks as a history scan.
+func (o Options) findStored(ctx context.Context, id string) (*proto.Session, error) {
+	if o.kept == nil {
+		return nil, ErrNotFound
+	}
+	for _, c := range o.kept.Booked(ctx) {
+		if c.SessionID != id || !o.storedMachineAllowed(c.MachineID) {
+			continue
+		}
+		logical, kind := o.classifyLogical(c.MachineID, id)
+		if kind == logicalPrivate || kind == logicalUnavailable {
+			return nil, ErrNotFound
+		}
+		allowed, ok := historyRowAllowed(ctx, o, c.MachineID, c)
+		if !ok {
+			return nil, ErrNotFound
+		}
+		stored := o.kept.Stored(ctx, []proto.Session{allowed})
+		if len(stored) != 1 {
+			return nil, ErrNotFound
+		}
+		allowed = stored[0]
+		if kind == logicalRoot {
+			allowed.MachineID, allowed.SessionID = logical.MachineID, logical.SessionID
+			foldLogicalActivity(&allowed, logical, allowed)
+		}
+		return &allowed, nil
+	}
 	return nil, ErrNotFound
+}
+
+// storedOnly are the booked conversations Run has not seen (seen: canonicalKey) that the durable copy holds; one known
+// to have been last active before the window is left out unread.
+func (o Options) storedOnly(ctx context.Context, seen map[string]int) []proto.Session {
+	if o.kept == nil {
+		return nil
+	}
+	var unseen []proto.Session
+	for _, c := range o.kept.Booked(ctx) {
+		if !o.storedMachineAllowed(c.MachineID) {
+			continue
+		}
+		if _, found := seen[canonicalKey(o.canonical, c.MachineID, c.SessionID)]; !found && (c.UpdatedAt.IsZero() || !c.UpdatedAt.Before(o.since)) {
+			unseen = append(unseen, c)
+		}
+	}
+	if len(unseen) == 0 {
+		return nil
+	}
+	return o.kept.Stored(ctx, unseen)
 }
 
 // FetchMachine pages one machine's assistant history (sessions.history with assistant:true) until the cursor is

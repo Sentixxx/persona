@@ -42,6 +42,54 @@ func historyCallFor(rows []sessionhistory.Row) CallFunc {
 	}
 }
 
+func TestStoredOnlyConversationsKeepMachineAndVisibilityChecks(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now()
+	root := logicalFixtureConversation("server", "root", now, false)
+	index := &logicalIndexFixture{convs: map[[2]string]*db.LogicalConversation{
+		{"server", "private"}: root,
+	}}
+	copies := &keeper{stored: map[string]time.Time{}}
+	for id, machine := range map[string]string{
+		"foreign": "elsewhere", "local": "alias", "guest": "server", "private": "server", "hidden": "server",
+	} {
+		copies.book = append(copies.book, proto.Session{MachineID: machine, SessionID: id, Assistant: true})
+		copies.stored[id] = now
+	}
+	opts := Window(now.Add(-30*24*time.Hour), time.Time{}, 50, 0).WithArchived(true).
+		WithMachines([]string{"server"}, func(machine string) string {
+			if machine == "alias" {
+				return "server"
+			}
+			return machine
+		}).WithLogical(index.lookup, nil).WithVisibility(
+		func(_ context.Context, _, id string) bool { return id == "guest" },
+		func(_ context.Context, row proto.Session) bool { return row.SessionID == "hidden" },
+	).Kept(copies)
+	if got := Run(ctx, opts, nil); got.Total != 1 || len(got.Items) != 1 || got.Items[0].ID != "local" {
+		t.Fatalf("expected only the local alias, got %+v", got)
+	}
+	if row, err := Find(ctx, opts, nil, "local"); err != nil || row.MachineID != "alias" {
+		t.Fatalf("local alias: %+v, %v", row, err)
+	}
+	for _, id := range []string{"guest", "private", "hidden", "foreign"} {
+		if _, err := Find(ctx, opts, nil, id); !errors.Is(err, ErrNotFound) {
+			t.Errorf("Find(%s) = %v, want ErrNotFound", id, err)
+		}
+	}
+	if containsID(copies.asked, "foreign") {
+		t.Fatal("read history on a machine outside the permitted inventory")
+	}
+	private := testRow("private", now, nil)
+	private.Session.MachineID = "server"
+	opts = opts.WithReader(historyCallFor([]sessionhistory.Row{private}), time.Now)
+	for _, live := range [][]proto.Session{nil, {private.Session}} {
+		if _, err := Find(ctx, opts, live, "private"); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("private segment visible after it returned to inventory: %v", err)
+		}
+	}
+}
+
 func TestRunFoldsPrivateSegmentsAndHidesDeletedConversations(t *testing.T) {
 	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	since := now.Add(-30 * 24 * time.Hour)

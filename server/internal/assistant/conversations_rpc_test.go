@@ -20,6 +20,25 @@ import (
 
 var convDay = time.Date(2026, 1, 2, 9, 0, 0, 0, time.UTC)
 
+func TestDurableHistoryCopiesQuietConversations(t *testing.T) {
+	service, hub, database, _ := historyFixture(t)
+	scan := map[string]any{"rows": []proto.Session{{SessionID: "quiet-chat", Assistant: true, Rev: 100}, {SessionID: "old-agent", Rev: 100}}}
+	hub.answerNode("sessions.history", func(string, json.RawMessage) (any, error) { return scan, nil })
+	service.historySweep(t.Context(), database)
+	for sid, want := range map[string]bool{"quiet-chat": true, "old-agent": false} {
+		if history, err := database.ConversationHistory(t.Context(), "server", sid); err != nil || (history != nil) != want {
+			t.Fatalf("%s stored %+v, %v; want %v", sid, history, err, want)
+		}
+	}
+	hub.answerNode("sessions.history", func(string, json.RawMessage) (any, error) { return map[string]any{"rows": []proto.Session{}}, nil })
+	hub.answerNode(DeviceSessionItems, func(string, json.RawMessage) (any, error) { return nil, &rpc.Error{Code: "not_found"} })
+	service.originSet(t.Context(), "server", "quiet-chat", OriginUser, "", "")
+	var result assistantwire.AssistantMessagesResult
+	if err := askConversations(t, service, assistantwire.MethodAssistantMessages, `{"id":"quiet-chat"}`, &result); err != nil || len(result.Messages) != 6 {
+		t.Fatalf("messages of the copy %+v, %v", result, err)
+	}
+}
+
 // conversationsService is an assistant on "server" with its own conversations (main, work, an archived one, a
 // guest's), the health space's, and an agent's session; f.items is what every session.items answers.
 func conversationsService(t *testing.T) (*Service, *fakeHub) {

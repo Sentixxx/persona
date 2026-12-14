@@ -59,6 +59,7 @@ type conversationHistoryBook struct {
 	changes, checked map[searchKey]uint64
 	probed           map[searchKey]time.Time
 	retry            map[searchKey]historyRetry
+	quiet            quietHistoryBook
 	// settled is, by conversation, the revision at which historySync last found the stored history complete and the
 	// change count then: while both are the same and no probe is due, a sweep does not read the database again for it
 	// (#21969: four round trips a conversation a second, when nothing had changed).
@@ -212,6 +213,10 @@ func (s *Service) historyEligible(ctx context.Context, machine, sid string) bool
 	}
 	if c, ok := s.historySession(ctx, machine, sid); ok {
 		return c.Assistant && c.PaneID == ""
+	}
+	if row, ok := s.quietHistorySession(machine, sid); ok {
+		manager, known := s.fleetMachine(machine)
+		return row.PaneID == "" && (known && manager.isAssistant(row) || !known && row.Assistant)
 	}
 	cfg := s.settings(ctx)
 	return sid == cfg.Main && machine == cfg.mainRouteMachine()
@@ -1055,6 +1060,7 @@ func (s *Service) historyLoop(ctx context.Context) {
 }
 
 func (s *Service) historySweep(ctx context.Context, st conversationHistoryStore) {
+	quiet := quietBudget{reads: quietReadsPerSweep, checks: quietChecksPerSweep}
 	for _, machine := range s.devices(ctx) {
 		if !machine.Online && !machine.Reachable {
 			continue
@@ -1084,70 +1090,76 @@ func (s *Service) historySweep(ctx context.Context, st conversationHistoryStore)
 			if !c.Assistant || c.PaneID != "" || c.IsDeleted() {
 				continue
 			}
-			listed := searchKey{machine.ID, c.SessionID}
-			// Nothing to read or write since the last authoritative look: no logical lookup either (#22290).
-			if s.historyLookHolds(listed, aliases, c) {
-				continue
-			}
-			source := machine.ID
-			root, lookupErr := func() (*db.LogicalConversation, error) {
-				if logical, ok := s.store().(logicalConversationStore); ok {
-					return s.physicalLogicalConversation(ctx, logical, source, c.SessionID)
-				}
-				return nil, nil
-			}()
-			if errors.Is(lookupErr, db.ErrConversationDeleted) {
-				s.historyNoteLook(listed, historyLook{aliases: aliases, deleted: true}, c)
-				continue
-			}
-			skip := lookupErr != nil || ctx.Value(logicalHistoryOnlyKey{}) != nil && root == nil
-			if !skip && root != nil {
-				// Retired sources remain readable for frozen history, but their tails do
-				// not revise the logical generation. Keep their original durable keys.
-				matches := 0
-				for _, seg := range root.Segments {
-					if seg.SessionID == c.SessionID && s.physicalSameMachine(seg.MachineID, source) {
-						source = seg.MachineID
-						matches++
-					}
-				}
-				skip = matches != 1
-			}
-			if skip {
-				// Nothing this look found can be kept (a failed read, no logical conversation where only those are
-				// synchronized, a segment it cannot place): the next sweep looks again, as it always has.
-				s.historyForgetLook(listed)
-				continue
-			}
-			s.historyNoteLook(listed, historyLook{aliases: aliases, source: source}, c)
-			err := s.historySync(ctx, st, source, c)
-			if isConversationDeletedErr(err) {
-				// Deleted for good (the ledger is never undone): the sweep looks again only when told of it, at a new
-				// revision or when a probe falls due, and still finds it deleted before anything is written.
-				s.historyNoteLook(listed, historyLook{aliases: aliases, deleted: true}, c)
-				continue
-			}
-			// A concurrent switch can hold the logical row briefly. Observation keeps
-			// its NOWAIT fence; contention is not a durable-history failure and needs
-			// neither an error log nor a one-minute backoff before the normal sweep.
-			if errors.Is(err, db.ErrConversationSwitchBusy) {
-				continue
-			}
-			if err != nil && !errors.Is(err, db.ErrConversationHistoryChanged) && ctx.Err() == nil {
-				k := searchKey{source, c.SessionID}
-				now := s.historyNow()
-				s.history.mu.Lock()
-				if s.history.retry == nil {
-					s.history.retry = map[searchKey]historyRetry{}
-				}
-				s.history.retry[k] = historyRetry{now.Add(time.Minute), c.Rev, s.history.changes[k]}
-				s.history.mu.Unlock()
-				if !errors.Is(err, errHistoryGenerationUnavailable) {
-					s.logf("assistant: synchronize durable conversation: %v", err)
-				}
+			s.sweepConversation(ctx, st, machine.ID, aliases, c)
+		}
+		s.sweepQuiet(ctx, st, machine.ID, aliases, list, &quiet)
+	}
+}
+
+func (s *Service) sweepConversation(ctx context.Context, st conversationHistoryStore, machine, aliases string, c proto.Session) (string, error) {
+	listed := searchKey{machine, c.SessionID}
+	// Nothing to read or write since the last authoritative look: no logical lookup either (#22290).
+	if s.historyLookHolds(listed, aliases, c) {
+		return "", nil
+	}
+	source := machine
+	root, lookupErr := func() (*db.LogicalConversation, error) {
+		if logical, ok := s.store().(logicalConversationStore); ok {
+			return s.physicalLogicalConversation(ctx, logical, source, c.SessionID)
+		}
+		return nil, nil
+	}()
+	if errors.Is(lookupErr, db.ErrConversationDeleted) {
+		s.historyNoteLook(listed, historyLook{aliases: aliases, deleted: true}, c)
+		return "", lookupErr
+	}
+	skip := lookupErr != nil || ctx.Value(logicalHistoryOnlyKey{}) != nil && root == nil
+	if !skip && root != nil {
+		// Retired sources remain readable for frozen history, but their tails do
+		// not revise the logical generation. Keep their original durable keys.
+		matches := 0
+		for _, seg := range root.Segments {
+			if seg.SessionID == c.SessionID && s.physicalSameMachine(seg.MachineID, source) {
+				source = seg.MachineID
+				matches++
 			}
 		}
+		skip = matches != 1
 	}
+	if skip {
+		// Nothing this look found can be kept (a failed read, no logical conversation where only those are
+		// synchronized, a segment it cannot place): the next sweep looks again, as it always has.
+		s.historyForgetLook(listed)
+		return "", lookupErr
+	}
+	s.historyNoteLook(listed, historyLook{aliases: aliases, source: source}, c)
+	err := s.historySync(ctx, st, source, c)
+	if isConversationDeletedErr(err) {
+		// Deleted for good (the ledger is never undone): the sweep looks again only when told of it, at a new
+		// revision or when a probe falls due, and still finds it deleted before anything is written.
+		s.historyNoteLook(listed, historyLook{aliases: aliases, deleted: true}, c)
+		return source, err
+	}
+	// A concurrent switch can hold the logical row briefly. Observation keeps
+	// its NOWAIT fence; contention is not a durable-history failure and needs
+	// neither an error log nor a one-minute backoff before the normal sweep.
+	if errors.Is(err, db.ErrConversationSwitchBusy) {
+		return source, err
+	}
+	if err != nil && !errors.Is(err, db.ErrConversationHistoryChanged) && ctx.Err() == nil {
+		k := searchKey{source, c.SessionID}
+		now := s.historyNow()
+		s.history.mu.Lock()
+		if s.history.retry == nil {
+			s.history.retry = map[searchKey]historyRetry{}
+		}
+		s.history.retry[k] = historyRetry{now.Add(time.Minute), c.Rev, s.history.changes[k]}
+		s.history.mu.Unlock()
+		if !errors.Is(err, errHistoryGenerationUnavailable) {
+			s.logf("assistant: synchronize durable conversation: %v", err)
+		}
+	}
+	return source, err
 }
 
 func isConversationDeletedErr(err error) bool {
