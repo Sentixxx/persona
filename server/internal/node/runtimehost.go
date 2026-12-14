@@ -575,6 +575,15 @@ func (rh *RuntimeHost) Listen(ctx context.Context) error {
 	return nil
 }
 
+// stopBridges stops every companion and engine bridge supervised by rh and waits for each loop to exit.
+func (rh *RuntimeHost) stopBridges() {
+	rh.setAgyDesktopBridge(false)
+	rh.setAgyBridge(false)
+	rh.stopOrcaBridge("runtime host shutting down")
+	rh.stopCindyBridge("runtime host shutting down")
+	rh.stopT3CodeBridge("runtime host shutting down")
+}
+
 // dialPath is where a runtime the node starts connects: the named pipe on Windows, whose Node.js cannot reach a Unix
 // socket (runtimepipe_windows.go), else the socket.
 func (rh *RuntimeHost) dialPath() string {
