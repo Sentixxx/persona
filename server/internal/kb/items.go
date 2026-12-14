@@ -341,6 +341,9 @@ func (s *searcher) scanArchive(messages, ranked bool) {
 		if s.full() {
 			break
 		}
+		if readable, _ := e.extraDirAnswers(dir); !readable {
+			continue
+		}
 		_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
 			if err != nil {
 				return nil
