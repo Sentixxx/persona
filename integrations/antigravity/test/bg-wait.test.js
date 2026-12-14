@@ -3,7 +3,7 @@ import { Writable } from 'node:stream'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { AgyAcpClient } from '../lib/acp.js'
-import { isWaitingOnlyOnBackground, settleBackgroundWaitOnce } from '../lib/runtime.js'
+import { selectForegroundCompletion } from '../lib/turn-lifecycle.js'
 
 // Focused coverage for the "foreground reply finished, only a non-daemon background task keeps
 // session/prompt open" state. Every predicate case is fail-closed; T1-T5 map to the RCA fix matrix.
@@ -27,9 +27,13 @@ function fixture(over = {}) {
     pendingThought: '',
     liveSteps: [],
     exportedBaseMax: 9,
+    exportBranch: '',
+    inputCount: 1,
     ...over.turn,
   }
   const exported = {
+    history: 'test-history',
+    branch: '',
     steps: [
       { step_index: 10, type: 'USER_INPUT', status: 'DONE', content: 'do it', created_at: iso(NOW - 59_000) },
       completedStep(over.lastStep),
@@ -37,8 +41,12 @@ function fixture(over = {}) {
     ...over.exported,
   }
   const tasks = over.tasks ?? { running: [{ id: `${RAW}/task-1`, kind: 'shell', started_at: iso(NOW - 5_000) }] }
-  const options = { now: NOW, graceMs: 5_000, tasks, ...over.options }
-  return { rawId: RAW, turn, exported, options }
+  const options = { now: NOW, graceMs: 5_000, quietMs: 0, since: turn.startedAt, blocked: false, tasks: () => tasks, ...over.options }
+  return { turn, exported, options }
+}
+
+function completion({ turn, exported, options }) {
+  return selectForegroundCompletion(turn, exported, options)
 }
 
 /** An AgyAcpClient backed by an in-memory child process (no spawn) with a short watchdog. */
@@ -52,23 +60,14 @@ function memoryAcp(inactivityMs = 120) {
   return { acp, writes, cancelCount, update, stop: () => acp.stop() }
 }
 
-test('T1 positive: a completed reply with fresh background work settles its foreground once', () => {
+test('T1 positive: a completed reply with fresh background work can settle before the quiet deadline', () => {
   const good = fixture()
-  assert.equal(isWaitingOnlyOnBackground(good.rawId, good.turn, good.exported, good.options), true)
-
-  // The foreground close runs each effect exactly once per delivered step index.
-  const calls = []
-  const effects = {
-    endStream: () => calls.push('endStream'),
-    remember: (index) => calls.push(`remember:${index}`),
-    flush: () => calls.push('flush'),
-    notify: () => calls.push('notify'),
-  }
-  assert.equal(settleBackgroundWaitOnce(good.turn, 11, effects), true)
-  assert.deepEqual(calls, ['endStream', 'remember:11', 'flush', 'notify'])
-  assert.equal(good.turn.bgSettledIndex, 11)
-  assert.equal(settleBackgroundWaitOnce(good.turn, 11, effects), false, 'the same step index settles only once')
-  assert.equal(calls.length, 4, 'idempotent re-entry must not repeat foreground effects')
+  const result = completion(good)
+  assert.equal(result?.index, 11)
+  assert.equal(result.replyText, REPLY)
+  assert.equal(result.quiet, false)
+  good.turn.bgSettledIndex = result.index
+  assert.equal(completion(good), undefined, 'the settled turn needs a wake before it can settle again')
 })
 
 test('T2 wake re-arms: a session/update resumes the watchdog and a later real stall still ends the wait', async () => {
@@ -97,48 +96,48 @@ test('T2 wake re-arms: a session/update resumes the watchdog and a later real st
 test('T3 long-thinking / no completed disk reply never pauses (mutation M1 guard)', () => {
   // An active thought block blocks on condition 2 even if everything else looks settled.
   const thinking = fixture({ turn: { activeThoughtStep: { step_index: 12, thinking: 'long reasoning…' } } })
-  assert.equal(isWaitingOnlyOnBackground(thinking.rawId, thinking.turn, thinking.exported, thinking.options), false)
+  assert.equal(completion(thinking), undefined)
 
   // M1 isolation: no active thought, but the last disk step is not a completed matched reply.
   const streaming = fixture({ lastStep: { status: 'RUNNING', content: undefined } })
   delete streaming.exported.steps[1].content
-  assert.equal(isWaitingOnlyOnBackground(streaming.rawId, streaming.turn, streaming.exported, streaming.options), false)
+  assert.equal(completion(streaming), undefined)
 
   const mismatch = fixture({ lastStep: completedStep({ content: 'a different final text' }) })
-  assert.equal(isWaitingOnlyOnBackground(mismatch.rawId, mismatch.turn, mismatch.exported, mismatch.options), false)
+  assert.equal(completion(mismatch), undefined)
 
   // A fresh update inside the grace window also waits for more streaming.
   const fresh = fixture({ turn: { lastSessionUpdateAt: NOW - 500 } })
-  assert.equal(isWaitingOnlyOnBackground(fresh.rawId, fresh.turn, fresh.exported, fresh.options), false)
+  assert.equal(completion(fresh), undefined)
 })
 
 test('T4 no running background task never pauses (mutation M2 guard)', () => {
   const none = fixture({ tasks: { running: [], ended: [] } })
-  assert.equal(isWaitingOnlyOnBackground(none.rawId, none.turn, none.exported, none.options), false)
+  assert.equal(completion(none), undefined)
 
   // An only-ended task list is equally insufficient.
   const endedOnly = fixture({ tasks: { running: [], ended: [{ id: `${RAW}/task-9`, ended_at: iso(NOW - 1000) }] } })
-  assert.equal(isWaitingOnlyOnBackground(endedOnly.rawId, endedOnly.turn, endedOnly.exported, endedOnly.options), false)
+  assert.equal(completion(endedOnly), undefined)
 
   // A malformed task extraction fails closed rather than throwing.
   const malformed = fixture()
-  malformed.options.tasks = { running: 'not-an-array' }
-  assert.equal(isWaitingOnlyOnBackground(malformed.rawId, malformed.turn, malformed.exported, malformed.options), false)
+  malformed.options.tasks = () => ({ running: 'not-an-array' })
+  assert.equal(completion(malformed), undefined)
 })
 
 test('T5 stale ghost background task from before this turn never pauses (mutation M4 time bound)', () => {
   const ghost = fixture({
     tasks: { running: [{ id: `${RAW}/task-old`, kind: 'shell', started_at: iso(NOW - 3_600_000) }] }, // 1 h ago, << turn.startedAt
   })
-  assert.equal(isWaitingOnlyOnBackground(ghost.rawId, ghost.turn, ghost.exported, ghost.options), false)
+  assert.equal(completion(ghost), undefined)
 
   // A task with an unparseable timestamp cannot prove it belongs to this turn/process.
   const badTime = fixture({ tasks: { running: [{ id: `${RAW}/task-x`, started_at: 'not-a-date' }] } })
-  assert.equal(isWaitingOnlyOnBackground(badTime.rawId, badTime.turn, badTime.exported, badTime.options), false)
+  assert.equal(completion(badTime), undefined)
 
   // Condition 6: an open permission / rewind / cancel block suppresses the settle even with all five signals.
   const blocked = fixture({ options: { blocked: true } })
-  assert.equal(isWaitingOnlyOnBackground(blocked.rawId, blocked.turn, blocked.exported, blocked.options), false)
+  assert.equal(completion(blocked), undefined)
 })
 
 test('a previous prompt in the same ACP worker can own the only remaining background task', () => {
@@ -146,10 +145,14 @@ test('a previous prompt in the same ACP worker can own the only remaining backgr
     tasks: { running: [{ id: `${RAW}/task-2`, started_at: iso(NOW - 90_000) }] },
     options: { since: NOW - 120_000 },
   })
-  assert.equal(isWaitingOnlyOnBackground(older.rawId, older.turn, older.exported, older.options), true)
-  older.turn.lastBgReplyIndex = older.exported.steps.at(-1).step_index
-  assert.equal(isWaitingOnlyOnBackground(older.rawId, older.turn, older.exported, older.options), false,
-    'a resumed foreground must export a new reply before settling again')
+  assert.equal(completion(older)?.index, 11)
+})
+
+test('fast and quiet settlement both require a reply after the wake boundary', () => {
+  for (const boundary of ['lastBgReplyIndex', 'backgroundReportIndex', 'wakeCheckedMax']) {
+    const stale = fixture({ turn: { [boundary]: 11 }, options: { quietMs: 8_000 } })
+    assert.equal(completion(stale), undefined, boundary)
+  }
 })
 
 // #19389: background work registered in an EARLIER turn must keep the watchdog from ending the prompt, and the watchdog
