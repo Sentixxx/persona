@@ -76,6 +76,25 @@ func TestClaudeSessionFileFanoutFindsSoleRoot(t *testing.T) {
 	}
 }
 
+func TestClaudeSessionFileFanoutMissesReuseScanWithExpiredRoot(t *testing.T) {
+	expired, live := t.TempDir(), t.TempDir()
+	usageTempRootsAre(t, expired)
+	node, fresh := fanoutTestNode(t, expired, live)
+	for pid := 810001; pid < 810009; pid++ {
+		writeFanoutSession(t, expired, pid, "stale", time.Time{})
+		if path, found := node.claudeSessionFileExact(990001, pid); found {
+			t.Fatalf("expired root supplied %q for namespace pid %d", path, pid)
+		}
+	}
+	want := writeFanoutSession(t, live, 810001, "current", time.Time{})
+	if path, found := node.claudeSessionFileExact(990001, 810001); !found || path != resolved(t, want) {
+		t.Fatalf("new session after misses = %q, %v, want %q", path, found, want)
+	}
+	if *fresh != 0 {
+		t.Fatalf("repeated lookups forced %d fresh scans", *fresh)
+	}
+}
+
 func TestClaudeSessionFileFanoutPicksNewestMtime(t *testing.T) {
 	usageTempRootsAre(t, filepath.Join(t.TempDir(), "fanout-non-temp-zone"))
 	root := t.TempDir()
