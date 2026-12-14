@@ -66,7 +66,8 @@
   "res_now": "現在 {tokens}",
   "res_projected_end": "見込み {tokens}",
   "res_usual_end": "普段 {tokens}",
-  "res_chart_label": "本日これまでのトークンと、見込み・普段の推移",
+  "res_used_at": "使用済み {tokens}",
+  "res_chart_label": "本日これまでの使用量と、見込み・普段の推移",
   "res_per_minute": "毎分（現在）",
   "res_hits": "キャッシュヒット",
   "res_requests": "リクエスト",
@@ -77,8 +78,12 @@
   "res_busy": "高負荷",
   "res_high": "やや高い",
   "res_offline": "オフライン",
+  "res_all_normal": "すべて正常",
   "res_no_numbers": "オンラインのコンピューターの数値はまだありません",
   "res_quotas": "サブスクの利用枠",
   "res_left": "残り",
-  "res_more_accounts": "ほか {count} アカウント"
+  "res_more_accounts": "ほか {count} アカウント",
+  "res_gateway_quotas": "ゲートウェイの利用枠",
+  "res_gateway_for": "{launchers} が使用",
+  "res_list_separator": "、"
 }

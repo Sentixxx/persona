@@ -29,14 +29,18 @@ import {
   type UsageProjects,
 } from "../../lib/usage-projects";
 import { loadLaunchers } from "../../lib/launcher-list";
+import { dayTotal, type UsageHours } from "../../lib/usage-history";
 import { modelLabel } from "../../lib/session-models";
 import { useMedia } from "../../lib/viewport";
 import { AgentMark } from "../../ui/AgentMark";
-import { Loading } from "../../ui/atoms";
+import { cx, Dialog, IconButton, Loading } from "../../ui/atoms";
+import { InfoTip } from "../../ui/InfoTip";
 import { Icon, type IconName } from "../../ui/icons";
 import { SHEET_QUERY } from "../../ui/overlay";
 import { Segmented } from "./parts";
 import "./TokenProjects.css";
+import { UsageFailed } from "./TokenFailed";
+import { HourGrid, Kinds } from "./TokenHours";
 
 const KINDS: UsageKind[] = ["cache_read", "cache_write", "out", "in"];
 /** How many of a group's projects show before "Show N more". */
@@ -113,9 +117,10 @@ interface RowParts {
 }
 
 /** The two row layouts: fixed number columns on a wide screen, two lines at phone width (the name and the numbers,
- *  then the bar), so every row's edges line up whatever the names' widths. */
-const ROW_WIDE = "grid w-full items-center gap-x-3 py-1.5 text-left";
-const ROW_PHONE = "block w-full py-1.5 text-left";
+ *  then the bar), so every row's edges line up whatever the names' widths; a row lights up under the pointer, its
+ *  hover reaching a little past the card's text edge (`tu-row`, token-usage.css). */
+const ROW_WIDE = "tu-row grid items-center gap-x-3 py-1.5 text-left";
+const ROW_PHONE = "tu-row block py-1.5 text-left";
 
 /** A row's insides, for a button of ROW_WIDE (with COLUMNS) or ROW_PHONE. */
 function RowCells({ parts, phone }: { parts: RowParts; phone: boolean }) {
@@ -419,42 +424,157 @@ function ModelList({ data, range, phone }: { data: UsageProjects; range: UsagePr
   );
 }
 
-/** By project's two views: projects or models (#23284), as the Overview's "By computer | By model" switches. */
-type ShareView = "projects" | "models";
+interface ShareRow {
+  key: string;
+  mark: React.ReactNode;
+  name: React.ReactNode;
+  label: string;
+  total: number;
+}
 
-function ViewTabs({ value, onChange }: { value: ShareView; onChange: (v: ShareView) => void }) {
+/** Computers' or agents' rows in the list's columns, each against the largest and its share of the range; not rows a
+ *  press opens, so they do not light up. */
+function ShareList({ rows, all, days, icon, phone }: { rows: ShareRow[]; all: number; days: number; icon: IconName; phone: boolean }) {
+  if (!rows.length) return <NoUsage days={days} icon={icon} />;
+  const top = Math.max(1, ...rows.map((r) => r.total));
   return (
-    <h2 className="flex gap-3 text-label font-medium">
-      {(["projects", "models"] as const).map((v) => (
-        <button key={v} type="button" aria-pressed={value === v} onClick={() => onChange(v)} className={value === v ? "text-ink" : "text-ink-3 hover:text-ink-2"}>
-          {t(v === "projects" ? "tokencalendar.by_project" : "tokencalendar.by_model")}
-        </button>
+    <div>
+      {rows.map((r) => (
+        <div
+          key={r.key}
+          aria-label={`${r.label}, ${formatTokens(r.total)}, ${sharePercent(r.total / all)}`}
+          className={cx(phone ? ROW_PHONE : ROW_WIDE, "tu-row-static")}
+          style={phone ? undefined : { gridTemplateColumns: COLUMNS }}
+        >
+          <RowCells phone={phone} parts={{ mark: r.mark, name: r.name, bar: { share: r.total / top, color: "var(--accent)" }, tokens: r.total, share: r.total / all }} />
+        </div>
       ))}
-    </h2>
+    </div>
   );
 }
 
-/** The page's By project section: By project | By model (an older hub's answer has no models: By project alone), the
- *  range picker both share, and the list; null from an older hub. */
-export function ProjectsSection({ data, range, onRange, onOpen }: { data: UsageProjects; range: number; onRange: (i: number) => void; onOpen: (p: UsageProject) => void }) {
-  const phone = useMedia(SHEET_QUERY);
-  const [view, setView] = useState<ShareView>("projects");
-  const models = hasModels(data);
-  const shown = models ? view : "projects";
-  const r = data.ranges[range] ?? data.ranges[data.ranges.length - 1];
+/** The computers' rows: the range's from the hub, or (an older hub) the last 7 days' when the range is the week; null
+ *  when the hub has none for the range. */
+function machineRows(r: UsageProjectRange | undefined, hours: UsageHours | null, week: boolean): ShareRow[] | null {
+  const row = (key: string, name: string | undefined, total: number): ShareRow => {
+    const label = name || t("tokencalendar.removed_computer");
+    return { key, label, total, mark: <span className="flex text-ink-3"><Icon name="machine" size={14} /></span>, name: <span className="block truncate text-ink">{label}</span> };
+  };
+  const list = r?.machines
+    ? r.machines.map((m) => row(m.key, m.name, projectTotal(m.tokens)))
+    : week && hours
+      ? hours.machines.map((m) => row(m.id, m.name, dayTotal({ ...m, date: "" })))
+      : null;
+  return list && list.filter((x) => x.total > 0);
+}
+
+/** The agents' rows, as machineRows: usage kept before the hub counted agents apart has no agent and no mark. */
+function agentRows(r: UsageProjectRange | undefined, hours: UsageHours | null, week: boolean): ShareRow[] | null {
+  const row = (agent: string, total: number): ShareRow => {
+    const label = agent ? agentName(agent) : t("tokencalendar.not_split");
+    return {
+      key: agent || "-",
+      label,
+      total,
+      mark: agent ? <AgentMark agent={agent} size={14} decorative /> : <span />,
+      name: <span className={cx("block truncate", agent ? "text-ink" : "text-ink-3")}>{label}</span>,
+    };
+  };
+  const list = r?.agents
+    ? r.agents.map((a) => row(a.key, projectTotal(a.tokens)))
+    : week && hours?.agents
+      ? hours.agents.map((a) => row(a.agent, dayTotal({ ...a, date: "" })))
+      : null;
+  return list && list.filter((x) => x.total > 0);
+}
+
+/** A part of the breakdown: its title (and what it shows, behind an ⓘ) over its content. */
+function Part({ title, tip, area, children }: { title: string; tip?: string; area: string; children: React.ReactNode }) {
   return (
-    <section className="mt-5" data-token-projects>
-      <div className="mb-1.5 flex items-center justify-between gap-3 px-1">
-        {models ? <ViewTabs value={shown} onChange={setView} /> : <h2 className="text-label font-medium text-ink-3">{t("tokencalendar.by_project")}</h2>}
-        {!phone && <RangePicker value={range} onChange={onRange} />}
+    <div className="tu-part" data-tu={area}>
+      <div className="tu-sub">
+        <h3>{title}</h3>
+        {tip && <InfoTip name={title} text={tip} />}
       </div>
-      <div className="rounded-card bg-surface px-4 py-3 shadow-card" data-token-share-view={shown}>
-        {phone && (
+      {children}
+    </div>
+  );
+}
+
+/** The page's breakdown (#29410): one card with one range picker for everything in it, every split laid out at once
+ *  (no tabs): who used it on the left (by project, computer and agent), what and when on the right (the range's tokens
+ *  by kind, its days by the hour, by model); one column, in that order, when narrow. An older hub's answers leave out what they have no
+ *  numbers for. On a hub before the ranges had computers and agents (#29451), those two follow the week alone and say
+ *  so for today and 3 days. data: GET /usage/projects (null from an older hub: the week's computers, agents, kinds and
+ *  hours alone); onOpen: a project's breakdown (none: no By project). */
+export function UsageBreakdown({ data, hours, range, onRange, onOpen }: {
+  data: UsageProjects | null;
+  hours: UsageHours | null;
+  range: number;
+  onRange: (i: number) => void;
+  onOpen?: (p: UsageProject) => void;
+}) {
+  const phone = useMedia(SHEET_QUERY);
+  const days = data ? PROJECT_RANGES[range] ?? 7 : 7;
+  const week = days === 7;
+  const r = data ? data.ranges[range] ?? data.ranges[data.ranges.length - 1] : undefined;
+  const machines = machineRows(r, hours, week);
+  const agents = agentRows(r, hours, week);
+  const kinds = r?.total ?? (week ? hours?.total : undefined);
+  const all = Math.max(1, projectTotal(kinds));
+  const needsUpdate = <p className="py-3 text-meta text-ink-3" data-tu-range-needs-update>{t("tokencalendar.range_needs_update")}</p>;
+  const shares = (rows: ShareRow[] | null, icon: IconName) => (rows ? <ShareList rows={rows} all={all} days={days} icon={icon} phone={phone} /> : needsUpdate);
+  const left = [
+    r && onOpen && (
+      <Part key="projects" title={t("tokencalendar.by_project")} area="projects">
+        <ProjectList range={r} onOpen={onOpen} phone={phone} />
+      </Part>
+    ),
+    (r?.machines || hours) && (
+      <Part key="machines" title={t("tokencalendar.by_computer_plain")} area="machines">
+        {shares(machines, "machine")}
+      </Part>
+    ),
+    (r?.agents || hours?.agents) && (
+      <Part key="agents" title={t("tokencalendar.by_agent_plain")} area="agents">
+        {shares(agents, "sparkles")}
+      </Part>
+    ),
+  ].filter(Boolean);
+  const right = [
+    kinds && (
+      <Part key="kinds" title={t("tokencalendar.by_kind_plain")} tip={t("tokencalendar.count_note")} area="kinds">
+        <Kinds total={kinds} />
+      </Part>
+    ),
+    hours && (
+      <Part key="hours" title={t("tokencalendar.by_hour_plain")} tip={t("tokencalendar.hour_note")} area="hours">
+        <HourGrid hours={hours} days={days} />
+      </Part>
+    ),
+    r && data && hasModels(data) && (
+      <Part key="models" title={t("tokencalendar.by_model")} area="models">
+        <ModelList data={data} range={r} phone={phone} />
+      </Part>
+    ),
+  ].filter(Boolean);
+  if (!left.length && !right.length) return null;
+  return (
+    <section className="mt-5" data-tu="breakdown" data-token-projects>
+      <div className="tu-head justify-between gap-3">
+        <h2 className="text-label font-medium text-ink-3">{t("tokencalendar.breakdown")}</h2>
+        {!phone && data && <RangePicker value={range} onChange={onRange} />}
+      </div>
+      <div className="rounded-card bg-surface px-4 py-3 shadow-card">
+        {phone && data && (
           <div className="mb-2">
             <RangePicker value={range} onChange={onRange} />
           </div>
         )}
-        {shown === "models" ? <ModelList data={data} range={r} phone={phone} /> : <ProjectList range={r} onOpen={onOpen} phone={phone} />}
+        <div className="tu-break">
+          {left.length > 0 && <div className="tu-break-main">{left}</div>}
+          {right.length > 0 && <div className="tu-break-side">{right}</div>}
+        </div>
       </div>
     </section>
   );
@@ -462,11 +582,12 @@ export function ProjectsSection({ data, range, onRange, onOpen }: { data: UsageP
 
 // ---- one project ----
 
+/** A part of a project's breakdown: in its dialog, flat on the dialog's surface, a hairline above (no card in a card). */
 function Card({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <section className="mt-5 min-w-0">
-      <h2 className="mb-1.5 px-1 text-label font-medium text-ink-3">{title}</h2>
-      <div className="rounded-card bg-surface px-4 py-3 shadow-card">{children}</div>
+    <section className="tu-dsec">
+      <h2>{title}</h2>
+      {children}
     </section>
   );
 }
@@ -635,6 +756,7 @@ function useLauncherNames(): Record<string, string> {
 export function ProjectDetail({ project, range, onRange }: { project: UsageProject; range: number; onRange: (i: number) => void }) {
   const [detail, setDetail] = useState<UsageProjectDetail | null>(null);
   const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const phone = useMedia(SHEET_QUERY);
   const launcherNames = useLauncherNames();
   useEffect(() => {
@@ -655,8 +777,12 @@ export function ProjectDetail({ project, range, onRange }: { project: UsageProje
       live = false;
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [project.key]);
-  if (!detail) return failed ? <p className="py-10 text-center text-meta text-ink-3">{t("tokencalendar.failed")}</p> : <Loading />;
+  }, [project.key, attempt]);
+  const retry = () => {
+    setFailed(false);
+    setAttempt((n) => n + 1);
+  };
+  if (!detail) return failed ? <UsageFailed onRetry={retry} /> : <Loading />;
   const b = detail.ranges[range] ?? detail.ranges[detail.ranges.length - 1];
   const p = detail.project;
   const all = Math.max(1, projectTotal(b.total));
@@ -709,7 +835,7 @@ export function ProjectDetail({ project, range, onRange }: { project: UsageProje
   const placeTop = Math.max(1, ...b.places.map((pl) => projectTotal(pl.tokens)));
   return (
     <div data-token-project={p.key}>
-      <div className="rounded-card bg-surface px-4 py-3 shadow-card">
+      <div className="tu-dhead">
         <div className="flex items-center gap-2">
           <span className="shrink-0" style={{ color: groupColor(p.group) }}>
             <Icon name={KIND_ICON[p.kind]} size={17} />
@@ -790,12 +916,55 @@ export function ProjectDetail({ project, range, onRange }: { project: UsageProje
           </div>
         </Card>
       )}
-      <div className={phone ? "" : "grid grid-cols-2 gap-x-3"}>{breakdown}</div>
+      <div className={phone ? "" : "tu-dgrid"}>{breakdown}</div>
     </div>
   );
 }
 
-/** The dialog's title while a project is open: back to the list, and the project's name. */
+/** A project in depth (#29410): its breakdown (ProjectDetail) in the app's drill-down dialog, over the page, which
+ *  stays where it was (a centred card on a desktop, a sheet on a phone; Escape, the close button or Back closes it).
+ *  Its title names the project and steps to the one before or after it in the list's order for the range; the range
+ *  is the page's, so changing it here changes it there. data: GET /usage/projects; project: the one open (null:
+ *  closed); onPick: open another one, or null to close. */
+export function ProjectDialog({ data, project, range, onRange, onPick }: {
+  data: UsageProjects;
+  project: UsageProject | null;
+  range: number;
+  onRange: (i: number) => void;
+  onPick: (p: UsageProject | null) => void;
+}) {
+  const r = data.ranges[range] ?? data.ranges[data.ranges.length - 1];
+  const order = useMemo(() => {
+    const g = projectGroups(r);
+    return [...g.development, ...g.other, ...g.unknown];
+  }, [r]);
+  // what it showed while open: the dialog keeps drawing it as it leaves
+  const kept = useRef(project);
+  if (project) kept.current = project;
+  const shown = project ?? kept.current;
+  const at = shown ? order.findIndex((p) => p.key === shown.key) : -1;
+  const prev = at > 0 ? order[at - 1] : undefined;
+  const next = at >= 0 && at < order.length - 1 ? order[at + 1] : undefined;
+  const title = shown && (
+    <span className="flex min-w-0 items-center gap-2" data-token-project-title>
+      <span className="flex shrink-0" style={{ color: groupColor(shown.group) }}>
+        <Icon name={KIND_ICON[shown.kind]} size={16} />
+      </span>
+      <span className="min-w-0 truncate">{projectName(shown)}</span>
+      {at >= 0 && <span className="tu-dcount">{`${at + 1}\u2009/\u2009${order.length}`}</span>}
+      <span className="flex shrink-0 items-center gap-0.5">
+        <IconButton icon="chevronLeft" label={t("tokencalendar.project_prev")} size={26} iconSize={14} disabled={!prev} onClick={() => prev && onPick(prev)} />
+        <IconButton icon="chevronRight" label={t("tokencalendar.project_next")} size={26} iconSize={14} disabled={!next} onClick={() => next && onPick(next)} />
+      </span>
+    </span>
+  );
+  return (
+    <Dialog open={!!project} onClose={() => onPick(null)} title={title} width={760} closeOnBack>
+      {shown && <ProjectDetail key={shown.key} project={shown} range={range} onRange={onRange} />}
+    </Dialog>
+  );
+}
+
 export function ProjectTitle({ project, onBack }: { project: UsageProject; onBack: () => void }) {
   return (
     <span className="flex min-w-0 items-center gap-1.5">

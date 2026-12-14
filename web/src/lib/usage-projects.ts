@@ -38,6 +38,10 @@ export interface UsageProjectRange {
   not_split: ProjectTokens;
   /** The same total by model (#23284), largest first; absent from an older hub. */
   models?: UsageModel[];
+  /** The same total by computer (its id and name) and by agent (#29410), largest first; absent from an older hub,
+   *  whose computers and agents are the last 7 days' alone (GET /usage/hours). */
+  machines?: UsagePart[];
+  agents?: UsagePart[];
 }
 
 /** One model's usage over a range (#23284). */

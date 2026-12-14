@@ -6,7 +6,7 @@
 // offline; a press opens that computer). Subscription quotas: each account's windows left, in their tones, a reset time
 // only on the ones running low (below the alert level). Each card's title goes to its section below. In the Machines page's chunk; its styles are
 // in ResourcesSummary.css (utility classes new to the app would land on every first screen).
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { formatNumber, t } from "../../i18n";
 import { level, memPercent, usedOfTotal, type Level } from "../../lib/machine-detail";
 import { useUsageAlertAt } from "../../lib/sidebar-usage";
@@ -14,6 +14,7 @@ import { addTokens, formatTokens, hitRate, totalTokens, type UsageTokens } from 
 import type { Machine, MachineMetrics } from "../../lib/types";
 import { fetchUsageHours, type UsageHours } from "../../lib/usage-history";
 import {
+  canonicalUsageProvider,
   isBalanceAccount,
   liveAccounts,
   protectReserve,
@@ -29,7 +30,10 @@ import {
 } from "../../lib/usage-windows";
 import { useWidth } from "../../lib/use-width";
 import { documentPage, visiblePoll } from "../../lib/visible-poll";
+import { providerTitle, sortedWindows } from "../../lib/usage-popover";
+import { AgentMark } from "../../ui/AgentMark";
 import { GaugeFace } from "../../ui/GaugeFace";
+import { Icon } from "../../ui/icons";
 import "./ResourcesSummary.css";
 
 /** The sections below the cards, each card's title going to its own. */
@@ -153,12 +157,35 @@ function TodayCard({ machines, metrics, onSection }: { machines: Machine[]; metr
   );
 }
 
+/** A polyline's value at `h`, straight between its points (flat before the first and after the last). */
+function along(pts: [number, number][], h: number): number | undefined {
+  if (!pts.length) return undefined;
+  if (h <= pts[0][0]) return pts[0][1];
+  for (let i = 1; i < pts.length; i++) {
+    const [a, va] = pts[i - 1];
+    const [b, vb] = pts[i];
+    if (h <= b) return b === a ? vb : va + ((h - a) / (b - a)) * (vb - va);
+  }
+  return pts[pts.length - 1][1];
+}
+
 /** Today so far as a curve over the day's 24 hours, the hours on the clock it has drawn, with the hub's pace: the usual
- *  day's curve (dotted) and today's on from now to the projection (dashed), shaped as the usual rest of the day. */
+ *  day's curve (dotted) and today's on from now to the projection (dashed), shaped as the usual rest of the day. A
+ *  pointer over it (or the arrow keys once it has focus) reads the curves at that hour: used so far up to now, the
+ *  projection after it, and the usual day's. */
 function TodayChart({ hours, today, used }: { hours: UsageHours; today: UsageHours["hours"]; used: number }) {
   const [ref, width] = useWidth<HTMLDivElement>();
+  const [at, setAt] = useState<number | null>(null);
+  // as tall as the card leaves it (the row is as tall as its tallest card), 112 to 240 px (ResourcesSummary.css)
+  const [height, setHeight] = useState(112);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const ro = new ResizeObserver(([e]) => setHeight(Math.max(112, Math.round(e.contentRect.height))));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref]);
   const pace = hours.pace;
-  const height = 112;
   const last = today.at(-1);
   // where now is in the day: the hour under way and how much of it has passed (this device's clock against its start)
   const now = last ? Math.min(last.hour + 1, last.hour + Math.max(0, Date.now() / 1000 - last.t) / 3600) : 0;
@@ -190,9 +217,43 @@ function TodayChart({ hours, today, used }: { hours: UsageHours; today: UsageHou
     ? Array.from({ length: 25 - Math.ceil(now) }, (_, i) => Math.ceil(now) + i).map((h) => [h, used + (rest > 0 ? ((usualAt(h) - usualAt(now)) / rest) * (pace.projected - used) : ((h - now) / (24 - now || 1)) * (pace.projected - used))])
     : [];
   if (pace) projPts.unshift([now, used]);
-  const label = (v: number, kind: "res_now" | "res_projected_end" | "res_usual_end") => t(`machines.${kind}`, { tokens: formatTokens(v) });
+  const label = (v: number, kind: "res_now" | "res_projected_end" | "res_usual_end" | "res_used_at") => t(`machines.${kind}`, { tokens: formatTokens(v) });
+  // the two end labels: the larger value's above its point and the smaller's below its own, so they never cross
+  // (both used to sit on the same side and covered each other when the projection and a usual day were close)
+  const high = pace ? pace.projected >= usualDay : true;
+  const endTop = (v: number, above: boolean) => Math.min(height - 20, Math.max(-12, above ? y(v) - 22 : y(v) + 6));
+  // the hour read out: today's curve up to now, the projection after it, the usual day's beside it
+  const read = at === null ? null : {
+    h: at,
+    mine: at <= now ? along(todayPts, at) : along(projPts, at),
+    mineKind: at <= now ? ("res_used_at" as const) : ("res_projected_end" as const),
+    usual: pace ? usualAt(at) : undefined,
+  };
+  const pick = (clientX: number, box: DOMRect) => setAt(Math.round(Math.min(24, Math.max(0, ((clientX - box.left) / Math.max(1, box.width)) * 24))));
+  const step = (by: number) => setAt((h) => Math.min(24, Math.max(0, (h ?? Math.round(now)) + by)));
+  const tipLeft = read ? x(read.h) : 0;
+  const tipAlign = tipLeft < 70 ? "start" : tipLeft > width - 70 ? "end" : "middle";
   return (
-    <div className="rs-chart" ref={ref} role="img" aria-label={t("machines.res_chart_label")} style={{ height }}>
+    <div
+      className="rs-chart"
+      ref={ref}
+      role="group"
+      tabIndex={0}
+      aria-label={t("machines.res_chart_label")}
+      onPointerMove={(e) => pick(e.clientX, e.currentTarget.getBoundingClientRect())}
+      onPointerLeave={() => setAt(null)}
+      onBlur={() => setAt(null)}
+      onKeyDown={(e) => {
+        const by = ({ ArrowLeft: -1, ArrowRight: 1 } as Record<string, number>)[e.key];
+        if (by) {
+          e.preventDefault();
+          step(by);
+        } else if (e.key === "Home" || e.key === "End") {
+          e.preventDefault();
+          setAt(e.key === "Home" ? 0 : 24);
+        } else if (e.key === "Escape") setAt(null);
+      }}
+    >
       {width > 0 && (
         <svg width={width} height={height} aria-hidden>
           <defs>
@@ -210,17 +271,35 @@ function TodayChart({ hours, today, used }: { hours: UsageHours; today: UsageHou
           <line x1={x(now)} x2={x(now)} y1={y(used)} y2={height} stroke="var(--accent)" strokeOpacity={0.35} />
           <circle cx={x(now)} cy={y(used)} r={4.5} fill="var(--accent)" stroke="var(--surface)" strokeWidth={2} />
           {pace && <circle cx={x(24)} cy={y(pace.projected)} r={3} fill="var(--surface)" stroke="var(--accent)" strokeWidth={1.5} />}
+          {read && (
+            <g data-rs-read={read.h}>
+              <line x1={x(read.h)} x2={x(read.h)} y1={0} y2={height} stroke="var(--ink-3)" strokeOpacity={0.5} />
+              {read.usual !== undefined && <circle cx={x(read.h)} cy={y(read.usual)} r={3} fill="var(--surface)" stroke="var(--ink-3)" strokeWidth={1.5} />}
+              {read.mine !== undefined && <circle cx={x(read.h)} cy={y(read.mine)} r={3.5} fill="var(--accent)" stroke="var(--surface)" strokeWidth={1.5} />}
+            </g>
+          )}
         </svg>
       )}
-      {width > 0 && (
+      {width > 0 && !read && (
         <>
           {/* now's count over the curve, while it has room before the projection's at the end (the card's figure says it too) */}
           {width >= 420 && x(now) < width - 200 && (
             <span className="rs-mark rs-mark-now" style={{ left: x(now), top: y(used) - 24 }}>{label(used, "res_now")}</span>
           )}
-          {pace && <span className="rs-mark rs-mark-end" style={{ top: y(pace.projected) - 22 }}>{label(pace.projected, "res_projected_end")}</span>}
-          {pace && <span className="rs-mark rs-mark-usual" style={{ top: y(usualDay) + 6 }}>{label(usualDay, "res_usual_end")}</span>}
+          {pace && <span className="rs-mark rs-mark-end" data-rs-end="projected" style={{ top: endTop(pace.projected, high) }}>{label(pace.projected, "res_projected_end")}</span>}
+          {pace && <span className="rs-mark rs-mark-usual" data-rs-end="usual" style={{ top: endTop(usualDay, !high) }}>{label(usualDay, "res_usual_end")}</span>}
         </>
+      )}
+      {width > 0 && read && (
+        <div className="rs-tip" data-align={tipAlign} style={{ left: tipLeft }} aria-live="polite">
+          <div className="rs-tip-time">{`${read.h}:00`}</div>
+          {read.mine !== undefined && (
+            <div className="rs-tip-row"><i aria-hidden style={{ background: "var(--accent)" }} />{label(read.mine, read.mineKind)}</div>
+          )}
+          {read.usual !== undefined && (
+            <div className="rs-tip-row"><i aria-hidden style={{ background: "var(--ink-3)" }} />{label(read.usual, "res_usual_end")}</div>
+          )}
+        </div>
       )}
       <div className="rs-axis" aria-hidden>
         {[0, 6, 12, 18, 24].map((h) => <span key={h}>{`${h}:00`}</span>)}
@@ -310,13 +389,21 @@ function ComputersCard({ machines, metrics, onSection, onMachine }: { machines: 
       ) : (
         <p className="rs-empty">{t("machines.res_no_numbers")}</p>
       )}
+      {f.exceptions.length === 0 && (f.cpu !== undefined || f.mem !== undefined) && (
+        <div className="rs-flags">
+          <div className="rs-flag rs-ok" data-rs-all-normal>
+            <Icon name="check" size={13} stroke={2.4} className="shrink-0 text-green" />
+            <span className="text-ink-2">{t("machines.res_all_normal")}</span>
+          </div>
+        </div>
+      )}
       {f.exceptions.length > 0 && (
         <div className="rs-flags">
           {f.exceptions.map((e) => (
             <button key={e.id} type="button" className="rs-flag" onClick={() => onMachine(e.id)} data-rs-exception={e.level}>
               <i aria-hidden style={{ background: LEVEL_COLOR[e.level] }} />
               <span className={e.level === "offline" ? "text-ink-3" : "text-ink"}>{e.name}</span>
-              {e.detail && <span className="rs-meta">{e.detail}</span>}
+              {e.detail && <span className="rs-meta rs-flag-detail">{e.detail}</span>}
               <span className="rs-flag-end" style={{ color: LEVEL_COLOR[e.level] }}>
                 {t(e.level === "offline" ? "machines.res_offline" : e.level === "critical" ? "machines.res_busy" : "machines.res_high")}
               </span>
@@ -330,7 +417,8 @@ function ComputersCard({ machines, metrics, onSection, onMachine }: { machines: 
 
 // ---------- Subscription quotas ----------
 
-/** The accounts with windows or a balance, as the quota popover has them, the tightest first. */
+/** The accounts with windows, a balance, or a line from a usage extension (a headline, a notice saying why there is
+ *  nothing to draw), as the quota popover has them, the tightest first. */
 function useQuotaAccounts(): UsageAccount[] {
   const stored = useUsageWindows();
   const [now, setNow] = useState(() => Date.now());
@@ -341,7 +429,7 @@ function useQuotaAccounts(): UsageAccount[] {
   return useMemo(
     () =>
       liveAccounts(stored, now)
-        .filter((a) => a.windows.length > 0 || isBalanceAccount(a))
+        .filter((a) => a.windows.length > 0 || isBalanceAccount(a) || Boolean(a.headline?.trim() || a.notice?.trim()))
         .sort((a, b) => tightestRemaining(a).headroom - tightestRemaining(b).headroom),
     [stored, now],
   );
@@ -357,43 +445,106 @@ export function windowName(w: UsageWindow): string {
 
 const TONE: Record<string, string> = { green: "var(--green)", orange: "var(--orange)", red: "var(--red)" };
 
+/** A model pool's mark (a window's `model`, "Claude and GPT models", "Gemini Models"): the brand it names first, none
+ *  for a pool that names no brand we draw. */
+function poolMark(model: string | undefined): string | undefined {
+  const m = model?.trim().toLowerCase();
+  if (!m) return undefined;
+  if (m.includes("gemini")) return "gemini";
+  if (m.includes("claude")) return "claude";
+  if (m.includes("codex") || m.includes("gpt")) return "codex";
+  return undefined;
+}
+
+/** The accounts shown, by provider: the group with the tightest account first (the accounts come tightest first). */
+function quotaGroups(accounts: UsageAccount[]): { provider: string; accounts: UsageAccount[] }[] {
+  const by = new Map<string, UsageAccount[]>();
+  for (const a of accounts) {
+    const p = canonicalUsageProvider(a.provider);
+    by.set(p, [...(by.get(p) ?? []), a]);
+  }
+  return [...by].map(([provider, list]) => ({ provider, accounts: list }));
+}
+
+/** One window's row: its span with the model pool's mark (the pool's whole name on hover), the bar left in its tone,
+ *  the percentage; a reset time under it only when it runs low. A window an extension titled, or a pool with no mark,
+ *  keeps its name in words. */
+function QuotaWindow({ w, okAt, now }: { w: UsageWindow; okAt: number; now: number }) {
+  const left = remainingPercent(w.used_percent);
+  const tone = remainingTone(left, protectReserve(w.protect_percent) ?? 0, okAt);
+  const mark = w.title ? undefined : poolMark(w.model);
+  const full = windowName(w);
+  return (
+    <>
+      <div className="rs-window" data-rs-tone={tone} title={mark ? full : undefined}>
+        <span className="rs-window-name">
+          {mark && <AgentMark agent={mark} size={12} decorative />}
+          <span className="truncate">{mark ? windowName({ ...w, model: undefined }) : full}</span>
+          {mark && <span className="sr-only">{w.model}</span>}
+        </span>
+        <span className="rs-bar"><i style={{ width: `${left}%`, background: TONE[tone] }} /></span>
+        <span className="rs-window-value" style={tone !== "green" ? { color: TONE[tone] } : undefined}>{`${Math.round(left)}%`}</span>
+      </div>
+      {tone !== "green" && w.resets_at && <div className="rs-window-note" style={{ color: TONE[tone] }}>{resetLabel(w.resets_at, now)}</div>}
+    </>
+  );
+}
+
 function QuotaCard({ accounts, onSection }: { accounts: UsageAccount[]; onSection: (s: ResourcesSection) => void }) {
   const okAt = useUsageAlertAt();
   const now = Date.now();
   const shown = accounts.slice(0, QUOTA_ACCOUNTS);
+  const age = (a: UsageAccount) => (a.stale ? <span className="rs-meta">· {sampleAge(a.sampled_at, now)}</span> : null);
+  // the account's own identity (an email, a login) beside its name, which for some providers is the plan (#29085)
+  const label = (a: UsageAccount) =>
+    a.account_label ? <span className="rs-account-label" data-rs-account-label title={a.account_label}>{a.account_label}</span> : null;
+  // a usage extension's own lines for the account (#12402): its summary, and why there is nothing to draw
+  const notes = (a: UsageAccount) => (
+    <>
+      {a.headline?.trim() && <div className="rs-account-note" data-rs-headline title={a.headline.trim()}>{a.headline.trim()}</div>}
+      {a.notice?.trim() && <div className="rs-account-note rs-account-notice" data-rs-notice title={a.notice.trim()}>{a.notice.trim()}</div>}
+    </>
+  );
   return (
     <section className="rs-card rs-quotas" aria-labelledby="rs-quotas-title">
       <CardTitle title={t("machines.res_quotas")} section="quotas" onSection={onSection} end={<span className="rs-meta">{t("machines.res_left")}</span>} />
       <div className="rs-accounts">
-        {shown.map((a) => (
-          <div key={a.id} className="rs-account" data-rs-account={a.id}>
-            <div className="rs-account-name">
-              <span className="truncate">{a.name}</span>
-              {a.stale && <span className="rs-meta">· {sampleAge(a.sampled_at, now)}</span>}
-            </div>
-            {a.windows.length === 0 && a.balance && (
-              <div className="rs-window">
-                <span />
-                <span />
-                <span className="rs-window-value">{`${a.balance.amount} ${a.balance.currency}`}</span>
+        {quotaGroups(shown).map((g) => {
+          // one account: the provider's mark beside its own name; several: the provider's name over theirs
+          const single = g.accounts.length === 1 ? g.accounts[0] : undefined;
+          return (
+            <div key={g.provider} className="rs-group" data-rs-provider={g.provider}>
+              <div className="rs-group-head">
+                <AgentMark agent={g.provider} label={providerTitle(g.provider)} size={14} decorative />
+                <span className="rs-name">{single ? single.name : providerTitle(g.provider)}</span>
+                {single && label(single)}
+                {single ? age(single) : <span className="rs-meta">{t("usage.provider_accounts", { count: g.accounts.length })}</span>}
               </div>
-            )}
-            {a.windows.map((w) => {
-              const left = remainingPercent(w.used_percent);
-              const tone = remainingTone(left, protectReserve(w.protect_percent) ?? 0, okAt);
-              return (
-                <div key={`${w.label}-${w.model ?? ""}-${w.title ?? ""}`}>
-                  <div className="rs-window" data-rs-tone={tone}>
-                    <span className="truncate">{windowName(w)}</span>
-                    <span className="rs-bar"><i style={{ width: `${left}%`, background: TONE[tone] }} /></span>
-                    <span className="rs-window-value" style={tone !== "green" ? { color: TONE[tone] } : undefined}>{`${Math.round(left)}%`}</span>
-                  </div>
-                  {tone !== "green" && w.resets_at && <div className="rs-window-note" style={{ color: TONE[tone] }}>{resetLabel(w.resets_at, now)}</div>}
+              {g.accounts.map((a) => (
+                <div key={a.id} className="rs-account" data-rs-account={a.id}>
+                  {!single && (
+                    <div className="rs-account-name">
+                      <span className="rs-name">{a.name}</span>
+                      {label(a)}
+                      {age(a)}
+                    </div>
+                  )}
+                  {notes(a)}
+                  {a.windows.length === 0 && a.balance && (
+                    <div className="rs-window">
+                      <span />
+                      <span />
+                      <span className="rs-window-value">{`${a.balance.amount} ${a.balance.currency}`}</span>
+                    </div>
+                  )}
+                  {sortedWindows(a).map((w) => (
+                    <QuotaWindow key={`${w.label}-${w.model ?? ""}-${w.title ?? ""}`} w={w} okAt={okAt} now={now} />
+                  ))}
                 </div>
-              );
-            })}
-          </div>
-        ))}
+              ))}
+            </div>
+          );
+        })}
         {accounts.length > shown.length && (
           <button type="button" className="rs-link rs-more" onClick={() => onSection("quotas")}>{t("machines.res_more_accounts", { count: accounts.length - shown.length })} ›</button>
         )}

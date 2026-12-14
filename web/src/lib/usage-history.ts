@@ -36,6 +36,29 @@ export async function fetchUsageDays(days: number): Promise<UsageDays> {
   return res.usage;
 }
 
+/** A part of one day's tokens: a computer (its id, its name; empty for one no longer there) or a model (its id). */
+export interface UsageDayPart {
+  key: string;
+  name?: string;
+  tokens: Omit<UsageDay, "date">;
+}
+
+/** One day by computer and by model (GET /api/v1/usage/day?date=, the hub's `usage_day`, docs/server/machines.md
+ *  "One day by machine and model"): the same total as the day on the calendar, its parts largest first. */
+export interface UsageDayParts {
+  date: string;
+  total: Omit<UsageDay, "date">;
+  machines?: UsageDayPart[] | null;
+  models?: UsageDayPart[] | null;
+}
+
+/** One calendar day by computer and model; fails like a failed request when the answer has no day. */
+export async function fetchUsageDay(date: string): Promise<UsageDayParts> {
+  const res = await api<{ usage?: UsageDayParts }>(`/usage/day?date=${encodeURIComponent(date)}`);
+  if (!res?.usage?.date) throw new Error("usage/day: the answer has no day");
+  return res.usage;
+}
+
 /**
  * The steps of a heat calendar: 0 for nothing, else 1 to `count` by where a value ranks among the values above 0, as
  * GitHub does: `ceil(count × (values at or below it) / (values above 0))`. The largest is always the last step, equal
