@@ -4,19 +4,22 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"math"
 	"net/http"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/projects"
+	"github.com/nwverse/persona/server/internal/assistant/selfcheck"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/textfmt"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -117,11 +120,15 @@ func (s *Service) selfCheckAtOpts(ctx context.Context, now time.Time, loc *time.
 	rep.Hotspots.StalledTasks = s.collectSelfCheckStalled(ctx, until)
 	botCandidates := s.collectSelfCheckBotCandidates(ctx, since, until)
 	rep.Recommendations = buildSelfCheckRecommendations(lang, &rep, botCandidates)
-	rep.Lines = renderSelfCheckLines(lang, rep)
 	if includeThroughput {
 		reuse7d := nsLoaded && windowHours == selfCheckThroughputDays*24
 		rep.Throughput = s.collectSelfCheckThroughput(ctx, until, loc, nsCards, reuse7d)
+		auditCtx, cancel := context.WithTimeout(ctx, selfCheckThroughputTimeout)
+		defer cancel()
+		rep.InstructionBloat = collectSelfCheckInstructionBloat(auditCtx, s)
+		rep.Recommendations = selfcheck.AppendBloatRecommendation(lang, rep.Recommendations, rep.InstructionBloat)
 	}
+	rep.Lines = renderSelfCheckLines(lang, rep)
 	return rep
 }
 
@@ -754,6 +761,10 @@ func renderSelfCheckLines(lang i18n.Lang, rep assistantwire.SelfCheckReport) []s
 		lines = append(lines, i18n.T(lang, "assistant-self_check.q2_none"))
 	}
 
+	if line := selfcheck.RenderEfficiencyLine(lang, rep.Throughput); line != "" {
+		lines = append(lines, line)
+	}
+
 	// Q3: concrete recommendations
 	for _, rec := range rep.Recommendations {
 		lines = append(lines, rec.Message)
@@ -845,13 +856,22 @@ func (s *Service) selfCheckRoutes() {
 	})
 }
 
+func selfCheckSettings(ctx context.Context, s *Service) Settings {
+	if s.hub != nil {
+		return s.settings(ctx)
+	}
+	v, _ := s.settingsLastGood(ctx)
+	return v
+}
+
 // Read-only, fail-open 24h & 7d throughput metrics attached to GET /api/v1/assistant/self-check.
 //
 // Aggregates four observational signals from existing tables without adding storage or affecting
 // SelfCheckReport.Actionable():
 //   1. Token & turn throughput (machine_usage via db.UsageSpans; turns are model requests), split
 //      deterministically by machine and engine.
-//   2. Daytime (09:00-22:59 local) vs nighttime (23:00-08:59 local) turn and token share in the owner's timezone.
+//   2. Daytime vs nighttime turn and token share in the owner's timezone, aligned with configured
+//      todos_v2_quiet_hours (falling back to 23:00-08:59 local when unset or invalid).
 //   3. Concurrent active worker watermark (O(N log N) sweep-line over bounded session_work_events intervals +
 //      5-minute worker state samples + decorated reachable live active workers when available).
 //   4. Human interventions per 1,000 turns (NorthStarCards / ConfirmationCounts over total turns, safe 0 on zero turns).
@@ -861,9 +881,15 @@ const (
 	selfCheckThroughputDays     = 7
 	selfCheckThroughputTimeout  = 8 * time.Second
 	selfCheckWorkerOpenCap      = 2 * time.Hour
-	selfCheckDayStartHour       = 9
-	selfCheckDayEndHour         = 22
+	selfCheckDefaultNightWindow = "23:00-08:59"
+	selfCheckMethodFsStat       = "fs.stat"
+	selfCheckMethodFileRead     = "file.read"
 )
+
+var selfCheckDefaultQuietWindow = todosV2QuietWindow{
+	startMin: 23 * 60, // 23:00 inclusive
+	endMin:   9 * 60,  // 09:00 exclusive (covers 23:00-08:59)
+}
 
 var selfCheckWorkerEventKinds = []string{
 	"sample",
@@ -914,26 +940,31 @@ func (s *Service) collectSelfCheckThroughput(
 	win24hStart := until.Add(-24 * time.Hour)
 	win7dStart := until.Add(-selfCheckThroughputDays * 24 * time.Hour)
 
+	nightWindowLabel, nightWin := resolveSelfCheckNightWindow(selfCheckSettings(tctx, s))
 	out := &assistantwire.SelfCheckThroughput{
-		Timezone:  loc.String(),
-		ByMachine: []assistantwire.SelfCheckMachineThroughput{},
-		ByEngine:  []assistantwire.SelfCheckEngineThroughput{},
+		Timezone:    loc.String(),
+		NightWindow: nightWindowLabel,
+		ByMachine:   []assistantwire.SelfCheckMachineThroughput{},
+		ByEngine:    []assistantwire.SelfCheckEngineThroughput{},
 	}
 
-	usageHasData, usageComplete := s.collectSelfCheckUsageThroughput(tctx, out, win7dStart, win24hStart, until, loc)
+	usageHasData, usageComplete := s.collectSelfCheckUsageThroughput(tctx, out, win7dStart, win24hStart, until, loc, nightWin)
 	workersHistoryOK := s.collectSelfCheckWorkerConcurrency(tctx, out, win7dStart, win24hStart, until)
 	interventionsOK := s.collectSelfCheckThroughputInterventions(tctx, out, win7dStart, win24hStart, until, prefetched7dCards, hasPrefetched7dCards)
+	eff := collectSelfCheckEfficiency(tctx, s, win7dStart, win24hStart, until, out.TotalTokens7d, !usageComplete)
+	effHasSignal := selfcheck.HasEfficiencySignal(eff)
 
-	if !usageHasData && !workersHistoryOK && !interventionsOK {
+	if !usageHasData && !workersHistoryOK && !interventionsOK && !effHasSignal {
 		return nil
 	}
 	out.UsageUnknown = !usageComplete
 	out.WorkersUnknown = !workersHistoryOK
 	out.InterventionsUnknown = !interventionsOK
+	out.Efficiency = eff
 
 	if usageHasData && interventionsOK {
-		out.InterventionsPer1kTurns24h = finiteRatePer1k(out.HumanInterventions24h, out.TotalTurns24h)
-		out.InterventionsPer1kTurns7d = finiteRatePer1k(out.HumanInterventions7d, out.TotalTurns7d)
+		out.InterventionsPer1kTurns24h = selfcheck.FiniteRatePer1k(out.HumanInterventions24h, out.TotalTurns24h)
+		out.InterventionsPer1kTurns7d = selfcheck.FiniteRatePer1k(out.HumanInterventions7d, out.TotalTurns7d)
 	}
 	return out
 }
@@ -947,6 +978,7 @@ func (s *Service) collectSelfCheckUsageThroughput(
 	out *assistantwire.SelfCheckThroughput,
 	win7dStart, win24hStart, until time.Time,
 	loc *time.Location,
+	nightWin todosV2QuietWindow,
 ) (hasData, complete bool) {
 	if ctx.Err() != nil {
 		return false, false
@@ -955,7 +987,7 @@ func (s *Service) collectSelfCheckUsageThroughput(
 	if !ok {
 		return false, false
 	}
-	bounds := buildThroughputUsageBounds(win7dStart, win24hStart, until, loc)
+	bounds := buildThroughputUsageBoundsForWindow(win7dStart, win24hStart, until, loc, nightWin)
 	if len(bounds) < 2 {
 		return false, false
 	}
@@ -982,7 +1014,7 @@ func (s *Service) collectSelfCheckUsageThroughput(
 		}
 		spanStart := bounds[sp.Span]
 		in24h := !spanStart.Before(win24hStart)
-		day := isDaytimeHour(spanStart.In(loc).Hour())
+		day := !nightWin.contains(spanStart.In(loc))
 
 		out.TotalTokens7d += tok
 		out.TotalTurns7d += turns
@@ -1005,12 +1037,18 @@ func (s *Service) collectSelfCheckUsageThroughput(
 			}
 		}
 
-		machineKey := normalizeThroughputMachineID(sp.Machine)
+		machineKey := selfcheck.NormalizeMachineID(sp.Machine)
 		entry := byMachine[machineKey]
 		if entry == nil {
+			machineName := ""
+			if machineKey != "" && machineKey != "unknown" {
+				if m, ok := s.fleetMachine(machineKey); ok {
+					machineName = strings.TrimSpace(m.Name)
+				}
+			}
 			entry = &assistantwire.SelfCheckMachineThroughput{
 				MachineID:   wireids.MachineID(machineKey),
-				MachineName: s.throughputMachineName(machineKey),
+				MachineName: machineName,
 			}
 			byMachine[machineKey] = entry
 		}
@@ -1023,8 +1061,8 @@ func (s *Service) collectSelfCheckUsageThroughput(
 	}
 
 	out.AvgDailyTokens7d = out.TotalTokens7d / selfCheckThroughputDays
-	finalizeDayNightSplit(&out.DayNight24h)
-	finalizeDayNightSplit(&out.DayNight7d)
+	selfcheck.FinalizeDayNightSplit(&out.DayNight24h)
+	selfcheck.FinalizeDayNightSplit(&out.DayNight7d)
 
 	machines := make([]assistantwire.SelfCheckMachineThroughput, 0, len(byMachine))
 	for _, entry := range byMachine {
@@ -1064,7 +1102,7 @@ func (s *Service) collectSelfCheckUsageThroughput(
 			continue
 		}
 		in24h := !bounds[sp.Span].Before(win24hStart)
-		engine := normalizeThroughputEngine(sp.Agent)
+		engine := selfcheck.NormalizeEngine(sp.Agent)
 		entry := byEngine[engine]
 		if entry == nil {
 			entry = &assistantwire.SelfCheckEngineThroughput{Engine: engine}
@@ -1115,7 +1153,7 @@ func (s *Service) collectSelfCheckWorkerConcurrency(
 		return false
 	}
 	queryStart := win7dStart.Add(-selfCheckWorkerOpenCap)
-	inclusiveUntil := selfCheckInclusiveUntil(queryStart, until)
+	inclusiveUntil := selfcheck.InclusiveUntil(queryStart, until)
 	events, err := evStore.WorkEventsBetween(ctx, queryStart, inclusiveUntil, selfCheckWorkerEventKinds)
 	if err != nil {
 		s.logf("self_check: throughput work events: %v", err)
@@ -1134,7 +1172,7 @@ func (s *Service) collectSelfCheckWorkerConcurrency(
 		if e.Kind != "sample" || e.At.Before(win7dStart) || !e.At.Before(until) {
 			continue
 		}
-		w := workEventInt(e.Detail, proto.StateWorking)
+		w := selfcheck.WorkEventInt(e.Detail, proto.StateWorking)
 		if w > samplePeak7d {
 			samplePeak7d = w
 		}
@@ -1179,7 +1217,7 @@ func (s *Service) collectSelfCheckThroughputInterventions(
 	}
 
 	st := s.store()
-	inclusiveUntil := selfCheckInclusiveUntil(win7dStart, until)
+	inclusiveUntil := selfcheck.InclusiveUntil(win7dStart, until)
 
 	if nsStore, ok := st.(northStarStore); ok {
 		cards, err := nsStore.NorthStarCards(ctx, win7dStart, inclusiveUntil)
@@ -1198,7 +1236,7 @@ func (s *Service) collectSelfCheckThroughputInterventions(
 	if !ok {
 		return false
 	}
-	inclusiveUntil24h := selfCheckInclusiveUntil(win24hStart, until)
+	inclusiveUntil24h := selfcheck.InclusiveUntil(win24hStart, until)
 	rows24h, err := confStore.ConfirmationCounts(ctx, win24hStart, inclusiveUntil24h)
 	if err != nil {
 		s.logf("self_check: throughput confirmation counts 24h: %v", err)
@@ -1333,206 +1371,274 @@ func buildWorkerIntervals(events []db.WorkEvent, until time.Time) []workerInterv
 	return intervals
 }
 
-// peakConcurrentIntervals computes the exact maximum number of overlapping intervals clipped to [winStart, winEnd]
-// in O(N log N) time using a sweep line. End points (-1) are ordered before start points (+1) at equal timestamps
-// so touching half-open intervals [t0, t1) and [t1, t2) never overcount peak concurrency.
+// peakConcurrentIntervals delegates sweep-line concurrency calculation to assistant/selfcheck.
 func peakConcurrentIntervals(intervals []workerInterval, winStart, winEnd time.Time) int {
-	if !winStart.Before(winEnd) || len(intervals) == 0 {
-		return 0
+	converted := make([]selfcheck.WorkerInterval, len(intervals))
+	for i, iv := range intervals {
+		converted[i] = selfcheck.NewWorkerInterval(iv.start, iv.end)
 	}
-	type sweepPoint struct {
-		at    time.Time
-		delta int
-	}
-	pts := make([]sweepPoint, 0, len(intervals)*2)
-	for _, iv := range intervals {
-		s, e := iv.start, iv.end
-		if s.Before(winStart) {
-			s = winStart
-		}
-		if e.After(winEnd) {
-			e = winEnd
-		}
-		if !s.Before(e) {
-			continue
-		}
-		pts = append(pts, sweepPoint{at: s, delta: 1}, sweepPoint{at: e, delta: -1})
-	}
-	if len(pts) == 0 {
-		return 0
-	}
-	slices.SortFunc(pts, func(a, b sweepPoint) int {
-		if c := a.at.Compare(b.at); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.delta, b.delta)
-	})
-	cur, peak := 0, 0
-	for _, p := range pts {
-		cur += p.delta
-		if cur > peak {
-			peak = cur
-		}
-	}
-	return peak
+	return selfcheck.PeakConcurrentIntervals(converted, winStart, winEnd)
 }
 
-// buildThroughputUsageBounds constructs strictly increasing microsecond-aligned span boundaries over
-// [win7dStart, until] aligned to local clock hours in loc and explicitly split at win24hStart so every span
-// belongs to exactly one local hour and either entirely inside or entirely outside the trailing 24h window.
-func buildThroughputUsageBounds(win7dStart, win24hStart, until time.Time, loc *time.Location) []time.Time {
-	if loc == nil {
-		loc = time.UTC
-	}
-	win7dStart = win7dStart.UTC().Truncate(time.Microsecond)
-	win24hStart = win24hStart.UTC().Truncate(time.Microsecond)
-	until = until.UTC().Truncate(time.Microsecond)
-	if !win7dStart.Before(until) {
-		return nil
-	}
-	bounds := make([]time.Time, 0, selfCheckThroughputDays*24+4)
-	bounds = append(bounds, win7dStart)
-	added24h := !win24hStart.After(win7dStart) || !win24hStart.Before(until)
-
-	cur := win7dStart
-	for cur.Before(until) {
-		next := nextLocalHourBoundary(cur, loc)
-		if !next.After(cur) {
-			next = cur.Add(time.Hour)
+// resolveSelfCheckNightWindow resolves the local night-window specification for day/night throughput
+// classification from assistant.todos_v2_quiet_hours, falling back to 23:00-08:59 ([23:00, 09:00)) when unset or invalid.
+func resolveSelfCheckNightWindow(cfg Settings) (string, todosV2QuietWindow) {
+	if qh := cfg.todosV2QuietHours(); qh != "" {
+		if win, ok := parseTodosV2QuietHours(qh); ok {
+			return qh, win
 		}
-		if !added24h && !win24hStart.After(next) {
-			if win24hStart.After(cur) && win24hStart.Before(until) {
-				bounds = append(bounds, win24hStart)
-			}
-			added24h = true
-			if win24hStart.Equal(next) {
-				cur = next
-				continue
-			}
-		}
-		if !next.Before(until) {
-			break
-		}
-		bounds = append(bounds, next)
-		cur = next
 	}
-	if !added24h && win24hStart.After(bounds[len(bounds)-1]) && win24hStart.Before(until) {
-		bounds = append(bounds, win24hStart)
-	}
-	bounds = append(bounds, until)
-	return bounds
+	return selfCheckDefaultNightWindow, selfCheckDefaultQuietWindow
 }
 
-func nextLocalHourBoundary(cur time.Time, loc *time.Location) time.Time {
-	local := cur.In(loc)
-	rem := time.Hour -
-		time.Duration(local.Minute())*time.Minute -
-		time.Duration(local.Second())*time.Second -
-		time.Duration(local.Nanosecond())
-	if rem <= 0 {
-		rem = time.Hour
-	}
-	next := cur.Add(rem)
-	// Handle rare sub-hour DST transitions cleanly.
-	nl := next.In(loc)
-	if nl.Minute() != 0 || nl.Second() != 0 || nl.Nanosecond() != 0 {
-		back := time.Duration(nl.Minute())*time.Minute +
-			time.Duration(nl.Second())*time.Second +
-			time.Duration(nl.Nanosecond())
-		if cand := next.Add(-back); cand.After(cur) {
-			next = cand
-		}
-	}
-	return next
-}
-
-func isDaytimeHour(localHour int) bool {
-	return localHour >= selfCheckDayStartHour && localHour <= selfCheckDayEndHour
-}
-
-func finalizeDayNightSplit(s *assistantwire.SelfCheckDayNightSplit) {
-	s.NightTurnRatio = finiteRatio(s.NightTurns, s.DayTurns+s.NightTurns)
-	s.NightTokenRatio = finiteRatio(s.NightTokens, s.DayTokens+s.NightTokens)
+func buildThroughputUsageBoundsForWindow(win7dStart, win24hStart, until time.Time, loc *time.Location, nightWin todosV2QuietWindow) []time.Time {
+	return selfcheck.BuildThroughputUsageBounds(win7dStart, win24hStart, until, loc, nightWin.startMin, nightWin.endMin)
 }
 
 func spanTotalTokens(sp db.UsageSpan) int64 {
 	return max(sp.Input, 0) + max(sp.CacheWrite, 0) + max(sp.CacheRead, 0) + max(sp.Output, 0)
 }
 
-func normalizeThroughputMachineID(id string) string {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return "unknown"
-	}
-	return id
-}
-
-func (s *Service) throughputMachineName(machineID string) string {
-	if machineID == "" || machineID == "unknown" {
-		return ""
-	}
-	if m, ok := s.fleetMachine(machineID); ok {
-		return strings.TrimSpace(m.Name)
-	}
-	return ""
-}
-
-func normalizeThroughputEngine(agent string) string {
-	engine := strings.ToLower(strings.TrimSpace(agent))
-	if engine == "" {
-		return "unknown"
-	}
-	return engine
-}
-
-func selfCheckInclusiveUntil(since, until time.Time) time.Time {
-	inclusive := until.Add(-time.Microsecond)
-	if inclusive.Before(since) {
-		return since
-	}
-	return inclusive
-}
-
-func workEventInt(detail map[string]any, key string) int {
-	if detail == nil {
-		return 0
-	}
-	switch v := detail[key].(type) {
-	case int:
-		return max(v, 0)
-	case int64:
-		return max(int(v), 0)
-	case float64:
-		if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
-			return 0
-		}
-		return int(v)
-	case json.Number:
-		if n, err := v.Int64(); err == nil && n > 0 {
-			return int(n)
+func isProbeTodo(t *Todo) bool {
+	hasCwd := false
+	for _, a := range t.Agents {
+		if cwd := strings.TrimSpace(a.Cwd); cwd != "" {
+			hasCwd = true
+			if !probeDir(cwd) {
+				return false
+			}
 		}
 	}
-	return 0
+	return hasCwd
 }
 
-func finiteRatio(num, den int64) float64 {
-	if den <= 0 || num <= 0 {
-		return 0
+func collectSelfCheckEfficiency(
+	ctx context.Context,
+	s *Service,
+	win7dStart, win24hStart, until time.Time,
+	totalTokens7d int64,
+	usageUnknown bool,
+) *assistantwire.SelfCheckEfficiency {
+	if ctx.Err() != nil {
+		return nil
 	}
-	r := float64(num) / float64(den)
-	if math.IsNaN(r) || math.IsInf(r, 0) {
-		return 0
+	if _, err := s.loadTodoInventory(ctx); err != nil {
+		s.logf("self_check: throughput efficiency load todos: %v", err)
+		return &assistantwire.SelfCheckEfficiency{Unknown: true, AutoReviewUnknown: true}
 	}
-	return r
+	type indexedSample struct {
+		todoID string
+		sample selfcheck.TodoSample
+	}
+	s.todos.mu.RLock()
+	entries := make([]indexedSample, 0, len(s.todos.todos))
+	var completedIDs []string
+	for _, t := range s.todos.todos {
+		if t == nil || t.isConcern() {
+			continue
+		}
+		probe := isProbeTodo(t)
+		sample := selfcheck.NewTodoSample(probe)
+		if t.DoneAt != nil && !t.DoneAt.IsZero() && !t.Cancelled() && t.DoneBy != db.DoneByCancelled && t.StartError == "" {
+			sample = sample.WithCompleted(*t.DoneAt)
+			if !probe && !t.DoneAt.Before(win7dStart) && t.DoneAt.Before(until) {
+				if t.ID != "" {
+					completedIDs = append(completedIDs, t.ID)
+				}
+				urls := make([]string, 0, 2+len(t.PRs)+len(t.OtherPRs))
+				urls = append(urls, t.PRURL)
+				urls = append(urls, t.PRs...)
+				if t.PRStatus != nil {
+					urls = append(urls, t.PRStatus.URL)
+				}
+				for _, p := range t.OtherPRs {
+					urls = append(urls, p.URL)
+				}
+				texts := []string{t.Notes, t.DoneReason}
+				if t.Check != nil {
+					texts = append(texts, t.Check.Reason)
+				}
+				if t.Supervision != nil && t.Supervision.Progress != nil {
+					p := t.Supervision.Progress
+					texts = append(texts, p.Text, p.Detail)
+				}
+				sample = sample.WithURLs(urls...).WithTexts(texts...)
+			}
+		}
+		if t.Supervision != nil && t.Supervision.AutoReview != nil {
+			ar := t.Supervision.AutoReview
+			at := ar.StartedAt
+			if ar.EndedAt != nil && !ar.EndedAt.IsZero() {
+				at = *ar.EndedAt
+			}
+			sample = sample.WithAutoReview(
+				at,
+				probeDir(ar.Cwd),
+				assistantwire.AutoReviewRunState(ar.State),
+				"",
+				ar.Blocking,
+			)
+		}
+		entries = append(entries, indexedSample{todoID: t.ID, sample: sample})
+	}
+	s.todos.mu.RUnlock()
+
+	if len(completedIDs) > 0 {
+		if batchStore, ok := s.store().(todoRepositoryBatchStore); ok {
+			if byTodo, err := batchStore.ListTodoRepositories(ctx, completedIDs); err == nil {
+				for i := range entries {
+					for _, repo := range byTodo[entries[i].todoID] {
+						for _, link := range repo.Links {
+							if link.Role == repositorywire.LinkRoleReference {
+								continue
+							}
+							if link.Kind == "pull_request" {
+								entries[i].sample = entries[i].sample.WithKnownPR(true)
+							} else if link.CanonicalURL != "" {
+								entries[i].sample = entries[i].sample.WithURLs(link.CanonicalURL)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	samples := make([]selfcheck.TodoSample, len(entries))
+	for i := range entries {
+		samples[i] = entries[i].sample
+	}
+	return selfcheck.ComputeEfficiency(samples, win7dStart, win24hStart, until, totalTokens7d, usageUnknown)
 }
 
-func finiteRatePer1k(num int, den int64) float64 {
-	if den <= 0 || num <= 0 {
-		return 0
+func collectSelfCheckInstructionBloat(ctx context.Context, s *Service) *assistantwire.SelfCheckInstructionBloat {
+	if ctx.Err() != nil {
+		return nil
 	}
-	r := float64(num) * 1000.0 / float64(den)
-	if math.IsNaN(r) || math.IsInf(r, 0) {
-		return 0
+	cfg := selfCheckSettings(ctx, s)
+	var assistantNotes string
+	if cfg.Notes != nil {
+		assistantNotes = strings.TrimSpace(*cfg.Notes)
+	} else if s.hub != nil {
+		assistantNotes = s.notes(ctx)
 	}
-	return r
+	var dirInputs []selfcheck.DirectionNoteInput
+	var rawRepos []selfcheck.RepoTarget
+	directionsUnknown := false
+	for _, id := range cfg.Leaders {
+		if id == "" || id == cfg.Main || id == cfg.BackgroundSupervisor {
+			continue
+		}
+		direction, exists, loaded := s.directionSnapshot(ctx, id)
+		if !loaded {
+			directionsUnknown = true
+		} else if exists && direction.EndedAt == nil && direction.Notes != "" {
+			dirInputs = append(dirInputs, selfcheck.NewDirectionNoteInput(id, direction.Name, direction.Notes))
+		}
+	}
+	records, err := s.projectStore().ListProjects(ctx)
+	if err != nil {
+		directionsUnknown = true
+	} else {
+		for _, project := range records {
+			if projects.RetiredProject(project) {
+				continue
+			}
+			for _, folder := range project.Signals.Folders {
+				root := folder.Pattern
+				clean := strings.ReplaceAll(root, `\`, "/")
+				if len(clean) > 2 && clean[1] == ':' && (clean[0] >= 'A' && clean[0] <= 'Z' || clean[0] >= 'a' && clean[0] <= 'z') {
+					clean = clean[2:]
+				}
+				if folder.MachineID == "" || !path.IsAbs(clean) || strings.ContainsAny(root, "*?[]") ||
+					strings.TrimSpace(root) != root || path.Clean(clean) != clean || strings.HasPrefix(root, `\`) {
+					continue
+				}
+				rawRepos = append(rawRepos, selfcheck.NewRepoTarget(string(folder.MachineID), root))
+			}
+		}
+	}
+	repos := selfcheck.DedupeRepoTargets(rawRepos, s.canonical, selfcheck.BloatMaxRepos)
+	knownReachable := map[string]bool{}
+	if s.devs != nil {
+		for _, device := range s.devs.List() {
+			if device.ID != "" {
+				knownReachable[s.canonical(device.ID)] = device.Reachable
+			}
+		}
+	}
+
+	probe := func(pctx context.Context, machine, repoRoot string) ([]selfcheck.RepoFileMeasure, int) {
+		if machine == "" || !knownReachable[s.canonical(machine)] || !s.devs.Has(machine) {
+			return nil, 1
+		}
+		paths := make([]string, len(selfcheck.InstructionFileNames))
+		for i, name := range selfcheck.InstructionFileNames {
+			paths[i] = selfcheck.JoinRepoPath(repoRoot, name)
+		}
+		var statRes struct {
+			Stats []struct {
+				Path string `json:"path"`
+				Kind string `json:"kind"`
+				Size int64  `json:"size"`
+			} `json:"stats"`
+		}
+		if err := s.nodeCall(pctx, machine, selfCheckMethodFsStat, map[string]any{"paths": paths}, &statRes); err != nil {
+			return nil, 1
+		}
+		byPath := make(map[string]struct {
+			kind string
+			size int64
+		}, len(statRes.Stats))
+		for _, st := range statRes.Stats {
+			byPath[st.Path] = struct {
+				kind string
+				size int64
+			}{kind: st.Kind, size: st.Size}
+		}
+		var measures []selfcheck.RepoFileMeasure
+		skipped := 0
+		for i, name := range selfcheck.InstructionFileNames {
+			st, ok := byPath[paths[i]]
+			if !ok {
+				skipped++
+				continue
+			}
+			switch st.kind {
+			case "missing":
+				continue
+			case "denied":
+				skipped++
+			case "file":
+				if st.size <= 0 {
+					measures = append(measures, selfcheck.NewRepoFileMeasure(name, 0, 0))
+					continue
+				}
+				if st.size > selfcheck.BloatMaxReadBytes || pctx.Err() != nil {
+					measures = append(measures, selfcheck.NewRepoFileMeasure(name, st.size, 0))
+					continue
+				}
+				var fc struct {
+					Size      int64  `json:"size"`
+					Text      string `json:"text"`
+					Truncated bool   `json:"truncated"`
+				}
+				if err := s.nodeCall(pctx, machine, selfCheckMethodFileRead, map[string]any{"path": paths[i], "offset": 0, "stream": false}, &fc); err != nil {
+					measures = append(measures, selfcheck.NewRepoFileMeasure(name, st.size, 0))
+					continue
+				}
+				size := st.size
+				if size <= 0 {
+					size = max(fc.Size, int64(len(fc.Text)))
+				}
+				lines := 0
+				if !fc.Truncated {
+					_, lines = selfcheck.MeasureText(fc.Text)
+				}
+				measures = append(measures, selfcheck.NewRepoFileMeasure(name, size, lines))
+			}
+		}
+		return measures, skipped
+	}
+
+	return selfcheck.AuditInstructionBloat(ctx, assistantNotes, dirInputs, repos, directionsUnknown, probe)
 }

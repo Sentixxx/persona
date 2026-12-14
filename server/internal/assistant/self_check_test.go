@@ -485,6 +485,9 @@ func TestSelfCheckLoadsTodosFromStoreAndMarksUnknownOnError(t *testing.T) {
 	if !repErr.Hotspots.StalledTasks.Unknown {
 		t.Fatalf("expected StalledTasks.Unknown on load error, got %+v", repErr.Hotspots.StalledTasks)
 	}
+	if repErr.Throughput == nil || repErr.Throughput.Efficiency == nil || !repErr.Throughput.Efficiency.Unknown {
+		t.Fatal("unavailable task records must leave efficiency unknown")
+	}
 	for _, rec := range repErr.Recommendations {
 		if rec.Code == assistantwire.SelfCheckRecHealthyDay {
 			t.Fatalf("must not claim healthy day when todo inventory is unknown: %+v", repErr.Recommendations)
@@ -676,6 +679,96 @@ func TestSelfCheckHealthyZeroInterventionDay(t *testing.T) {
 		if len(rep.Recommendations) != 1 || rep.Recommendations[0].Code != assistantwire.SelfCheckRecHealthyDay {
 			t.Fatalf("[%s] recommendations = %+v, want healthy_day", lang, rep.Recommendations)
 		}
+	}
+}
+
+func selfCheckMetricsHub() *fakeHub {
+	hub := newFakeHub().withMachine()
+	hub.ownModels = true
+	return hub
+}
+
+func TestSelfCheckHTTPEfficiencyAndInstructionBloatIntegration(t *testing.T) {
+	now := time.Now().UTC()
+	done := now.Add(-time.Hour)
+	notes := strings.Repeat("private-note-marker\n", 1400)
+	hub := selfCheckMetricsHub()
+	hub.settings = &Settings{Notes: &notes}
+	store := &selfCheckThroughputTestStore{
+		selfCheckTestStore: &selfCheckTestStore{memStore: &memStore{}},
+		usageRows:          []throughputUsageSample{{At: done, Machine: "server", Agent: "claude", Input: 3500, Requests: 10}},
+	}
+	service := newServiceOn(t, hub, store)
+	service.todos.mu.Lock()
+	service.todos.loaded = true
+	service.todos.todos = map[string]*Todo{
+		"done":      {ID: "done", DoneAt: &done, PRURL: "https://github.com/org/app/pull/42"},
+		"cancelled": {ID: "cancelled", DoneAt: &done, DoneBy: db.DoneByCancelled},
+		"failed":    {ID: "failed", DoneAt: &done, StartError: "failed"},
+	}
+	service.todos.mu.Unlock()
+	rec := request(service, http.MethodGet, "/api/v1/assistant/self-check", "")
+	var report assistantwire.SelfCheckReport
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &report) != nil || report.Throughput == nil {
+		t.Fatalf("missing self-check report, HTTP %d", rec.Code)
+	}
+	eff := report.Throughput.Efficiency
+	if eff == nil || !eff.AutoReviewUnknown || eff.TodosCompleted24h != 1 || eff.PRDeliverables7d != 1 || eff.TokensPerCompletedTodo7d != 3500 {
+		t.Fatalf("unexpected efficiency %+v", eff)
+	}
+	if report.Actionable() || report.InstructionBloat == nil || report.InstructionBloat.CriticalCount != 1 ||
+		len(report.Recommendations) != 2 || report.Recommendations[0].Code != assistantwire.SelfCheckRecHealthyDay ||
+		report.Recommendations[1].Code != assistantwire.SelfCheckRecInstructionBloat {
+		t.Fatalf("observations changed self-check decisions: %+v", report.Recommendations)
+	}
+	if strings.Contains(rec.Body.String(), "private-note-marker") || strings.Contains(rec.Body.String(), "github.com") {
+		t.Fatal("self-check exposed notes or delivery URLs")
+	}
+	service.todos.mu.Lock()
+	service.todos.todos["done"].Supervision = &Supervision{AutoReview: &AutoReview{State: autoClean, StartedAt: done}}
+	service.todos.mu.Unlock()
+	eff = collectSelfCheckEfficiency(context.Background(), service, now.Add(-7*24*time.Hour), now.Add(-24*time.Hour), now, 3500, false)
+	if eff.AutoReviewUnknown || eff.AutoReviewClean7d != 1 || eff.AutoReviewCleanRate7d != 1 {
+		t.Fatalf("independent review not counted: %+v", eff)
+	}
+}
+
+func TestSelfCheckProjectInstructionsRequireReachableExactFolder(t *testing.T) {
+	ctx := context.Background()
+	service := newTestService(t, selfCheckMetricsHub())
+	devs := newFleetDevs()
+	service.devs = devs
+	_, err := service.projectStore().CreateProject(ctx, assistantwire.ProjectRecord{ProjectSpec: assistantwire.ProjectSpec{
+		ID: "work", Status: "active", Signals: assistantwire.ProjectSignals{Folders: []assistantwire.ProjectFolder{
+			{MachineID: "workstation", Pattern: "/repo"},
+			{MachineID: "workstation", Pattern: "/wild/*"},
+			{MachineID: "workstation", Pattern: "/repo/../other"},
+			{MachineID: "offline", Pattern: "/repo"},
+			{Pattern: "/unknown"},
+		}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := collectSelfCheckInstructionBloat(ctx, service)
+	if report == nil || report.RepoFilesChecked != 0 || report.RepoFilesSkipped != 2 {
+		t.Fatalf("no device roster: %+v", report)
+	}
+	devs.add("offline", "Offline").away = true
+	node := devs.add("workstation", "Workstation")
+	node.call = func(method string, params json.RawMessage) (any, error) {
+		if method != selfCheckMethodFsStat || !strings.Contains(string(params), `"/repo/AGENTS.md"`) ||
+			!strings.Contains(string(params), `"/repo/CLAUDE.md"`) {
+			t.Fatalf("unexpected instruction probe %s %s", method, params)
+		}
+		return map[string]any{"stats": []map[string]any{
+			{"path": "/repo/AGENTS.md", "kind": "file", "size": 8 << 20},
+			{"path": "/repo/CLAUDE.md", "kind": "missing"},
+		}}, nil
+	}
+	report = collectSelfCheckInstructionBloat(ctx, service)
+	if report == nil || report.RepoFilesChecked != 1 || report.RepoFilesSkipped != 1 || report.CriticalCount != 1 {
+		t.Fatalf("expected only a size check for the large instruction file: %+v", report)
 	}
 }
 
@@ -1042,7 +1135,7 @@ func TestSelfCheckThroughputTokenAggregationSortingAndTopLimit(t *testing.T) {
 			{ID: "node-02", Name: "Runner Alpha", Online: true, Reachable: true},
 		},
 	}
-	f := newFakeHub().withMachine()
+	f := selfCheckMetricsHub()
 	s := newServiceOnOpts(t, f, st, Options{Devices: devs})
 
 	// Run multiple times to confirm zero map-iteration nondeterminism.
@@ -1142,7 +1235,7 @@ func TestSelfCheckThroughputDayNightBoundariesAcrossTimezones(t *testing.T) {
 				selfCheckTestStore: &selfCheckTestStore{memStore: &memStore{}},
 				usageRows:          rows,
 			}
-			s := newServiceOn(t, newFakeHub().withMachine(), st)
+			s := newServiceOn(t, selfCheckMetricsHub(), st)
 			rep := s.selfCheckAt(ctx, now, loc, i18n.En, 24)
 			tp := rep.Throughput
 			if tp == nil {
@@ -1188,7 +1281,7 @@ func TestSelfCheckThroughputDayNightBoundariesAcrossTimezones(t *testing.T) {
 		wantUntil := until.UTC().Truncate(time.Microsecond)
 		win7d := until.Add(-7 * 24 * time.Hour)
 		win24h := until.Add(-24 * time.Hour)
-		bounds := buildThroughputUsageBounds(win7d, win24h, until, la)
+		bounds := buildThroughputUsageBoundsForWindow(win7d, win24h, until, la, selfCheckDefaultQuietWindow)
 		if len(bounds) < 2 || !bounds[0].Equal(win7d.UTC().Truncate(time.Microsecond)) || !bounds[len(bounds)-1].Equal(wantUntil) {
 			t.Fatalf("invalid bounds endpoints for until=%s: len=%d", until, len(bounds))
 		}
@@ -1219,7 +1312,7 @@ func TestSelfCheckThroughputDayNightBoundariesAcrossTimezones(t *testing.T) {
 				{At: time.Date(2026, 12, 2, 13, 30, 0, 0, time.UTC), Machine: "m1", Agent: "claude", Input: 500, Requests: 5},
 			},
 		}
-		s := newServiceOn(t, newFakeHub().withMachine(), st)
+		s := newServiceOn(t, selfCheckMetricsHub(), st)
 		rep := s.selfCheckAt(ctx, nowNano, time.UTC, i18n.En, 24)
 		if rep.Throughput == nil || rep.Throughput.TotalTokens24h != 500 {
 			t.Fatalf("unexpected throughput on sub-microsecond until: %+v", rep.Throughput)
@@ -1292,7 +1385,7 @@ func TestSelfCheckThroughputSweepLinePeakConcurrency(t *testing.T) {
 				"m1": {{SessionID: "orphan-live-again", Status: proto.StatusWorking, Cwd: "/work/repo"}},
 			},
 		}
-		s := newServiceOnOpts(t, newFakeHub().withMachine(), st, Options{Devices: devs})
+		s := newServiceOnOpts(t, selfCheckMetricsHub(), st, Options{Devices: devs})
 		rep := s.selfCheckAt(ctx, now, time.UTC, i18n.En, 24)
 		tp := rep.Throughput
 		if tp == nil {
@@ -1396,7 +1489,7 @@ func TestSelfCheckThroughputSweepLinePeakConcurrency(t *testing.T) {
 			},
 			homes: map[string]string{"m1": "/home/dev"},
 		}
-		s := newServiceOnOpts(t, newFakeHub().withMachine(), st, Options{Devices: devs, AgentDirs: hidden})
+		s := newServiceOnOpts(t, selfCheckMetricsHub(), st, Options{Devices: devs, AgentDirs: hidden})
 		// Inject a live pending interaction for worker-stuck-card so decorateInventory transitions it to StateNeedsYou.
 		s.fleet.mu.Lock()
 		if s.fleet.interactions == nil {
@@ -1463,7 +1556,7 @@ func TestSelfCheckThroughputInterventionsPer1kTurnsAndZeroDivisionSafety(t *test
 				{At: in7dOnly, Machine: "box-1", Agent: "claude", Input: 30000, Requests: 7500},
 			},
 		}
-		s := newServiceOn(t, newFakeHub().withMachine(), st)
+		s := newServiceOn(t, selfCheckMetricsHub(), st)
 		rep := s.selfCheckAt(ctx, now, time.UTC, i18n.En, 24)
 		tp := rep.Throughput
 		if tp == nil {
@@ -1501,7 +1594,7 @@ func TestSelfCheckThroughputInterventionsPer1kTurnsAndZeroDivisionSafety(t *test
 				{At: in7dOnly, Machine: "box-1", Agent: "claude", Input: 1000, Requests: 1000},
 			},
 		}
-		s := newServiceOn(t, newFakeHub().withMachine(), st)
+		s := newServiceOn(t, selfCheckMetricsHub(), st)
 		rep := s.selfCheckAt(ctx, now, time.UTC, i18n.En, 168)
 		if got := st.northStarCalls.Load(); got != 1 {
 			t.Fatalf("NorthStarCards calls for hours=168 = %d, want 1 (reused)", got)
@@ -1522,7 +1615,7 @@ func TestSelfCheckThroughputInterventionsPer1kTurnsAndZeroDivisionSafety(t *test
 			// Zero usage rows -> total_turns == 0, total_tokens == 0!
 			usageRows: nil,
 		}
-		s := newServiceOn(t, newFakeHub().withMachine(), st)
+		s := newServiceOn(t, selfCheckMetricsHub(), st)
 		rep := s.selfCheckAt(ctx, now, time.UTC, i18n.En, 24)
 		tp := rep.Throughput
 		if tp == nil {
@@ -1543,7 +1636,7 @@ func TestSelfCheckThroughputInterventionsPer1kTurnsAndZeroDivisionSafety(t *test
 	})
 
 	t.Run("confirmationStore fallback when northStarStore absent", func(t *testing.T) {
-		s := newServiceOn(t, newFakeHub().withMachine(), &selfCheckConfirmOnlyStore{
+		s := newServiceOn(t, selfCheckMetricsHub(), &selfCheckConfirmOnlyStore{
 			memStore: &memStore{},
 			confirmCounts: []db.ConfirmationCount{
 				{MachineID: "box-1", SessionID: "s-1", Kind: proto.IxPermission, UserNotified: 3},
@@ -1565,7 +1658,7 @@ func TestSelfCheckThroughputFailOpenPrivacyAndHTTP200(t *testing.T) {
 	t.Run("nil store and bare memStore return 200 with Throughput nil", func(t *testing.T) {
 		for name, st := range map[string]Store{"nil": nil, "memStore": &memStore{}} {
 			t.Run(name, func(t *testing.T) {
-				s := newServiceOn(t, newFakeHub().withMachine(), st)
+				s := newServiceOn(t, selfCheckMetricsHub(), st)
 				w := httptest.NewRecorder()
 				s.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/assistant/self-check", nil))
 				if w.Code != http.StatusOK {
@@ -1604,7 +1697,7 @@ func TestSelfCheckThroughputFailOpenPrivacyAndHTTP200(t *testing.T) {
 			usageAgentErr:   errors.New("agent usage timeout"),
 			workEventsErr:   errors.New("work events timeout"),
 		}
-		sAllErr := newServiceOnOpts(t, newFakeHub().withMachine(), stAllErr, Options{Devices: devs})
+		sAllErr := newServiceOnOpts(t, selfCheckMetricsHub(), stAllErr, Options{Devices: devs})
 		w := httptest.NewRecorder()
 		sAllErr.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/assistant/self-check", nil))
 		if w.Code != http.StatusOK {
@@ -1625,7 +1718,7 @@ func TestSelfCheckThroughputFailOpenPrivacyAndHTTP200(t *testing.T) {
 			usageRows:          []throughputUsageSample{{At: in24h, Machine: "m1", Agent: "claude", Input: 500, Requests: 5}},
 			workEventsErr:      errors.New("session_work_events timeout"),
 		}
-		sWorkErr := newServiceOnOpts(t, newFakeHub().withMachine(), stWorkErr, Options{Devices: devs})
+		sWorkErr := newServiceOnOpts(t, selfCheckMetricsHub(), stWorkErr, Options{Devices: devs})
 		rep := sWorkErr.selfCheckAt(ctx, now, time.UTC, i18n.En, 24)
 		tp := rep.Throughput
 		if tp == nil {
@@ -1650,7 +1743,7 @@ func TestSelfCheckThroughputFailOpenPrivacyAndHTTP200(t *testing.T) {
 			usageRows:     []throughputUsageSample{{At: in24h, Machine: "m1", Agent: "claude", Input: 1000, Requests: 1000}},
 			usageAgentErr: errors.New("agent span query failed"),
 		}
-		s := newServiceOn(t, newFakeHub().withMachine(), st)
+		s := newServiceOn(t, selfCheckMetricsHub(), st)
 		rep := s.selfCheckAt(ctx, now, time.UTC, i18n.En, 24)
 		tp := rep.Throughput
 		if tp == nil || !tp.UsageUnknown || tp.WorkersUnknown || tp.InterventionsUnknown {
@@ -1673,7 +1766,7 @@ func TestSelfCheckThroughputFailOpenPrivacyAndHTTP200(t *testing.T) {
 				{At: in24h, Kind: "sample", Detail: map[string]any{proto.StateWorking: 2}},
 			},
 		}
-		s := newServiceOn(t, newFakeHub().withMachine(), st)
+		s := newServiceOn(t, selfCheckMetricsHub(), st)
 		rep := s.selfCheckAt(ctx, now, time.UTC, i18n.En, 24)
 		tp := rep.Throughput
 		if tp == nil || !tp.UsageUnknown || tp.WorkersUnknown || tp.InterventionsUnknown {
@@ -1691,7 +1784,7 @@ func TestSelfCheckThroughputFailOpenPrivacyAndHTTP200(t *testing.T) {
 			selfCheckTestStore: &selfCheckTestStore{memStore: &memStore{}},
 			usageRows:          []throughputUsageSample{{At: now.Add(-time.Hour), Machine: "m1", Agent: "claude", Input: 100, Requests: 1}},
 		}
-		s := newServiceOn(t, newFakeHub().withMachine(), st)
+		s := newServiceOn(t, selfCheckMetricsHub(), st)
 		if tp := s.collectSelfCheckThroughput(cctx, now, time.UTC, nil, false); tp != nil {
 			t.Fatalf("expected nil Throughput on canceled ctx, got %+v", tp)
 		}
@@ -1707,7 +1800,7 @@ func TestSelfCheckThroughputFailOpenPrivacyAndHTTP200(t *testing.T) {
 			},
 			usageRows: []throughputUsageSample{{At: recent, Machine: "box-1", Agent: "claude", Input: 5000, Requests: 50}},
 		}
-		s := newServiceOn(t, newFakeHub().withMachine(), st)
+		s := newServiceOn(t, selfCheckMetricsHub(), st)
 		_ = s.selfCheckReportText(ctx, now)
 		_ = s.selfCheckBriefLines(ctx, i18n.En, now, time.UTC)
 		if got := st.usageCalls.Load(); got != 0 {
@@ -1741,7 +1834,7 @@ func TestSelfCheckThroughputFailOpenPrivacyAndHTTP200(t *testing.T) {
 				{At: recent, Kind: "sample", Detail: map[string]any{proto.StateWorking: 6}},
 			},
 		}
-		s := newServiceOn(t, newFakeHub().withMachine(), st)
+		s := newServiceOn(t, selfCheckMetricsHub(), st)
 		rep := s.selfCheckAt(ctx, now, time.UTC, i18n.En, 24)
 		if rep.Actionable() {
 			t.Fatalf("healthy day with high throughput must NOT be actionable: recs=%+v", rep.Recommendations)
