@@ -44,6 +44,7 @@ import (
 
 type Node struct {
 	cacheWarm           *assistantCachePool
+	pollExists          pollExistsCache
 	agyModelPool        *agyModelRunPool
 	segmentStarts       segmentStarts
 	segmentInputs       segmentInputs
