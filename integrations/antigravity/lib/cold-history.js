@@ -1,15 +1,43 @@
 import { isPagePrompt, page } from "../../runtime-sdk/index.js";
 
-const MAX_HISTORY_BYTES = 24 * 1024 * 1024;
-const MAX_ENTRY_BYTES = 1024 * 1024;
+const MAX_HISTORY_BYTES = 48 * 1024 * 1024;
+const SOFT_ENTRY_BYTES = 1024 * 1024;
+const MAX_ENTRY_BYTES = 8 * 1024 * 1024;
+const MAX_TAIL_ITEMS = 2500;
+const TARGET_TAIL_TURNS = 10;
+const TARGET_TAIL_TURN_ITEMS = 2000;
 const MAX_ENTRIES = 256;
 // Tips are separately bounded because even transcripts too small or large for a retained tail need tail probes.
 const MAX_TIPS = 4096;
 const MAX_TIP_BYTES = 16 * 1024;
 
-function retainedSize(json) {
-  // Include room for parsed objects as well as the serialized payload.
-  return 256 + json.length * 3;
+function objWeight(obj, depth = 0) {
+  if (!obj || typeof obj !== "object" || depth > 4) return 64;
+  let bytes = 64;
+  for (const key of Object.keys(obj)) {
+    const value = obj[key];
+    if (!Array.isArray(obj)) bytes += key.length * 2;
+    bytes += typeof value === "string" ? value.length * 2 : value && typeof value === "object" ? objWeight(value, depth + 1) : 8;
+  }
+  return bytes;
+}
+
+function estimateItemBytes(item) {
+  let bytes = 256 + (typeof item.text === "string" ? item.text.length * 2 : 0);
+  if (item.tool_input && typeof item.tool_input === "object") bytes += objWeight(item.tool_input);
+  if (typeof item.task?.detail === "string") bytes += item.task.detail.length * 2 + 128;
+  if (item.image && typeof item.image === "object") bytes += objWeight(item.image);
+  return bytes;
+}
+
+function cloneValue(value) {
+  if (!value || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map(item => item === undefined ? null : cloneValue(item));
+  const out = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (item !== undefined) Object.defineProperty(out, key, { value: cloneValue(item), enumerable: true, writable: true, configurable: true });
+  }
+  return out;
 }
 
 function isUserTurnBoundary(items, index) {
@@ -86,20 +114,26 @@ export function createColdHistoryCache() {
       const tail = [];
       let first = items.length;
       let bytes = 512 + history.length * 2;
+      let tailPrompts = 0;
       // Keep complete step groups so page() can still honor sequence boundaries.
-      while (first > 0 && tail.length <= 500) {
+      while (first > 0 && tail.length < MAX_TAIL_ITEMS) {
         const seq = items[first - 1].seq;
         let start = first;
         let groupBytes = 0;
         const group = [];
         while (start > 0 && items[start - 1].seq === seq) {
-          const json = JSON.stringify(items[--start]);
-          groupBytes += retainedSize(json);
+          const candidate = items[--start];
+          groupBytes += estimateItemBytes(candidate);
           if (bytes + groupBytes > MAX_ENTRY_BYTES) break;
-          group.push(json);
+          group.push(candidate);
         }
         if (bytes + groupBytes > MAX_ENTRY_BYTES) break;
-        for (const json of group) tail.push(JSON.parse(json));
+        if (tail.length && bytes + groupBytes > SOFT_ENTRY_BYTES &&
+            (tailPrompts >= TARGET_TAIL_TURNS || tail.length >= TARGET_TAIL_TURN_ITEMS)) break;
+        for (let index = start; index < first; index++) {
+          if (isUserTurnBoundary(items, index) && isPagePrompt(items[index])) tailPrompts++;
+        }
+        for (const candidate of group) tail.push(cloneValue(candidate));
         first = start;
         bytes += groupBytes;
       }
@@ -136,9 +170,8 @@ export function createColdHistoryCache() {
       }
     },
     saveItem(key, entry, item) {
-      const json = JSON.stringify(item);
-      const bytes = retainedSize(json);
-      if (bytes <= MAX_ENTRY_BYTES) save(key, { ...entry, bytes, item: JSON.parse(json) });
+      const bytes = estimateItemBytes(item);
+      if (bytes <= MAX_ENTRY_BYTES) save(key, { ...entry, bytes, item: cloneValue(item) });
     },
     clear() {
       entries.clear();
