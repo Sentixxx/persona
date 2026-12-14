@@ -50,6 +50,42 @@ func TestRequestedModelSurvivesStateReloadAndGatewayEcho(t *testing.T) {
 	}
 }
 
+func TestRequestedModelLiveAssistantFallback(t *testing.T) {
+	for _, test := range []struct {
+		name, live, saved, want string
+		persisted               bool
+	}{
+		{name: "launcher default"},
+		{name: "explicit", live: "large", want: "large"},
+		{name: "saved default", live: "large", persisted: true},
+		{name: "saved choice", live: "large", persisted: true, saved: "small", want: "small"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			node := assistantNode(t)
+			proc, _ := fakeAssistant(node, "chat", "default")
+			proc.model.Model = test.live
+			if test.persisted {
+				node.state.put(proc.id, sessionState{Launcher: proc.launcher, Model: test.saved})
+			}
+			rows := node.assistantSessions()
+			if len(rows) != 1 || rows[0].SessionID != proc.id {
+				t.Fatalf("unexpected live sessions: %+v", rows)
+			}
+			wire, err := json.Marshal(rows[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got proto.Session
+			if err := json.Unmarshal(wire, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.RequestedModel == nil || *got.RequestedModel != test.want {
+				t.Fatalf("want requested model %q in %s", test.want, wire)
+			}
+		})
+	}
+}
+
 func TestAssistantStartReportsRequestedModelAndKeepsProcessOnFollowUp(t *testing.T) {
 	f := cliTestBash(t)
 	f.fakeLaunch(t)
