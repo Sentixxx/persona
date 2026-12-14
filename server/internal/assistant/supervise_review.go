@@ -341,12 +341,17 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	var ownerDelivery *ownerResultDelivery
 	deliveryNote := ""
 	var delivery *reviewDelivery
+	var doneWhen []string
+	if t.Supervision != nil {
+		doneWhen = t.Supervision.DoneWhen
+	}
+	gapDisposition := s.acceptanceGapDisposition(doneWhen, a.DeferredScope, a.FollowUpTodoID)
 	if verdict == reviewAccepted {
 		if err := s.checkCriterionProof(ctx, t, checks); err != nil {
 			return "", err
 		}
 		if a.Outcome != outcomeCannot && !a.UserCheck && t.DoneAt == nil {
-			if err := s.acceptedGapError(ctx, t, a.Checks, note, a.Reason, a.DeferredScope, a.FollowUpTodoID); err != nil {
+			if err := s.acceptedGapError(ctx, t, a.Checks, note, a.Reason, gapDisposition); err != nil {
 				return "", err
 			}
 		}
@@ -361,7 +366,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			if modelLed {
 				err = modelLedReviewCriteriaError(t.Supervision.DoneWhen, note, a.Checks)
 			} else if !a.UserCheck {
-				err = evidencestore.CompleteGapReview(t.Supervision.DoneWhen, criterionChecks(a.Checks), note, a.Reason, a.DeferredScope, a.FollowUpTodoID)
+				err = evidencestore.CompleteGapReview(t.Supervision.DoneWhen, criterionChecks(a.Checks), note, a.Reason, gapDisposition.coversCheck)
 			} else {
 				err = completeReviewCriteriaError(t.Supervision.DoneWhen, a.Checks)
 			}
@@ -535,6 +540,8 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 					if followUpInvalid {
 						return false
 					}
+					gapDisposition.followUp = followUp
+					gapDisposition.followUpKnown = true
 				}
 				if verdict != reviewParked && verdict != reviewAccepted && verdict != reviewCancelled {
 					return true
@@ -595,10 +602,11 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 				return false
 			}
 			if verdict == reviewAccepted && a.Outcome != outcomeCannot {
+				gapDisposition.doneWhen = v.DoneWhen
 				if modelLed {
 					criteriaErr = modelLedReviewCriteriaError(v.DoneWhen, note, a.Checks)
 				} else if !a.UserCheck {
-					criteriaErr = evidencestore.CompleteGapReview(v.DoneWhen, criterionChecks(a.Checks), note, a.Reason, a.DeferredScope, a.FollowUpTodoID)
+					criteriaErr = evidencestore.CompleteGapReview(v.DoneWhen, criterionChecks(a.Checks), note, a.Reason, gapDisposition.coversCheck)
 				} else {
 					criteriaErr = completeReviewCriteriaError(v.DoneWhen, a.Checks)
 				}

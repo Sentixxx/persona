@@ -95,7 +95,7 @@ func ReviewDeclinesGap(text, gap string) bool {
 
 // Deferred or explicitly declined checks remain unmet in the persisted review. Only
 // their acceptance-proof requirement is settled; unrelated criteria still need proof.
-func CompleteGapReview(doneWhen []string, checks []db.CriterionCheck, note, reason, scope, followUpID string) error {
+func CompleteGapReview(doneWhen []string, checks []db.CriterionCheck, note, reason string, covers func(string, string) bool) error {
 	proof := slices.Clone(checks)
 	for i, check := range proof {
 		gap := check.Criterion
@@ -103,7 +103,7 @@ func CompleteGapReview(doneWhen []string, checks []db.CriterionCheck, note, reas
 		if check.Met && EvidenceHasGap(check.Evidence) {
 			gap, unfinished = check.Evidence, true
 		}
-		if unfinished && (followUpID != "" && strings.Contains(strings.ToLower(textfmt.OneLine(scope)), strings.ToLower(textfmt.OneLine(gap))) || ReviewDeclinesGap(note+"\n"+reason, gap)) {
+		if unfinished && (covers(gap, check.Criterion) || ReviewDeclinesGap(note+"\n"+reason, gap)) {
 			// Validate shape/coverage with the disposition as proof. Never persist this copy:
 			// the original unmet check and its evidence remain in the review audit.
 			proof[i].Met = true
