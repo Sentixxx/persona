@@ -174,6 +174,7 @@ type (
 type calendarEntry struct {
 	Kind, ID, Title string
 	At              time.Time
+	Folded          bool // another join entry of a meeting a recording's row stands for (recordingwire.CalendarItem)
 }
 
 type Item = calendarEntry
@@ -427,7 +428,7 @@ func (s *store) Items(kind string) []*Item {
 	items := s.core.CalendarItems(known(recordingwire.CalendarKind(kind)))
 	out := make([]*Item, len(items))
 	for i, it := range items {
-		out[i] = &Item{Kind: string(it.Kind), ID: string(it.ID), Title: it.Title, At: it.At}
+		out[i] = &Item{Kind: string(it.Kind), ID: string(it.ID), Title: it.Title, At: it.At, Folded: it.Folded}
 	}
 	return out
 }
