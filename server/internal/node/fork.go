@@ -42,7 +42,7 @@ func (n *Node) forkableIn(s proto.Session, pass *codexListPass) bool {
 		if s.Capabilities == nil || !s.Capabilities.Fork {
 			transcriptID = n.runtimes.transcriptOf(s.SessionID)
 			if transcriptID == "" || (s.Agent != "" && s.Agent != "claude") ||
-				n.runtimeAssistant(s.SessionID) || n.claudeTranscript(transcriptID, false) == "" {
+				n.runtimeAssistantIn(s.SessionID, pass) || n.claudeTranscript(transcriptID, false) == "" {
 				return false
 			}
 			if host, _, _ := n.runtimes.belongs(s.SessionID); host != nil {
@@ -63,7 +63,7 @@ func (n *Node) forkableIn(s proto.Session, pass *codexListPass) bool {
 		if (s.Agent != "" && s.Agent != "claude") || !validID(s.SessionID) {
 			return false
 		}
-		if _, codex := n.codexSource(s.SessionID); codex || n.runtimeAssistant(s.SessionID) || n.claudeTranscript(s.SessionID, false) == "" {
+		if _, codex := n.codexSource(s.SessionID); codex || n.runtimeAssistantIn(s.SessionID, pass) || n.claudeTranscript(s.SessionID, false) == "" {
 			return false
 		}
 	}
