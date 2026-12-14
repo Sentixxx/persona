@@ -428,3 +428,95 @@ func TestProbeAgyWrapperUsageInvalidatesIdentityOnEmptyOrFailure(t *testing.T) {
 		}
 	})
 }
+
+func TestParseAgyUsageCLICandidateIsolationAndMultiline(t *testing.T) {
+	now := time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)
+
+	t.Run("trailing error-status JSON line does not leak into usage envelope", func(t *testing.T) {
+		stdout := `{"command":{"name":"usage","data":{"buckets":[{"id":"a-5h","window":"5h","remaining_fraction":0.5}]}}}` + "\n" +
+			`{"status":"ERROR","event":"telemetry"}` + "\n"
+		windows, result := parseAgyUsageCLI([]byte(stdout), nil, true, now)
+		if result != agyUsageCLIRead {
+			t.Fatalf("result = %v, want %v", result, agyUsageCLIRead)
+		}
+		if got := agyWindowSummary(windows); len(got) != 1 || got[0] != "5h||50.000|open" {
+			t.Fatalf("windows = %q, want [5h||50.000|open]", got)
+		}
+	})
+
+	t.Run("shell banner before pretty-printed multiline JSON", func(t *testing.T) {
+		stdout := "welcome to zsh\n{\n  \"status\": \"SUCCESS\",\n  \"command\": {\n    \"name\": \"usage\",\n    \"data\": {\n      \"buckets\": [\n        {\"id\": \"a-5h\", \"window\": \"5h\", \"remaining_fraction\": 0.25}\n      ]\n    }\n  }\n}\ngoodbye\n"
+		windows, result := parseAgyUsageCLI([]byte(stdout), nil, true, now)
+		if result != agyUsageCLIRead {
+			t.Fatalf("result = %v, want %v", result, agyUsageCLIRead)
+		}
+		if got := agyWindowSummary(windows); len(got) != 1 || got[0] != "5h||75.000|open" {
+			t.Fatalf("windows = %q, want [5h||75.000|open]", got)
+		}
+	})
+
+	t.Run("multiline JSON with same-line trailing garbage stays rejected", func(t *testing.T) {
+		stdout := "welcome to zsh\n{\n  \"status\": \"SUCCESS\",\n  \"command\": {\n    \"name\": \"usage\",\n    \"data\": {\"buckets\": []}\n  }\n}garbage\n"
+		if _, result := parseAgyUsageCLI([]byte(stdout), nil, true, now); result != agyUsageCLIFailed {
+			t.Fatalf("result = %v, want %v", result, agyUsageCLIFailed)
+		}
+	})
+}
+
+func TestProbeAgyWrapperUsageCLITruncatedOutputNotMarkedUnsupported(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fixture")
+	}
+	oldNow := agyUsageNow
+	t.Cleanup(func() { agyUsageNow = oldNow })
+	agyUsageNow = func() time.Time { return time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC) }
+
+	dir := t.TempDir()
+	// Emit slightly more than agyUsageCLIOutputLimit (1 MiB) and exit 0 so stdout.dropped > 0.
+	launcher := writeExecutable(t, filepath.Join(dir, "agy-huge"), `#!/bin/sh
+dd if=/dev/zero bs=1024 count=1050 2>/dev/null | tr '\0' 'x'
+`)
+	_, result := probeAgyWrapperUsageCLI(t.Context(), agyUsageLauncher{name: "agy-huge", path: launcher})
+	if result != agyUsageCLIFailed {
+		t.Fatalf("truncated exit-0 stdout returned %v, want %v (must not trigger 24h unsupported lockout)", result, agyUsageCLIFailed)
+	}
+}
+
+func TestCachedAgyUserStatusRefreshesOnBackwardClockStep(t *testing.T) {
+	invalidateAgyIdentityCache := func() {
+		agyIdentityCache.mu.Lock()
+		agyIdentityCache.checked = false
+		agyIdentityCache.at = time.Time{}
+		agyIdentityCache.value = agyUserIdentity{}
+		agyIdentityCache.mu.Unlock()
+	}
+	oldProbe := agyLocalUserStatus
+	t.Cleanup(func() {
+		agyLocalUserStatus = oldProbe
+		invalidateAgyIdentityCache()
+	})
+	invalidateAgyIdentityCache()
+
+	calls := 0
+	agyLocalUserStatus = func() (agyUserIdentity, bool) {
+		calls++
+		return agyUserIdentity{
+			name:       "owner@example.com",
+			plan:       "Pro",
+			accountKey: agyAccountKey("owner@example.com"),
+		}, true
+	}
+
+	t0 := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	if _, ok := cachedAgyUserStatus(t0); !ok || calls != 1 {
+		t.Fatalf("initial probe: ok=%v calls=%d", ok, calls)
+	}
+	// Normal forward read within TTL hits cache.
+	if _, ok := cachedAgyUserStatus(t0.Add(time.Minute)); !ok || calls != 1 {
+		t.Fatalf("forward within TTL: ok=%v calls=%d, want cached (1 call)", ok, calls)
+	}
+	// Backward wall-clock jump must not serve a future-stamped entry indefinitely.
+	if _, ok := cachedAgyUserStatus(t0.Add(-time.Minute)); !ok || calls != 2 {
+		t.Fatalf("backward clock jump: ok=%v calls=%d, want re-probe (2 calls)", ok, calls)
+	}
+}
