@@ -3371,7 +3371,12 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
             {tr.error && !tr.items.length && (
               <div className="flex flex-col items-center gap-3 py-16 text-center">
                 <p className="text-[13px] text-ink-2">{tr.error}</p>
-                <Button onClick={tr.reload} icon="retry">
+                {!detached && !notFound && !embedded && !viewingHistory && !displayItems.length && !shownPending.length && !outbox.length && (
+                  <p className="max-w-[32rem] text-meta leading-relaxed text-ink-3">
+                    {t(canCompose && !composerDisabled ? "chat-chatview.items_load_hint_compose" : "chat-chatview.items_load_hint")}
+                  </p>
+                )}
+                <Button onClick={tr.reload} busy={tr.loading || tr.reloading} icon="retry">
                   {t("chat-chatview.retry")}
                 </Button>
               </div>

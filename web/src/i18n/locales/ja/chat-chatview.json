@@ -21,6 +21,8 @@
   "chat_start": "チャットの始まり",
   "preparing": "準備中",
   "loading_chat": "チャットを読み込み中",
+  "items_load_hint_compose": "これまでのメッセージを読み込めませんでした。下の入力欄からそのままメッセージを送れます。",
+  "items_load_hint": "これまでのメッセージを読み込めませんでした。",
   "retry": "再試行",
   "waiting_for_hub": "Persona サーバーの復帰を待っています",
   "view_only": "このセッションは閲覧のみです",

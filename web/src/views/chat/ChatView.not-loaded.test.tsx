@@ -187,6 +187,21 @@ describe("ChatView: a first page refused as not_loaded", () => {
     expect(text()).not.toContain(REFUSAL);
   });
 
+  it("explains missing history and lets the reader retry when the transcript appears", async () => {
+    const words = "Persona can't find the record of this conversation on the computer it's on.";
+    await open({ status: 404, body: { error: words, code: "not_found", reason: "no_transcript" } });
+    expect(text()).toContain(words);
+    expect(text()).toContain(t("chat-chatview.items_load_hint_compose"));
+    expect(text()).not.toContain(t("chat-emptystate.new_chat"));
+    expect(retry()).toBeDefined();
+    hub.loaded = true;
+    await act(async () => retry()!.click());
+    await settle(100);
+    expect(hub.firstPages).toBe(2);
+    expect(text()).toContain(ANSWER);
+    expect(text()).not.toContain(words);
+  });
+
   it("shows any other refusal of the first page at once, as before", async () => {
     const away = "The engine on this computer is not connected.";
     await open({ status: 409, body: { error: away, code: "runtime_away" } });

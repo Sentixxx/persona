@@ -21,6 +21,8 @@
   "chat_start": "对话开始",
   "preparing": "正在准备",
   "loading_chat": "正在加载对话",
+  "items_load_hint_compose": "之前的消息没有加载出来，你仍可以在下面继续发消息。",
+  "items_load_hint": "之前的消息没有加载出来。",
   "retry": "重试",
   "waiting_for_hub": "等待 Persona 服务器恢复连接",
   "view_only": "此会话仅可查看",

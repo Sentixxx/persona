@@ -21,6 +21,8 @@
   "chat_start": "Start of chat",
   "preparing": "Preparing",
   "loading_chat": "Loading chat",
+  "items_load_hint_compose": "The earlier messages didn't load. You can still send a message below.",
+  "items_load_hint": "The earlier messages didn't load.",
   "retry": "Retry",
   "waiting_for_hub": "Waiting for the Persona server to come back",
   "view_only": "This session is view-only",
