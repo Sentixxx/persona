@@ -125,74 +125,67 @@ func (s *Service) tagConversation(ctx context.Context, sid string, cats []string
 	return st.AddInfoCategories(wctx, db.InfoCategoryConversation, sid, cats, by, model)
 }
 
-// infoTagTurnSettled tags the turn of assistant conversation machine/sid that just ended and stayed still: what the
-// user said and the reply, its first infoTagTurnText characters. A turn that cannot be read or tagged leaves the
-// conversation's categories as they were; a meeting's batch is no turn here (turnEnded).
 func (s *Service) infoTagTurnSettled(ctx context.Context, machine, sid string) {
-	waiting := true // until the turn is tagged, or found to be none to tag
-	defer func() {
-		if !waiting {
-			s.infoTagWaiting.set(sid, false)
+	s.infoTagWaiting.Resolve(ctx, sid, infoTagTurnTimeout+infoCategoryStoreTimeout, s.infoTagLatest(machine, sid))
+}
+
+func (s *Service) infoTagLatest(machine, sid string) func(context.Context) bool {
+	return func(ctx context.Context) bool {
+		if _, durable := s.store().(infoCategoryStore); !durable {
+			return true
 		}
-	}()
-	if _, durable := s.store().(infoCategoryStore); !durable {
-		waiting = false
-		return
-	}
-	sess, ok := s.decoratedSession(machine, sid)
-	if !ok {
-		sess, ok = s.session(ctx, machine, sid)
-	}
-	if !ok || !sess.Assistant || sess.Starting {
-		waiting = ok && sess.Assistant // a conversation still starting is tagged at its turn's end
-		return
-	}
-	if sess.Status == proto.StatusWorking {
-		return // a newer turn: tagged when it ends
-	}
-	ask, answer, items, err := s.lastTurnRead(ctx, machine, sid)
-	if err != nil {
-		return
-	}
-	text := infoTagTurn(ask, answer)
-	if text == "" {
-		waiting = false
-		return
-	}
-	focus := s.infoTagFocus(ctx, spaceOf(sess))
-	fingerprint, err := s.modelFingerprint(ctx, purposeInfoTag)
-	var cats []string
-	if err == nil {
-		key := infoTagKey(fingerprint, strings.Join(focus, ","), text)
-		var cached bool
-		cats, cached = s.infoTags.get(key)
-		if !cached {
-			if !s.infoTags.failures.Before(sid, fingerprint, key, time.Now()) {
-				return
-			}
-			cats, err = s.infoTagUncached(ctx, text, focus, key, infoTagTurnTimeout)
-			if err != nil && !modelUnconfigured(err) && ctx.Err() == nil {
-				turn, _ := transcript.LastTurnEnd(items)
-				s.infoTags.failures.RecordFailure(sid, fingerprint, key, turn, time.Now())
-			}
+		sess, ok := s.decoratedSession(machine, sid)
+		if !ok {
+			sess, ok = s.session(ctx, machine, sid)
 		}
+		if !ok || !sess.Assistant || sess.Starting {
+			return ok && !sess.Assistant
+		}
+		if sess.Status == proto.StatusWorking {
+			return false
+		}
+		ask, answer, items, err := s.lastTurnRead(ctx, machine, sid)
+		if err != nil {
+			return false
+		}
+		text := infoTagTurn(ask, answer)
+		if text == "" {
+			return true
+		}
+		focus := s.infoTagFocus(ctx, spaceOf(sess))
+		fingerprint, err := s.modelFingerprint(ctx, purposeInfoTag)
+		var cats []string
 		if err == nil {
-			s.infoTags.failures.RecordSuccess(sid)
+			key := infoTagKey(fingerprint, strings.Join(focus, ","), text)
+			var cached bool
+			cats, cached = s.infoTags.get(key)
+			if !cached {
+				if !s.infoTags.failures.Before(sid, fingerprint, key, time.Now()) {
+					return false
+				}
+				cats, err = s.infoTagUncached(ctx, text, focus, key, infoTagTurnTimeout)
+				if err != nil && !modelUnconfigured(err) && ctx.Err() == nil {
+					turn, _ := transcript.LastTurnEnd(items)
+					s.infoTags.failures.RecordFailure(sid, fingerprint, key, turn, time.Now())
+				}
+			}
+			if err == nil {
+				s.infoTags.failures.RecordSuccess(sid)
+			}
 		}
+		if modelUnconfigured(err) {
+			return true
+		}
+		if err != nil {
+			s.logf("info tag %s: %v", sid, infoTagFailure(err))
+			return false
+		}
+		if err := s.keepTurnTags(ctx, sid, cats); err != nil {
+			s.logf("info categories: tag %s: %v", sid, err)
+			return false
+		}
+		return true
 	}
-	if modelUnconfigured(err) {
-		waiting = false
-		return
-	}
-	if err != nil {
-		s.logf("info tag %s: %v", sid, infoTagFailure(err))
-		return
-	}
-	if err := s.keepTurnTags(ctx, sid, cats); err != nil {
-		s.logf("info categories: tag %s: %v", sid, err)
-		return
-	}
-	waiting = false
 }
 
 // keepTurnTags keeps what the model tagged of a turn of conversation sid: its categories, or that it was tagged with

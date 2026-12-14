@@ -3,7 +3,6 @@ package assistant
 import (
 	"context"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -25,32 +24,6 @@ import (
 // infoTagExitTimeout bounds tagging a text on its way out.
 const infoTagExitTimeout = 3 * time.Second
 
-// infoTagPending are the conversations with a turn ended and not tagged yet (or whose tagging failed), by session id.
-// Kept in memory: a restart forgets them, and they read as tagged by what was kept.
-type infoTagPending struct {
-	mu  sync.Mutex
-	ids map[string]bool
-}
-
-func (p *infoTagPending) set(sid string, on bool) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if !on {
-		delete(p.ids, sid)
-		return
-	}
-	if p.ids == nil {
-		p.ids = map[string]bool{}
-	}
-	p.ids[sid] = true
-}
-
-func (p *infoTagPending) has(sid string) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.ids[sid]
-}
-
 // infoTagConfigured: the info.tag use resolves to a model it can call (and tagging is not switched off: noInfoTag).
 func (s *Service) infoTagConfigured(ctx context.Context) bool {
 	if s.noInfoTag {
@@ -70,8 +43,12 @@ func (s *Service) infoTagging(ctx context.Context) bool {
 // infoTagTurnEnded: a turn of conversation sid ended; until it is tagged, the conversation's categories are not known.
 func (s *Service) infoTagTurnEnded(ctx context.Context, sid string) {
 	if sid != "" && s.infoTagging(ctx) {
-		s.infoTagWaiting.set(sid, true)
+		s.infoTagWaiting.Set(sid, true)
 	}
+}
+
+func (s *Service) infoTagTurnStart(ctx context.Context, machine, sid string) {
+	s.infoTagWaiting.Start(ctx, sid, s.infoTagLatest(machine, sid))
 }
 
 // trackFloor is what everything from track space carries at least: its default categories (none for the main
@@ -90,7 +67,7 @@ func (s *Service) trackFloor(ctx context.Context, space string) ([]string, bool)
 func (s *Service) conversationUse(ctx context.Context, sid string) infoUse {
 	space, _ := s.conversationSpace(ctx, sid)
 	cats, _, ok := s.conversationCategoryState(ctx, sid)
-	return infoUse{Categories: cats, Known: ok && !s.infoTagWaiting.has(sid), SourceTrack: space, Rules: s.trackRules(ctx, space)}
+	return infoUse{Categories: cats, Known: ok && !s.infoTagWaiting.Has(sid), SourceTrack: space, Rules: s.trackRules(ctx, space)}
 }
 
 // exitUse is text's information on its way out of conversation sid of track space (scenes 3, 4, 5 and 7): the
@@ -121,7 +98,7 @@ func (s *Service) exitUse(ctx context.Context, text, sid, space string) infoUse 
 	}
 	c, tagged, ok := s.conversationCategoryState(ctx, sid)
 	info.Categories = c
-	info.Known = sid != "" && ok && tagged && !s.infoTagWaiting.has(sid)
+	info.Known = sid != "" && ok && tagged && !s.infoTagWaiting.Has(sid)
 	return info
 }
 
@@ -160,8 +137,9 @@ func (s *Service) putConversationCategories(ctx context.Context, sid string, p m
 		p["categories_unknown"] = true
 		return
 	}
+	settled := s.infoTagWaiting.Join(ctx, sid, infoTagExitTimeout)
 	cats, _, ok := s.categoryStateIn(ctx, sid, space, known)
-	if !ok || s.infoTagWaiting.has(sid) {
+	if !ok || !settled || s.infoTagWaiting.Has(sid) {
 		p["categories_unknown"] = true
 		return
 	}
