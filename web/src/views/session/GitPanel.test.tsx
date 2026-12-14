@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GitCommit, GitStatus } from "../../lib/files";
+import * as store from "../../lib/store";
 import { t } from "../../i18n";
 
 const live = vi.hoisted(() => ({ changed: () => {} }));
@@ -34,6 +35,23 @@ afterEach(() => {
   act(() => root.unmount());
   host.remove();
   vi.unstubAllGlobals();
+});
+
+it("opens the session menu at the current worktree and keeps explicit file locations", () => {
+  const session = { machine_id: "computer", session_id: "moved", cwd: "/projects/demo", current_cwd: "/projects/feature/src", agent: "codex", title: "Example", status: "idle" } as const;
+  const lookup = vi.spyOn(store, "getSession").mockReturnValue(session);
+  try {
+    const open = (fixedCwd = false) => act(() => root.render(<GitPanel mid="computer" sid="moved" cwd={session.cwd} fixedCwd={fixedCwd} onClose={() => {}} />));
+    open();
+    expect(pending.at(-1)?.path).toContain(`status?cwd=${encodeURIComponent(session.current_cwd)}`);
+    lookup.mockReturnValue({ ...session, current_cwd: "/projects/other" });
+    open();
+    expect(pending.at(-1)?.path).toContain(`status?cwd=${encodeURIComponent(session.current_cwd)}`);
+    open(true);
+    expect(pending.at(-1)?.path).toContain(`status?cwd=${encodeURIComponent(session.cwd)}`);
+  } finally {
+    lookup.mockRestore();
+  }
 });
 
 describe("GitPanel older history", () => {

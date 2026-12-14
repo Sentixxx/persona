@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { t } from "../../i18n";
 import type { Session } from "../../lib/types";
 import type { UsageAccount } from "../../lib/usage-windows";
-import { AgentStatusLine, sessionQuota, workingLocation } from "./AgentStatusLine";
+import { AgentStatusLine, gitPanelCwd, sessionQuota, workingLocation } from "./AgentStatusLine";
 
 const session: Session = { machine_id: "m", session_id: "s", title: "Example", cwd: "/work/topic/src", status: "idle", agent: "codex" };
 const now = Date.parse("2026-11-16T16:00:00Z");
@@ -27,6 +27,50 @@ describe("Agent status line", () => {
     expect(workingLocation({ ...session, cwd: "/alias", workspace_cwd: "/work/topic/src", repo_root: "/work/topic" })?.subfolder).toBe("src");
     expect(workingLocation(session)).toEqual({ name: "src", subfolder: "", branch: "", folder: "/work/topic/src" });
     expect(renderToStaticMarkup(<AgentStatusLine session={{ ...session, cwd: "" }} />)).toBe("");
+  });
+
+  // #26986: after the agent cd's into a linked worktree, the branch line follows current_branch while the repo/folder
+  // identity stays anchored to the start place; older nodes (no current_* fields) keep the start branch.
+  it("shows the current worktree branch but keeps the start repo identity (#26986)", () => {
+    const moved = {
+      ...session,
+      cwd: "/work/project",
+      repo_root: "/work/project",
+      worktree: "/work/project",
+      branch: "main",
+      current_cwd: "/work/project/.worktrees/feat",
+      current_worktree: "/work/project/.worktrees/feat",
+      current_branch: "me/feat",
+    };
+    expect(workingLocation(moved)).toMatchObject({ name: "project", branch: "me/feat" });
+    expect(gitPanelCwd(moved)).toBe("/work/project/.worktrees/feat");
+
+    const html = renderToStaticMarkup(<AgentStatusLine session={moved} />);
+    expect(html).toContain("me/feat");
+    expect(html).not.toContain(">main<");
+
+    // No current fields: exact legacy behavior.
+    const start = { ...session, repo_root: "/work/project", worktree: "/work/project", branch: "main" };
+    expect(workingLocation(start)?.branch).toBe("main");
+    expect(gitPanelCwd(start)).toBe("/work/topic/src");
+
+    // A current branch without a current cwd still drives the label; the panel falls back to the start cwd.
+    const branchOnly = { ...start, current_branch: "hotfix" };
+    expect(workingLocation(branchOnly)?.branch).toBe("hotfix");
+    expect(gitPanelCwd(branchOnly)).toBe("/work/topic/src");
+  });
+
+  it("does not fall back to the start branch for a detached current worktree (#26986)", () => {
+    const detached = {
+      ...session,
+      repo_root: "/work/project",
+      worktree: "/work/project",
+      branch: "main",
+      current_cwd: "/work/project/.worktrees/detached",
+      current_worktree: "/work/project/.worktrees/detached",
+      // current_branch absent: HEAD is detached there.
+    };
+    expect(workingLocation(detached)?.branch).toBe("");
   });
 
   it("uses a single unambiguous live subscription for the session's engine", () => {

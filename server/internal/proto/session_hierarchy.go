@@ -151,7 +151,10 @@ type SessionHierarchy struct {
 	// "archive_source" key only when set. Use Session.ArchiveSource / SetArchiveSource.
 	ArchiveSource *ArchiveSource `json:"archive_source,omitempty"`
 	// AgentIntroduced marks Agent-introduced sessions (#19545); encoded as top-level "agent_introduced" when true.
-	AgentIntroduced bool `json:"agent_introduced,omitempty"`
+	AgentIntroduced bool   `json:"agent_introduced,omitempty"`
+	CurrentCwd      string `json:"current_cwd,omitempty"`
+	CurrentWorktree string `json:"current_worktree,omitempty"`
+	CurrentBranch   string `json:"current_branch,omitempty"`
 }
 
 // View is the session's five-phase view, nil from a hub that does not send one (FeatureAgentView) and on a row the
@@ -267,7 +270,8 @@ func (h *SessionHierarchy) empty() bool {
 		h.ParentMachineID == "" && h.A2ATaskID == "" && h.SubagentOrigin == "" &&
 		h.Children == nil && len(h.EngineHistory) == 0 && h.CompletedTodo == nil && len(h.Aliases) == 0 &&
 		len(h.BackgroundEnded) == 0 && h.ContextBreakdown == nil && h.OutputTokens == 0 && !h.Deleted && h.View == nil && !h.BotmuxExternalTrigger &&
-		h.BotmuxExternalTriggerReason == "" && h.PromptCache == nil && h.ContextSampleAt.IsZero() && len(h.Routes) == 0 && h.RouteLease == nil && !h.ExternalTurn && !h.GoalTurn && h.ArchiveSource == nil && !h.AgentIntroduced
+		h.BotmuxExternalTriggerReason == "" && h.PromptCache == nil && h.ContextSampleAt.IsZero() && len(h.Routes) == 0 && h.RouteLease == nil && !h.ExternalTurn && !h.GoalTurn && h.ArchiveSource == nil && !h.AgentIntroduced &&
+		h.CurrentCwd == "" && h.CurrentWorktree == "" && h.CurrentBranch == ""
 }
 
 // OutputTokensValue is the cumulative generated output recorded for the row.
@@ -386,6 +390,23 @@ func (s *Session) SetDeleted(deleted bool) {
 	}
 	h := s.hierarchy()
 	h.Deleted = deleted
+	s.setHierarchy(h)
+}
+
+func (s *Session) CurrentGitPlace() (cwd, worktree, branch string) {
+	if s.Hierarchy == nil {
+		return "", "", ""
+	}
+	return s.Hierarchy.CurrentCwd, s.Hierarchy.CurrentWorktree, s.Hierarchy.CurrentBranch
+}
+
+func (s *Session) SetCurrentGitPlace(cwd, worktree, branch string) {
+	if s.Hierarchy != nil && s.Hierarchy.CurrentCwd == cwd &&
+		s.Hierarchy.CurrentWorktree == worktree && s.Hierarchy.CurrentBranch == branch {
+		return
+	}
+	h := s.hierarchy()
+	h.CurrentCwd, h.CurrentWorktree, h.CurrentBranch = cwd, worktree, branch
 	s.setHierarchy(h)
 }
 

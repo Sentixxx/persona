@@ -1,7 +1,7 @@
 // A session's Git, read-only (docs/apple/ios.md "Information architecture", iOS GitPane): branch, upstream ↑↓ and stashes; the changes with
 // their diffs (staged / unstaged when a file has both); the history, older pages on demand, each commit's message and
 // per-file diffs.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, enc, errorText, isAbort } from "../../lib/api";
 import {
   diffTotals,
@@ -20,7 +20,7 @@ import {
   type GitStatus,
 } from "../../lib/files";
 import { ago, shortPath } from "../../lib/format";
-import { useStore } from "../../lib/store";
+import { getSession, useStore } from "../../lib/store";
 import { openPanel, type GitSpot } from "../../lib/panel";
 import { REVIEW_FEATURE } from "../../lib/session-review";
 import { useFsLive } from "../../lib/use-fs-live";
@@ -46,7 +46,12 @@ type View =
 
 const PAGE = 50;
 
-export function GitPanel({ mid, sid, cwd, at, onClose }: { mid: string; sid: string; cwd: string; at?: GitSpot; onClose: () => void }) {
+export function GitPanel({ mid, sid, cwd: startCwd, at, fixedCwd, onClose }: { mid: string; sid: string; cwd: string; at?: GitSpot; fixedCwd?: boolean; onClose: () => void }) {
+  const cwd = useMemo(() => {
+    if (fixedCwd || at || !sid || !startCwd) return startCwd;
+    const session = getSession(mid, sid);
+    return session?.cwd === startCwd ? session.current_cwd || session.current_worktree || startCwd : startCwd;
+  }, [mid, sid, startCwd, at, fixedCwd]);
   const base = `/machines/${enc(mid)}/git`;
   const [status, setStatus] = useState<GitStatus | null>(null);
   const [error, setError] = useState("");

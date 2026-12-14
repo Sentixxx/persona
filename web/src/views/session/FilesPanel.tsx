@@ -370,7 +370,7 @@ export function FilesPanel({
       type="button"
       title={showWorkbenchTree ? gitLabel : "Git"}
       aria-label={gitLabel}
-      onClick={() => openPanel({ kind: "git", mid, sid, cwd })}
+      onClick={() => openPanel({ kind: "git", mid, sid, cwd, fixedCwd: true })}
       className={cx(
         "flex h-7 items-center gap-1.5 rounded-[8px] px-2 text-xs font-medium whitespace-nowrap text-ink-2 transition-colors hover:bg-hover hover:text-ink",
         showWorkbenchTree ? "min-w-0 max-w-1/2" : "shrink-0",
