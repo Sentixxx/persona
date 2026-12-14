@@ -3,31 +3,18 @@ package assistant
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/agentwait"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// Stay below the transport's normal tool deadline. This budget observes an already
-// dispatched input; expiring it never cancels, resends or reviews the task.
-const agentWaitMost = 50 * time.Second
+const agentWaitMost = agentwait.MaxWait
 
-var agentWaitPoll = time.Second
+var agentWaitPoll = agentwait.PollInterval
 
 func agentWaitDuration(args json.RawMessage) (time.Duration, error) {
-	var a struct {
-		Seconds int `json:"wait_seconds"`
-	}
-	if err := json.Unmarshal(args, &a); err != nil {
-		return 0, fmt.Errorf("wait_seconds: %w", err)
-	}
-	if a.Seconds < 0 {
-		return 0, fmt.Errorf("wait_seconds must be a nonnegative integer")
-	}
-	// Clamp before multiplying to avoid integer overflow on untrusted input.
-	return time.Duration(min(a.Seconds, int(agentWaitMost/time.Second))) * time.Second, nil
+	return agentwait.WaitDuration(args)
 }
 
 type agentWaitTarget func(context.Context) (string, string, error)
@@ -58,134 +45,104 @@ func (s *Service) waitAgentReplyWithOutcome(ctx context.Context, receipt, inputI
 	if wait <= 0 || inputID == "" {
 		return receipt, nil
 	}
-	wctx, cancel := context.WithTimeout(ctx, min(wait, agentWaitMost))
-	defer cancel()
 	result := agentWaitResult{State: "timeout", InputID: inputID}
 	loggedListErr := false
-	decided := false // the loop ended on an outcome, not on the deadline or cancellation
-	ticker := time.NewTicker(agentWaitPoll)
-	defer ticker.Stop()
-	for {
-		if wctx.Err() != nil {
-			break
+	var gate agentwait.PollGate
+	var lastInputTS time.Time
+	fallback := agentwait.FallbackPollMultiplier * agentWaitPoll
+	matchQuestion := func(pollCtx context.Context, machine, session string, since time.Time) (proto.Interaction, bool) {
+		if since.IsZero() {
+			return proto.Interaction{}, false
 		}
-		machine, session, failure := target(wctx)
-		if failure != nil {
-			result.State, result.Detail, decided = "failed", failure.Error(), wctx.Err() == nil
-			break
+		var pending struct {
+			Interactions []proto.Interaction `json:"interactions"`
 		}
-		if machine != "" && session != "" {
-			result.Machine, result.Session = machine, session
-			result.Link = sessionLink(s.webBase(wctx), machine, session, false)
-			var page struct {
-				Items []proto.Item `json:"items"`
+		if err := s.call(pollCtx, DeviceAll, DeviceInteractionsList, map[string]any{}, &pending); err != nil {
+			if !loggedListErr && pollCtx.Err() == nil {
+				loggedListErr = true
+				s.logf("assistant: agent_wait %s/%s: %s: %v", machine, session, DeviceInteractionsList, err)
 			}
-			// Read bounded recent exchanges, without folding away the input correlator.
-			// If an older input has fallen outside this window, report unknown/timeout,
-			// never substitute the most recent reply.
-			err := s.call(wctx, machine, DeviceSessionItems, map[string]any{"session_id": session, "turns": 10, "lazy_images": true}, &page)
-			if err != nil {
-				result.State, result.Detail = "unavailable", "The dispatched input was not resent; read the agent before trying again."
-				decided = wctx.Err() == nil
-				break
-			}
-			c, ok := s.session(wctx, machine, session)
-			if ok {
-				result.AgentState = c.Status
-				if observed, found := agentWaitObservation(page.Items, inputID, c); found {
-					observed.InputID, observed.Machine, observed.Session, observed.Link = inputID, machine, session, result.Link
-					observed.AgentState = c.Status
-					result, decided = observed, true
-					break
-				}
-				// Only this input's transcript line can open the question path. A question
-				// from the previous turn must not satisfy a send still in the runtime queue.
-				if at, found := agentWaitInput(page.Items, inputID); found {
-					var pending struct {
-						Interactions []proto.Interaction `json:"interactions"`
-					}
-					if err := s.call(wctx, DeviceAll, DeviceInteractionsList, map[string]any{}, &pending); err == nil {
-						for _, ix := range pending.Interactions {
-							if ix.SessionID == session && (ix.MachineID == "" || ix.MachineID == machine) &&
-								(ix.Kind == proto.IxQuestion || ix.Kind == proto.IxElicitation) && !ix.Private &&
-								!at.TS.IsZero() && !ix.CreatedAt.Before(at.TS) {
-								result.State, result.Question, result.Interaction = "question", questionSummary(ix), ix.ID
-								if result.Question == "" {
-									result.Question = ix.Summary
-								}
-								break
-							}
-						}
-						if result.State == "question" {
-							decided = true
-							break
-						}
-					} else if !loggedListErr && wctx.Err() == nil {
-						loggedListErr = true
-						s.logf("assistant: agent_wait %s/%s: %s: %v", machine, session, DeviceInteractionsList, err)
-					}
-				}
-			}
+			return proto.Interaction{}, false
 		}
-		select {
-		case <-wctx.Done():
-		case <-ticker.C:
-		}
+		return agentwait.MatchQuestion(pending.Interactions, machine, session, since)
 	}
-	switch {
-	case decided: // an outcome found before the deadline stands even when the deadline has passed by now
-	case ctx.Err() != nil:
-		result.State = "cancelled"
-	case wctx.Err() != nil:
-		result.State = "timeout"
+	// pollOnce runs one bounded observation round against the node and reports (decided, stop).
+	pollOnce := func(pollCtx context.Context, force bool) (bool, bool) {
+		machine, session, failure := target(pollCtx)
+		if failure != nil {
+			result.State, result.Detail = "failed", failure.Error()
+			return pollCtx.Err() == nil, true
+		}
+		if machine == "" || session == "" {
+			return false, false
+		}
+		result.Machine, result.Session = machine, session
+		result.Link = sessionLink(s.webBase(pollCtx), machine, session, false)
+		if !force && gate.HasRead() {
+			if pre, ok := s.session(pollCtx, machine, session); ok {
+				result.AgentState = pre.Status
+				if !gate.ShouldRead(machine, session, time.Now(), fallback, pre) {
+					if _, matched := matchQuestion(pollCtx, machine, session, lastInputTS); !matched {
+						return false, false
+					}
+				}
+			}
+		}
+		var page struct {
+			Items []proto.Item `json:"items"`
+		}
+		// Read bounded recent exchanges, without folding away the input correlator.
+		// If an older input has fallen outside this window, report unknown/timeout,
+		// never substitute the most recent reply.
+		err := s.call(pollCtx, machine, DeviceSessionItems, map[string]any{"session_id": session, "turns": 10, "lazy_images": true}, &page)
+		if err != nil {
+			result.State, result.Detail = "unavailable", "The dispatched input was not resent; read the agent before trying again."
+			return pollCtx.Err() == nil, true
+		}
+		c, ok := s.session(pollCtx, machine, session)
+		if ok {
+			result.AgentState = c.Status
+			if observed, found := agentWaitObservation(page.Items, inputID, c); found {
+				observed.InputID, observed.Machine, observed.Session, observed.Link = inputID, machine, session, result.Link
+				observed.AgentState = c.Status
+				result = observed
+				return true, true
+			}
+			// Only this input's transcript line can open the question path. A question
+			// from the previous turn must not satisfy a send still in the runtime queue.
+			if at, found := agentWaitInput(page.Items, inputID); found {
+				lastInputTS = at.TS
+				if ix, matched := matchQuestion(pollCtx, machine, session, at.TS); matched {
+					result.State, result.Question, result.Interaction = "question", questionSummary(ix), ix.ID
+					if result.Question == "" {
+						result.Question = ix.Summary
+					}
+					return true, true
+				}
+			} else {
+				lastInputTS = time.Time{}
+			}
+		}
+		gate.Record(machine, session, time.Now(), c, ok)
+		return false, false
+	}
+	if endState := agentwait.RunLoop(ctx, wait, agentWaitPoll, pollOnce); endState != "" {
+		result.State = endState
 	}
 	raw, _ := json.Marshal(result)
 	return receipt + "\n\nInline observation (normal supervision and task_review still apply):\n" + string(raw), &result
 }
 
+// agentWaitInput and agentWaitObservation are the root-facing wrappers around the pure
+// correlation rules in internal/assistant/agentwait; the root wire result type stays here.
 func agentWaitInput(items []proto.Item, inputID string) (proto.Item, bool) {
-	var input proto.Item
-	for _, it := range items {
-		if it.Role != "user" {
-			continue
-		}
-		if it.ClientMsgID == inputID {
-			input = it
-		} else if it.Kind == proto.KindText && input.ID != "" {
-			return proto.Item{}, false
-		}
-	}
-	return input, input.ID != ""
+	return agentwait.FindInput(items, inputID)
 }
 
-// A cached idle snapshot alone is not completion: first find this exact input,
-// then a reply after it and an idle snapshot strictly newer than that reply.
-// A later independent input makes attribution ambiguous, so it cannot satisfy us.
 func agentWaitObservation(items []proto.Item, inputID string, c proto.Session) (agentWaitResult, bool) {
-	seen := false
-	var reply proto.Item
-	for _, it := range items {
-		if !seen {
-			if it.Role == "user" && it.ClientMsgID == inputID {
-				seen = true
-			}
-			continue
-		}
-		if it.Role == "user" && it.Kind == proto.KindText && it.ClientMsgID != inputID {
-			return agentWaitResult{}, false
-		}
-		if it.Role == "assistant" && it.Kind == proto.KindText && !it.Narration && strings.TrimSpace(it.Text) != "" {
-			reply = it
-		}
-	}
-	if !seen || reply.ID == "" || reply.TS.IsZero() || !c.UpdatedAt.After(reply.TS) {
+	state, reply, detail, ok := agentwait.Observe(items, inputID, c)
+	if !ok {
 		return agentWaitResult{}, false
 	}
-	switch c.Status {
-	case proto.StatusIdle, proto.StatusDone:
-		return agentWaitResult{State: "completed", Reply: clip(reply.Text, 40000)}, true
-	case proto.StatusInterrupted, proto.StatusOffline:
-		return agentWaitResult{State: "interrupted", Detail: "The agent stopped; its latest text is not confirmed as a completed reply."}, true
-	}
-	return agentWaitResult{}, false
+	return agentWaitResult{State: state, Reply: reply, Detail: detail}, true
 }

@@ -1,0 +1,234 @@
+// Package agentwait holds the pure correlation rules for the bounded inline observation
+// that agent_send and task_plan run while waiting for a dispatched input's reply. The
+// polling loop and its node RPCs stay in the assistant root (they orchestrate Service
+// calls); the rules that decide whether a recent-exchanges page contains this exact
+// input's completed reply are here so they can be tested without a Service harness and
+// shared by every wait entry point.
+//
+//persona:layer library
+package agentwait
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/textfmt"
+)
+
+// MaxWait is the clamp for a requested wait_seconds; it stays below the transport's normal
+// tool deadline. Expiring this budget never cancels, resends or reviews the dispatched task.
+const MaxWait = 50 * time.Second
+
+// WaitDuration parses the wait_seconds argument and clamps it to [0, MaxWait], multiplying
+// after the clamp to avoid integer overflow on untrusted input.
+func WaitDuration(args json.RawMessage) (time.Duration, error) {
+	var a struct {
+		Seconds int `json:"wait_seconds"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil {
+		return 0, fmt.Errorf("wait_seconds: %w", err)
+	}
+	if a.Seconds < 0 {
+		return 0, fmt.Errorf("wait_seconds must be a nonnegative integer")
+	}
+	return time.Duration(min(a.Seconds, int(MaxWait/time.Second))) * time.Second, nil
+}
+
+// PollInterval is how often a wait re-reads the agent's recent exchanges.
+const PollInterval = time.Second
+
+// FinalReadBudget bounds the one extra read taken after the wait deadline when the last
+// regular poll did not settle an outcome: a reply landing in the final window must be
+// returned, not reported as a timeout.
+const FinalReadBudget = time.Second
+
+// FallbackPollMultiplier scales the fallback item-read cadence from the poll interval so
+// unchanged or still-working sessions only re-read transcripts periodically (8s at 1s polls).
+const FallbackPollMultiplier = 8
+
+type sessionSnapshot struct {
+	status              string
+	rev                 int64
+	updatedAt           int64
+	lastText            string
+	pendingInteractions int
+}
+
+func snapshotOf(c proto.Session) sessionSnapshot {
+	var updated int64
+	if !c.UpdatedAt.IsZero() {
+		updated = c.UpdatedAt.UnixNano()
+	}
+	return sessionSnapshot{
+		status:              c.Status,
+		rev:                 c.Rev,
+		updatedAt:           updated,
+		lastText:            c.LastText,
+		pendingInteractions: c.PendingInteractions,
+	}
+}
+
+// PollGate skips redundant session.items RPCs while waiting on a child session whose live snapshot
+// cannot yet produce a completed reply, while always reading on the first poll, target change,
+// state/metadata transitions, one immediate retry after a non-working read (covering single-tick
+// Working->Done transcript flush races), periodic fallback, or final deadline recheck.
+type PollGate struct {
+	hasRead             bool
+	machine             string
+	session             string
+	lastReadAt          time.Time
+	lastSnap            sessionSnapshot
+	nonWorkingUnchanged int
+}
+
+// HasRead reports whether at least one transcript read with a live session snapshot has completed.
+func (g *PollGate) HasRead() bool { return g.hasRead }
+
+// ShouldRead reports whether pollOnce should issue a session.items RPC at now.
+func (g *PollGate) ShouldRead(machine, session string, now time.Time, fallback time.Duration, c proto.Session) bool {
+	if !g.hasRead || machine != g.machine || session != g.session {
+		return true
+	}
+	if fallback <= 0 || now.Sub(g.lastReadAt) >= fallback {
+		return true
+	}
+	snap := snapshotOf(c)
+	if snap.status == proto.StatusWorking {
+		return g.lastSnap.status != proto.StatusWorking || snap.pendingInteractions != g.lastSnap.pendingInteractions
+	}
+	if snap != g.lastSnap {
+		return true
+	}
+	return g.nonWorkingUnchanged < 1
+}
+
+// Record notes a completed session.items read and its observed live session snapshot.
+func (g *PollGate) Record(machine, session string, now time.Time, c proto.Session, hasSnap bool) {
+	if !hasSnap {
+		g.hasRead = false
+		g.nonWorkingUnchanged = 0
+		return
+	}
+	snap := snapshotOf(c)
+	if g.hasRead && machine == g.machine && session == g.session && snap == g.lastSnap && snap.status != proto.StatusWorking {
+		g.nonWorkingUnchanged++
+	} else {
+		g.nonWorkingUnchanged = 0
+	}
+	g.hasRead = true
+	g.machine = machine
+	g.session = session
+	g.lastReadAt = now
+	g.lastSnap = snap
+}
+
+// RunLoop polls until pollOnce settles a terminal outcome, ctx is cancelled, or wait expires.
+// When wait expires while ctx is still alive without a decision, it runs one forced final read
+// bounded by FinalReadBudget. Returns "" when pollOnce decided, otherwise "cancelled" or "timeout".
+func RunLoop(ctx context.Context, wait, pollInterval time.Duration, pollOnce func(pollCtx context.Context, force bool) (decided, stop bool)) string {
+	wctx, cancel := context.WithTimeout(ctx, min(wait, MaxWait))
+	defer cancel()
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
+	decided := false
+	for wctx.Err() == nil {
+		d, stop := pollOnce(wctx, false)
+		if d {
+			decided = true
+		}
+		if stop {
+			break
+		}
+		select {
+		case <-wctx.Done():
+		case <-ticker.C:
+		}
+	}
+	if !decided && ctx.Err() == nil && wctx.Err() != nil {
+		finalCtx, finalCancel := context.WithTimeout(context.WithoutCancel(ctx), FinalReadBudget)
+		defer finalCancel()
+		if d, _ := pollOnce(finalCtx, true); d {
+			decided = true
+		}
+	}
+	switch {
+	case decided:
+		return ""
+	case ctx.Err() != nil:
+		return "cancelled"
+	default:
+		return "timeout"
+	}
+}
+
+// MatchQuestion returns the first non-private pending question or elicitation for machine/session
+// created at or after inputTS.
+func MatchQuestion(interactions []proto.Interaction, machine, session string, inputTS time.Time) (proto.Interaction, bool) {
+	if inputTS.IsZero() {
+		return proto.Interaction{}, false
+	}
+	for _, ix := range interactions {
+		if ix.SessionID == session && (ix.MachineID == "" || ix.MachineID == machine) &&
+			(ix.Kind == proto.IxQuestion || ix.Kind == proto.IxElicitation) && !ix.Private &&
+			!ix.CreatedAt.Before(inputTS) {
+			return ix, true
+		}
+	}
+	return proto.Interaction{}, false
+}
+
+// FindInput returns the user item carrying the exact input correlator. A later plain user
+// text without the correlator makes attribution ambiguous and reports not found, so the
+// wait never substitutes a newer message for the input it sent.
+func FindInput(items []proto.Item, inputID string) (proto.Item, bool) {
+	var input proto.Item
+	for _, it := range items {
+		if it.Role != "user" {
+			continue
+		}
+		if it.ClientMsgID == inputID {
+			input = it
+		} else if it.Kind == proto.KindText && input.ID != "" {
+			return proto.Item{}, false
+		}
+	}
+	return input, input.ID != ""
+}
+
+// Observe finds this exact input, then a non-narration assistant text reply after it and an
+// idle/done session snapshot strictly newer than that reply. A cached idle snapshot alone is
+// not completion; a later independent input makes attribution ambiguous. Interrupted/offline
+// sessions yield the interrupted state so the caller can report the stopped state. The return
+// values are the state ("completed"/"interrupted"), the clipped reply text and a detail string.
+func Observe(items []proto.Item, inputID string, c proto.Session) (state, reply, detail string, ok bool) {
+	seen := false
+	var replyItem proto.Item
+	for _, it := range items {
+		if !seen {
+			if it.Role == "user" && it.ClientMsgID == inputID {
+				seen = true
+			}
+			continue
+		}
+		if it.Role == "user" && it.Kind == proto.KindText && it.ClientMsgID != inputID {
+			return "", "", "", false
+		}
+		if it.Role == "assistant" && it.Kind == proto.KindText && !it.Narration && strings.TrimSpace(it.Text) != "" {
+			replyItem = it
+		}
+	}
+	if !seen || replyItem.ID == "" || replyItem.TS.IsZero() || !c.UpdatedAt.After(replyItem.TS) {
+		return "", "", "", false
+	}
+	switch c.Status {
+	case proto.StatusIdle, proto.StatusDone:
+		return "completed", textfmt.Clip(replyItem.Text, 40000), "", true
+	case proto.StatusInterrupted, proto.StatusOffline:
+		return "interrupted", "", "The agent stopped; its latest text is not confirmed as a completed reply.", true
+	}
+	return "", "", "", false
+}
