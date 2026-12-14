@@ -522,6 +522,7 @@ func (s *Service) leadersChange(ctx context.Context, cfg Settings, in []string) 
 			handed := 0
 			for _, id := range before {
 				if !slices.Contains(list, id) {
+					s.preserveDirectionTitle(ctx, id)
 					handed += s.handBackDirectionTasks(context.WithoutCancel(ctx), id)
 				}
 			}

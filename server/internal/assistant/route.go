@@ -296,14 +296,64 @@ func (s *Service) unpinDirection(ctx context.Context, id string) (bool, error) {
 	}
 	b := &s.directions
 	b.mu.Lock()
+	var cp *direction
 	if s.directionsLocked(ctx) {
 		if d := b.m[id]; d != nil {
 			d.By = directionByUser
 			s.saveDirectionsLocked(ctx)
+			c := *d
+			cp = &c
 		}
 	}
 	b.mu.Unlock()
+	s.preserveDirectionTitleLockedCopy(ctx, cfg, id, cp)
 	return true, nil
+}
+
+func (s *Service) preserveDirectionTitle(ctx context.Context, id string) {
+	b := &s.directions
+	b.mu.Lock()
+	var cp *direction
+	if s.directionsLocked(ctx) && b.m[id] != nil {
+		c := *b.m[id]
+		cp = &c
+	}
+	b.mu.Unlock()
+	s.preserveDirectionTitleLockedCopy(ctx, s.settings(ctx), id, cp)
+}
+
+// preserveDirectionTitleLockedCopy copies a direction's current display name back to assistant.titles when it leaves
+// assistant.leaders so moving a conversation back from standing directions keeps the name the owner saw.
+func (s *Service) preserveDirectionTitleLockedCopy(ctx context.Context, cfg Settings, id string, cp *direction) {
+	if cp != nil && cp.Outside != nil {
+		return
+	}
+	titles, _ := s.conversationTitles()
+	curTitle := titles[id].title
+	var pnames map[string]string
+	var pok bool
+	if cp != nil && cp.Project != "" {
+		pnames, pok = s.projectNames(ctx)
+	}
+	shown := strings.TrimSpace(nameOf(cp, curTitle, pnames, pok))
+	if shown == "" || shown == curTitle {
+		return
+	}
+	machine := ""
+	if cp != nil {
+		machine = cp.MachineID
+	}
+	if machine == "" {
+		machine = s.conversationMachine(ctx, id, cfg.MachineID)
+	}
+	if machine == "" {
+		machine = cfg.MachineID
+	}
+	by := titleByAssistant
+	if cp != nil && cp.Name != "" && cp.NameBy == directionByUser {
+		by = titleByUser
+	}
+	s.titleSet(machine, id, shown, by)
 }
 
 // handBackDirectionTasks gives the main conversation the open tasks of id, a direction that just ended (Unpin, or an
