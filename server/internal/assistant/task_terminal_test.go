@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/nodeproto"
@@ -222,6 +223,52 @@ func TestTaskTerminalOwnerMarksDoneWithoutReview(t *testing.T) {
 		if call.Method == devicewire.MethodCloseTaskTerminal {
 			t.Fatal("manually completed task acquired a cleanup claim")
 		}
+	}
+}
+
+func TestStartedPlanEditBroadcastsOnlyChanges(t *testing.T) {
+	store := todoTestDB(t)
+	ctx := t.Context()
+	const planID, todoID = "plan_cleanup_broadcast", "todo_cleanup_broadcast"
+	now := time.Now().UTC()
+	raw, err := json.Marshal([]PlanTask{{TodoID: todoID, Title: "Check the build", CloseTabOnAccept: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateTaskPlan(ctx, db.TaskPlanRow{
+		ID: planID, Conversation: "c1", State: "started", Tasks: raw, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateTodo(ctx, db.TodoRow{
+		ID: todoID, Title: "Check the build", PlanID: planID, Origin: "c1", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	service, fake := newQuietServiceOn(t, store)
+	hub := &navigationHub{fakeHub: fake}
+	setHub(service, hub)
+	var plans []*TaskPlan
+	for _, step := range []string{"withdraw", "repeat"} {
+		t.Run(step, func(t *testing.T) {
+			response := request(service, http.MethodDelete, "/api/v1/todos/"+todoID+"/terminal-cleanup", "")
+			var reply map[string]string
+			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &reply) != nil ||
+				reply["terminal_cleanup"] != devicewire.TaskTerminalSkipped {
+				t.Fatalf("terminal cleanup = %d %s, want skipped", response.Code, response.Body)
+			}
+			for _, broadcast := range hub.take() {
+				var event assistantwire.TaskPlanEvent[*TaskPlan]
+				if json.Unmarshal(mustMarshal(broadcast), &event) == nil && event.Type == assistantwire.TaskPlanChanged &&
+					event.Plan != nil && event.Plan.ID == planID {
+					plans = append(plans, event.Plan)
+				}
+			}
+			if len(plans) != 1 || len(plans[0].Tasks) != 1 || plans[0].Tasks[0].CloseTabOnAccept ||
+				plans[0].Tasks[0].TerminalCleanup != devicewire.TaskTerminalSkipped {
+				t.Fatalf("got %d plan broadcasts, want one with terminal cleanup withdrawn", len(plans))
+			}
+		})
 	}
 }
 
