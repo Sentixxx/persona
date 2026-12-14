@@ -104,22 +104,31 @@ func codexHomeTag(home string) string {
 	return hex.EncodeToString(h[:6])
 }
 
+// codexAppHistoryEnabled reports whether the node can store App history in its state directory.
+func (n *Node) codexAppHistoryEnabled() bool {
+	return n.dir != "" && n.sessionScope == nil
+}
+
 // codexAppHistoryDir is where the transcripts of App chats with no rollout are written ("" without a state directory, or
 // in a scoped node, which reads transcripts only from its own directories).
 func (n *Node) codexAppHistoryDir() string {
-	if n.dir == "" || n.sessionScope != nil {
+	if !n.codexAppHistoryEnabled() {
 		return ""
 	}
 	return filepath.Join(n.dir, "codex-app-history")
 }
 
+// codexAppHistoryWritable reports whether src can have an App history file on this node.
+func (n *Node) codexAppHistoryWritable(src codexSource) bool {
+	return n.codexAppHistoryEnabled() && validID(src.thread)
+}
+
 // codexAppHistoryFile is where the transcript of src, an App chat with no rollout, is written ("" when none can be).
 func (n *Node) codexAppHistoryFile(src codexSource) string {
-	dir := n.codexAppHistoryDir()
-	if dir == "" || !validID(src.thread) {
+	if !n.codexAppHistoryWritable(src) {
 		return ""
 	}
-	return filepath.Join(dir, codexHomeTag(src.home)+"-"+src.thread+".jsonl")
+	return filepath.Join(n.codexAppHistoryDir(), codexHomeTag(src.home)+"-"+src.thread+".jsonl")
 }
 
 // withoutGoneRollout clears a source's rollout when the file is gone: the registry keeps a path once known (the App
@@ -137,12 +146,11 @@ func withoutGoneRollout(src codexSource, pass *codexListPass) codexSource {
 
 // codexAppHistoryPath: the transcript written for src while it exists, else "": for an App chat with no rollout, and for
 // a paginated chat whose history goes on in another rollout segment (its rollout path, or the lineage the file was
-// written from: codex_history_lineage.go) whether a rollout is there or not. The list asks for every Codex row each
-// second, and almost every row is an ordinary chat whose rollout is its transcript: that is known from the rollout's
-// existence check, which the list pass shares, so the App history file is not checked for it (#5970).
+// written from: codex_history_lineage.go) whether a rollout is there or not. Almost every row is an ordinary chat whose
+// rollout is its transcript: that is known from the rollout's existence check, which the list pass shares (#5970).
+// Build the App history path only when needed, since the list asks two or three times per second for each Codex row.
 func (n *Node) codexAppHistoryPath(src codexSource, pass *codexListPass) string {
-	p := n.codexAppHistoryFile(src)
-	if p == "" {
+	if !n.codexAppHistoryWritable(src) {
 		return ""
 	}
 	rolloutless := func() bool { // an App chat whose rollout is gone, as the App still lists it
@@ -157,6 +165,7 @@ func (n *Node) codexAppHistoryPath(src codexSource, pass *codexListPass) string 
 	if !paginated && !rolloutless() {
 		return ""
 	}
+	p := n.codexAppHistoryFile(src)
 	if _, err := pass.pathPresence(p); err != nil {
 		return ""
 	}
