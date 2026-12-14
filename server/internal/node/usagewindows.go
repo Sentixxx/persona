@@ -118,6 +118,7 @@ func (n *Node) refreshUsageWindows(ctx context.Context) {
 	st.cancel = cancel
 	prevClaudeProbes := maps.Clone(st.claudeProbes)
 	prevAgyProbes := maps.Clone(st.agyProbes)
+	prevAccounts := maps.Clone(st.accounts)
 	st.mu.Unlock()
 	defer cancel()
 
@@ -126,7 +127,7 @@ func (n *Node) refreshUsageWindows(ctx context.Context) {
 	found := n.collectUsageWindows(time.Now(), homes)
 	collectCodexAppUsage(ctx, homes, found)
 	probeUpdates := n.collectClaudeCLIUsage(ctx, claudeDirs, prevClaudeProbes, found)
-	agyUpdates := n.collectAgyWrapperUsage(ctx, prevAgyProbes, found)
+	agyUpdates := n.collectAgyWrapperUsage(ctx, prevAgyProbes, prevAccounts, found)
 
 	st.mu.Lock()
 	st.cancel = nil
