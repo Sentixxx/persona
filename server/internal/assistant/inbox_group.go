@@ -704,6 +704,63 @@ func keepsWords(it *InboxItem) bool {
 	return it.TitleBy == TitleByAssistant || it.TitleBy == TitleByUser || it.TitleBy == TitleByMerged
 }
 
+// ReopenLookingEligible reports whether a grouped item's non-policy state allows escalateWithPolicy
+// to wake its existing processing session (non-empty session and context, not externally routed or
+// visibility-excluded, not a larkcli bot_handoff, and Last advanced past agentOf).
+func ReopenLookingEligible(source, kind, sessionID, itemContext string, externallyRouted, visibilityExcluded bool, agentOf, itemLast string) bool {
+	if sessionID == "" || itemContext == "" || externallyRouted || visibilityExcluded {
+		return false
+	}
+	if source == "larkcli" && kind == "bot_handoff" {
+		return false
+	}
+	return agentOf != itemLast
+}
+
+// ShouldReopenIntoLooking reports whether a reopened grouped inbox item with an existing processing
+// session should transition immediately into HandlingLooking so escalateWithPolicy routes the new
+// messages back to that session regardless of tier. Because setHandling(HandlingLooking) clears
+// InterruptedByDisable, Last must strictly differ from agentOf so the item cannot stall clockless.
+func ShouldReopenIntoLooking(twinDisabled, twinNever bool, source, kind, sessionID, itemContext string, externallyRouted, visibilityExcluded bool, agentOf, itemLast string) bool {
+	return !twinDisabled && !twinNever && ReopenLookingEligible(source, kind, sessionID, itemContext, externallyRouted, visibilityExcluded, agentOf, itemLast)
+}
+
+// IsUnstartedLooking reports whether an open HandlingLooking item holds an existing processing
+// session whose new round has not started yet (Last advanced past agentOf, no StartedAt clock, no
+// queued wake, and no ready pending notes — e.g., a reopened item awaiting escalation). Requiring
+// agentOf != itemLast ensures already-escalated or legacy running sessions without StartedAt keep
+// their HandlingLooking state and concurrency slot. When policy or drift blocks escalation in
+// handPass, startInboxAgents releases unstarted reopened items cleanly instead of wedging Looking.
+func IsUnstartedLooking(open, looking bool, sessionID, agentOf, itemLast string, hasStartedAt, wake, hasReadyPending, savingRetry bool) bool {
+	return open && looking && sessionID != "" && agentOf != itemLast && !hasStartedAt && !wake && !hasReadyPending && !savingRetry
+}
+
+// CompiledReplyPolicyPending reports whether a compiled reply_policy still needs gateReplyPolicyQueue
+// to classify the item's current content version and policy revision (or complete required
+// independent review) before startInboxAgents may release an unstarted reopened Looking item.
+func CompiledReplyPolicyPending(applies, hasSnap bool, snapCV, currentCV, snapRev, policyRev, snapErr string, requireReview, snapReviewed bool) bool {
+	if !applies {
+		return false
+	}
+	if !hasSnap || snapCV != currentCV || snapRev != policyRev {
+		return true
+	}
+	return requireReview && snapErr == "" && !snapReviewed
+}
+
+// QueuePolicyReleaseKey returns the i18n reason key when TwinNever, reply_policy, or non-policy
+// reopen drift blocks a queued start or unstarted reopened Looking item, or "" when it may wait
+// or proceed.
+func QueuePolicyReleaseKey(twinNever, legacyBlocked, legacyPending, compiledPending, compiledAllowed, unstartedIneligible bool) string {
+	if twinNever || legacyBlocked || unstartedIneligible {
+		return "assistant-inbox_agent.never"
+	}
+	if !legacyPending && !compiledPending && !compiledAllowed {
+		return "assistant-inbox_agent.reply_policy_blocked"
+	}
+	return ""
+}
+
 // fallbackEventTitle removes a redundant conversation-name prefix only when a real title remains.
 func fallbackEventTitle(title, where string) string {
 	title = strings.TrimSpace(title)
@@ -882,7 +939,9 @@ func (s *Service) putEvent(c assistantwire.InboxSource, thread string, e planned
 	if reopened && it.Agent != nil {
 		// A close note belongs to the filing that just ended, not to the conversation's new turn.
 		it.Agent.Pending = slices.DeleteFunc(it.Agent.Pending, func(n inboxNote) bool { return n.Name == prompts.NoteClosed })
-		if !e.twinDisabled && b.policyTwin(it) != TwinNever && it.Agent.SessionID != "" {
+		if ShouldReopenIntoLooking(e.twinDisabled, b.policyTwin(it) == TwinNever, it.Source, it.Kind,
+			it.Agent.SessionID, it.Context, it.externallyRouted(), it.VisibilityExcluded, it.Agent.Of, it.Last) {
+			it.Agent.StartedAt, it.Agent.Back = nil, ""
 			// Looking makes handled() true, so escalate queues the new messages to this session regardless of tier.
 			b.setHandling(it, HandlingLooking, "", now)
 		}

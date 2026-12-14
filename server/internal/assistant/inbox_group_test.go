@@ -1530,7 +1530,8 @@ func TestInboxGroupReopenReturnsToHandlingConversation(t *testing.T) {
 			h, _ := groupHub(t, g, nil)
 			it := h.inbox.items["lark:F1:900"]
 			it.Count = 1
-			it.Agent = &InboxAgent{State: AgentSkipped, MachineID: "server", SessionID: "s1", Of: it.Last,
+			prior := time.Now().Add(-time.Hour)
+			it.Agent = &InboxAgent{State: AgentSkipped, MachineID: "server", SessionID: "s1", Of: it.Last, StartedAt: &prior, Back: HandlingWaiting,
 				Pending: []inboxNote{{Name: prompts.NoteClosed}}}
 			it.Handling = &InboxHandling{Owner: HandlingOwner, State: HandlingDone, MachineID: "server", SessionID: "s1"}
 			h.inbox.items = map[string]*InboxItem{it.ID: it}
@@ -1545,12 +1546,21 @@ func TestInboxGroupReopenReturnsToHandlingConversation(t *testing.T) {
 			if len(it.Agent.Pending) != 0 {
 				t.Fatalf("the old close note survived reopening: %+v", it.Agent.Pending)
 			}
+			if it.Agent.StartedAt != nil || it.Agent.Back != "" || it.Handling.State != HandlingLooking {
+				t.Fatalf("reopened with stale handling state: %+v, %+v", it.Agent, it.Handling)
+			}
 			now := time.Now()
+			h.sweepInboxAgents(t.Context(), InboxAgentConfig{}, now)
 			writes := h.inbox.escalate(now.Add(-time.Hour), now)
 			if len(writes) != 1 || it.Agent.SessionID != "s1" || it.Agent.Of != "1060" || !it.Agent.Wake ||
 				len(it.Agent.Pending) != 1 || it.Agent.Pending[0].Name != prompts.NoteNewMessages ||
 				it.Handling.State != HandlingLooking {
 				t.Fatalf("escalation %+v, agent %+v, handling %+v", writes, it.Agent, it.Handling)
+			}
+			it.Agent.StartedAt, it.Agent.Back = &now, HandlingWaiting
+			h.inbox.closeHandling(it, "closed", now)
+			if it.Agent.StartedAt != nil || it.Agent.Back != "" || it.Handling.State != HandlingDone {
+				t.Fatalf("closed with stale handling state: %+v, %+v", it.Agent, it.Handling)
 			}
 		})
 	}

@@ -257,7 +257,7 @@ func (s *Service) handPass(ctx context.Context) {
 	now := time.Now()
 	s.sweepInboxAgents(ctx, cfg, now)
 	s.gateReplyPolicyQueue(ctx, policy, now.Add(-agentMaxAge(cfg)))
-	escalated := b.escalateWithPolicy(now.Add(-agentMaxAge(cfg)), now, policy)
+	escalated := b.escalateWithQueuePolicy(now.Add(-agentMaxAge(cfg)), now, policy, fullCfg.ReplyPolicy)
 	// The legacy queue gate runs in startInboxAgents below because escalateWithPolicy consumes compiled snapshots. Keep
 	// rows that gate will hold or release away from task judging and supervision first; their writes still persist and
 	// startInboxAgents still performs the same pending wait or release. Compiled rows were admitted by policy above.
@@ -399,32 +399,27 @@ func (s *Service) startInboxAgents(ctx context.Context, cfg InboxAgentConfig, on
 			}
 			continue
 		}
-		switch {
-		case inboxConversationRunning(it):
-			running++
-		case it.Agent.State == AgentQueued && it.Agent.SessionID == "" && it.open() && !it.Agent.savingRetry:
-			if len(only) > 0 && !slices.Contains(only, inboxMove{it.ID, it.Last}) {
-				continue
-			}
-			// Recheck before backoff, capacity or adoption: a saved rule also covers work already queued.
-			if b.policyTwin(it) == TwinNever || replyPolicyQueueBlocked(it, replyPolicy) {
-				if w := b.releaseInboxAgent(it, HandlingDone, i18n.T(b.userLang(), "assistant-inbox_agent.never"), now, false); w != nil {
+		unstartedLooking := IsUnstartedLooking(it.open(), it.Handling != nil && it.Handling.State == HandlingLooking,
+			it.Agent.SessionID, it.Agent.Of, it.Last, it.Agent.StartedAt != nil, it.Agent.Wake, it.Agent.hasReadyPending(), it.Agent.savingRetry)
+		queuedStart := it.Agent.State == AgentQueued && it.Agent.SessionID == "" && it.open() && !it.Agent.savingRetry
+		if (queuedStart || unstartedLooking) && (len(only) == 0 || slices.Contains(only, inboxMove{it.ID, it.Last})) {
+			compiledPending := unstartedLooking && replyPolicyCompiledPendingLocked(it, policy)
+			unstartedIneligible := unstartedLooking && !ReopenLookingEligible(it.Source, it.Kind,
+				it.Agent.SessionID, it.Context, it.externallyRouted(), it.VisibilityExcluded, it.Agent.Of, it.Last)
+			if key := QueuePolicyReleaseKey(b.policyTwin(it) == TwinNever, replyPolicyQueueBlocked(it, replyPolicy),
+				replyPolicyQueuePending(it, replyPolicy), compiledPending, replyPolicyAllowsQueueLocked(it, policy), unstartedIneligible); key != "" {
+				if w := b.releaseInboxAgent(it, HandlingDone, i18n.T(b.userLang(), key), now, false); w != nil {
 					released = append(released, w)
 				}
 				continue
 			}
-			if replyPolicyQueuePending(it, replyPolicy) {
-				continue
-			}
-			if !replyPolicyAllowsQueueLocked(it, policy) {
-				if w := b.releaseInboxAgent(it, HandlingDone, i18n.T(b.userLang(), "assistant-inbox_agent.reply_policy_blocked"), now, false); w != nil {
-					released = append(released, w)
-				}
-				continue
-			}
-			if it.Agent.startDue(now) {
+			if queuedStart && !replyPolicyQueuePending(it, replyPolicy) && it.Agent.startDue(now) {
 				queued = append(queued, it)
+				continue
 			}
+		}
+		if inboxConversationRunning(it) {
+			running++
 		}
 	}
 	b.sortQueued(queued)
@@ -446,7 +441,7 @@ func (s *Service) startInboxAgents(ctx context.Context, cfg InboxAgentConfig, on
 	for _, it := range queued {
 		if ref, ok := byEvent[it.ID]; ok && !it.Agent.lost(ref.SessionID) { // the event's conversation is there: go on in it
 			w := beginWrite(it)
-			it.Agent.MachineID, it.Agent.SessionID, it.Agent.Wake = ref.MachineID, ref.SessionID, true
+			it.Agent.MachineID, it.Agent.SessionID, it.Agent.Wake, it.Agent.StartedAt = ref.MachineID, ref.SessionID, true, &now
 			b.setHandling(it, HandlingLooking, "", now)
 			b.settle(w)
 			adopted = append(adopted, w)

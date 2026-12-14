@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
@@ -291,6 +292,7 @@ func (b *inboxBook) closeHandling(it *InboxItem, why string, now time.Time) bool
 	active := it.handled() && !(it.Suggestion != nil && it.Suggestion.Kind == SuggestConclusion && it.Handling.State == HandlingDone)
 	it.Suggestion = nil
 	a.Wake, a.Pending = false, nil
+	a.StartedAt, a.Back = nil, ""
 	a.DeferredAt, a.WakeSlot = nil, false
 	b.setHandling(it, HandlingDone, "", now)
 	if !active || a.SessionID == "" {
@@ -316,6 +318,10 @@ func (b *inboxBook) escalate(since, now time.Time) []*inboxWrite {
 }
 
 func (b *inboxBook) escalateWithPolicy(since, now time.Time, policy replyPolicySpec, only ...inboxMove) []*inboxWrite {
+	return b.escalateWithQueuePolicy(since, now, policy, nil, only...)
+}
+
+func (b *inboxBook) escalateWithQueuePolicy(since, now time.Time, policy replyPolicySpec, rawPolicy *assistantwire.InboxReplyPolicyConfig, only ...inboxMove) []*inboxWrite {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	var changed []*inboxWrite
@@ -333,6 +339,11 @@ func (b *inboxBook) escalateWithPolicy(since, now time.Time, policy replyPolicyS
 		}
 		handled := it.handled()
 		twin := b.policyTwin(it) // the user's policy (inbox_policies.go): first takes what is not Needs you too
+		if a != nil && IsUnstartedLooking(true, it.Handling != nil && it.Handling.State == HandlingLooking,
+			a.SessionID, a.Of, it.Last, a.StartedAt != nil, a.Wake, a.hasReadyPending(), a.savingRetry) &&
+			(twin == TwinNever || replyPolicyQueueBlocked(it, rawPolicy) || replyPolicyQueuePending(it, rawPolicy)) {
+			continue
+		}
 		if !handled && (twin == TwinNever || it.Tier != TierAction && twin != TwinFirst || !it.tiered()) {
 			continue
 		}

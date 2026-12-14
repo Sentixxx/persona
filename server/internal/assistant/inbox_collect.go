@@ -224,7 +224,7 @@ func (s *Service) handleRecoveredInbox(ctx context.Context, moves []inboxMove) {
 		defer cancel()
 		policy := compileReplyPolicy(inboxCfg.ReplyPolicy)
 		s.gateReplyPolicyQueue(ctx, policy, time.Time{}, ready...)
-		s.saveWrites(ctx, b.escalateWithPolicy(time.Time{}, time.Now(), policy, ready...), "the recovered items' escalation")
+		s.saveWrites(ctx, b.escalateWithQueuePolicy(time.Time{}, time.Now(), policy, inboxCfg.ReplyPolicy, ready...), "the recovered items' escalation")
 		if !b.handing.TryLock() {
 			return // an ordinary pass, or the next round, can start the selected queued work
 		}
