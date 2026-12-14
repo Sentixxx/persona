@@ -54,6 +54,25 @@ type TodoLink struct {
 	LinkedAt   time.Time `json:"linked_at,omitempty"`
 }
 
+type TodoHandoffDeliveryStatus string
+
+const (
+	TodoHandoffDeliveryPending  TodoHandoffDeliveryStatus = "pending"
+	TodoHandoffDeliveryAccepted TodoHandoffDeliveryStatus = "accepted"
+	TodoHandoffDeliveryRejected TodoHandoffDeliveryStatus = "rejected"
+	TodoHandoffDeliveryUnknown  TodoHandoffDeliveryStatus = "unknown"
+)
+
+func (status TodoHandoffDeliveryStatus) Valid() bool {
+	switch status {
+	case TodoHandoffDeliveryPending, TodoHandoffDeliveryAccepted, TodoHandoffDeliveryRejected, TodoHandoffDeliveryUnknown:
+		return true
+	}
+	return false
+}
+
+type TodoHandoffDeliveryError string
+
 // TodoHandoff is assistant.todo_handoff's params: an agent is handed work for a todo (POST /api/v1/sessions or
 // …/messages with todo_id); Text is what it is handed ("" when only the todo is wanted).
 type TodoHandoff struct {

@@ -18,10 +18,10 @@ const (
 	handoffStrategyFreshFull        = "fresh_full_summary"
 	handoffGeneratorDeterministicV1 = "deterministic_v1"
 
-	handoffDeliveryPending  = "pending"
-	handoffDeliveryAccepted = "accepted"
-	handoffDeliveryRejected = "rejected"
-	handoffDeliveryUnknown  = "unknown"
+	handoffDeliveryPending  = assistantwire.TodoHandoffDeliveryPending
+	handoffDeliveryAccepted = assistantwire.TodoHandoffDeliveryAccepted
+	handoffDeliveryRejected = assistantwire.TodoHandoffDeliveryRejected
+	handoffDeliveryUnknown  = assistantwire.TodoHandoffDeliveryUnknown
 )
 
 // HandoffSourceRange anchors a transcript contribution to exact sequence numbers.
@@ -57,30 +57,30 @@ type HandoffGap struct {
 
 // TodoContextHandoff is an auditable handoff record persisted for a to-do continuation.
 type TodoContextHandoff struct {
-	ID             string               `json:"id"`
-	OperationID    string               `json:"operation_id"`
-	TodoID         string               `json:"todo_id"`
-	SourceMachine  string               `json:"source_machine,omitempty"`
-	SourceSession  string               `json:"source_session,omitempty"`
-	SourceLauncher string               `json:"source_launcher,omitempty"`
-	SourceAgent    string               `json:"source_agent,omitempty"`
-	TargetMachine  string               `json:"target_machine,omitempty"`
-	TargetSession  string               `json:"target_session,omitempty"`
-	TargetLauncher string               `json:"target_launcher,omitempty"`
-	TargetAgent    string               `json:"target_agent,omitempty"`
-	SourceRanges   []HandoffSourceRange `json:"source_ranges"`
-	BriefRevision  string               `json:"brief_revision,omitempty"`
-	DiffRef        *HandoffDiffRef      `json:"diff_ref,omitempty"`
-	Strategy       string               `json:"strategy"`
-	Generator      string               `json:"generator"`
-	Summary        string               `json:"summary"`
-	MissingSources []HandoffGap         `json:"missing_sources"`
-	SupersedesID   string               `json:"supersedes_id,omitempty"`
-	DeliveryStatus string               `json:"delivery_status"`
-	DeliveryError  string               `json:"delivery_error,omitempty"`
-	CreatedAt      time.Time            `json:"created_at"`
-	UpdatedAt      time.Time            `json:"updated_at"`
-	DeliveredAt    *time.Time           `json:"delivered_at,omitempty"`
+	ID             string                                  `json:"id"`
+	OperationID    string                                  `json:"operation_id"`
+	TodoID         string                                  `json:"todo_id"`
+	SourceMachine  string                                  `json:"source_machine,omitempty"`
+	SourceSession  string                                  `json:"source_session,omitempty"`
+	SourceLauncher string                                  `json:"source_launcher,omitempty"`
+	SourceAgent    string                                  `json:"source_agent,omitempty"`
+	TargetMachine  string                                  `json:"target_machine,omitempty"`
+	TargetSession  string                                  `json:"target_session,omitempty"`
+	TargetLauncher string                                  `json:"target_launcher,omitempty"`
+	TargetAgent    string                                  `json:"target_agent,omitempty"`
+	SourceRanges   []HandoffSourceRange                    `json:"source_ranges"`
+	BriefRevision  string                                  `json:"brief_revision,omitempty"`
+	DiffRef        *HandoffDiffRef                         `json:"diff_ref,omitempty"`
+	Strategy       string                                  `json:"strategy"`
+	Generator      string                                  `json:"generator"`
+	Summary        string                                  `json:"summary"`
+	MissingSources []HandoffGap                            `json:"missing_sources"`
+	SupersedesID   string                                  `json:"supersedes_id,omitempty"`
+	DeliveryStatus assistantwire.TodoHandoffDeliveryStatus `json:"delivery_status"`
+	DeliveryError  assistantwire.TodoHandoffDeliveryError  `json:"delivery_error,omitempty"`
+	CreatedAt      time.Time                               `json:"created_at"`
+	UpdatedAt      time.Time                               `json:"updated_at"`
+	DeliveredAt    time.Time                               `json:"delivered_at,omitzero"`
 }
 
 type todoHandoffRecordStore interface {
@@ -114,12 +114,12 @@ func (s *Service) persistTodoContextHandoff(ctx context.Context, h TodoContextHa
 	return todoContextHandoffFromRow(*row), created, nil
 }
 
-func (s *Service) recordTodoHandoffDelivery(ctx context.Context, id, machine, session, agent, status, detail string) (TodoContextHandoff, error) {
+func (s *Service) recordTodoHandoffDelivery(ctx context.Context, id, machine, session, agent string, status assistantwire.TodoHandoffDeliveryStatus, detail string) (TodoContextHandoff, error) {
 	st := s.todoHandoffDB()
 	if st == nil {
 		return TodoContextHandoff{}, errTodoHandoffStore
 	}
-	row, err := st.UpdateTodoContextHandoffDelivery(ctx, id, machine, session, agent, status, detail, time.Now().UTC())
+	row, err := st.UpdateTodoContextHandoffDelivery(ctx, id, machine, session, agent, string(status), detail, time.Now().UTC())
 	if err != nil {
 		return TodoContextHandoff{}, err
 	}
@@ -204,12 +204,19 @@ func todoContextHandoffToRow(h TodoContextHandoff) db.TodoContextHandoffRow {
 		Summary:        h.Summary,
 		MissingSources: ms,
 		SupersedesID:   h.SupersedesID,
-		DeliveryStatus: h.DeliveryStatus,
-		DeliveryError:  h.DeliveryError,
+		DeliveryStatus: string(h.DeliveryStatus),
+		DeliveryError:  string(h.DeliveryError),
 		CreatedAt:      h.CreatedAt,
 		UpdatedAt:      h.UpdatedAt,
-		DeliveredAt:    h.DeliveredAt,
+		DeliveredAt:    deliveredAt(h.DeliveredAt),
 	}
+}
+
+func deliveredAt(at time.Time) *time.Time {
+	if at.IsZero() {
+		return nil
+	}
+	return &at
 }
 
 func todoContextHandoffFromRow(r db.TodoContextHandoffRow) TodoContextHandoff {
@@ -232,11 +239,13 @@ func todoContextHandoffFromRow(r db.TodoContextHandoffRow) TodoContextHandoff {
 		Summary:        r.Summary,
 		MissingSources: []HandoffGap{},
 		SupersedesID:   r.SupersedesID,
-		DeliveryStatus: r.DeliveryStatus,
-		DeliveryError:  r.DeliveryError,
+		DeliveryStatus: assistantwire.TodoHandoffDeliveryStatus(r.DeliveryStatus),
+		DeliveryError:  assistantwire.TodoHandoffDeliveryError(r.DeliveryError),
 		CreatedAt:      r.CreatedAt,
 		UpdatedAt:      r.UpdatedAt,
-		DeliveredAt:    r.DeliveredAt,
+	}
+	if r.DeliveredAt != nil {
+		h.DeliveredAt = *r.DeliveredAt
 	}
 	if len(r.SourceRanges) > 0 {
 		_ = json.Unmarshal(r.SourceRanges, &h.SourceRanges)

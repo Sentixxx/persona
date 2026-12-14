@@ -135,6 +135,32 @@ func setupHandoffFixture(t *testing.T, store Store, srcLauncher, srcAgent, srcPe
 	return e, todoNow(e.s, todo.ID), brief
 }
 
+func TestTodoContextHandoffDeliveryRoundTrip(t *testing.T) {
+	now := time.Now().UTC()
+	for _, original := range []db.TodoContextHandoffRow{
+		{DeliveryStatus: "pending"},
+		{DeliveryStatus: "accepted", DeliveredAt: &now},
+		{DeliveryStatus: "rejected", DeliveryError: "launcher missing"},
+		{DeliveryStatus: "unknown", DeliveryError: "no receipt"},
+	} {
+		handoff := todoContextHandoffFromRow(original)
+		raw, err := json.Marshal(handoff)
+		if err != nil || !handoff.DeliveryStatus.Valid() || bytes.Contains(raw, []byte(`"delivered_at"`)) != (original.DeliveredAt != nil) {
+			t.Fatalf("encode %+v: %s, %v", original, raw, err)
+		}
+		var decoded TodoContextHandoff
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		row := todoContextHandoffToRow(decoded)
+		if row.DeliveryStatus != original.DeliveryStatus || row.DeliveryError != original.DeliveryError ||
+			(row.DeliveredAt == nil) != (original.DeliveredAt == nil) ||
+			row.DeliveredAt != nil && !row.DeliveredAt.Equal(*original.DeliveredAt) {
+			t.Fatalf("round trip = %+v, want %+v", row, original)
+		}
+	}
+}
+
 // Acceptance Criterion A1:
 // On authorized Claude Code -> Codex and Claude profile -> different profile continuations,
 // the same to-do retains its brief, decisions, and workspace; the new Agent receives the saved
@@ -234,7 +260,7 @@ func TestTodoContextHandoffClaudeToCodexAndProfileSwitch(t *testing.T) {
 			if h.Generator != handoffGeneratorDeterministicV1 || h.Strategy != handoffStrategyFreshFull {
 				t.Fatalf("unexpected generator/strategy: %+v", h)
 			}
-			if h.DeliveryStatus != handoffDeliveryAccepted || h.TargetSession != replacement.SessionID || h.DeliveredAt == nil {
+			if h.DeliveryStatus != handoffDeliveryAccepted || h.TargetSession != replacement.SessionID || h.DeliveredAt.IsZero() {
 				t.Fatalf("delivery not recorded as accepted: %+v", h)
 			}
 			if h.SourceSession != "agent01" || h.SourceLauncher != "claude" || h.TargetLauncher != tc.targetLauncher {
@@ -573,7 +599,7 @@ func TestTodoContextHandoffRejectionIdempotencyConcurrencyUnknownAndGaps(t *test
 			Handoff TodoContextHandoff `json:"handoff"`
 		}
 		_ = json.Unmarshal(w.Body.Bytes(), &rejected)
-		if rejected.Handoff.DeliveryStatus != handoffDeliveryRejected || !strings.Contains(rejected.Handoff.DeliveryError, "codex is missing") {
+		if rejected.Handoff.DeliveryStatus != handoffDeliveryRejected || !strings.Contains(string(rejected.Handoff.DeliveryError), "codex is missing") {
 			t.Fatalf("rejected handoff metadata mismatch: %+v", rejected.Handoff)
 		}
 		// To-do stays open and recoverable with brief and historical link preserved.
@@ -1342,7 +1368,7 @@ func TestTodoContextHandoffSnapshotIsCommittedBeforeStop(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
-	if seen == nil || seen.ID != result.Handoff.ID || seen.DeliveryStatus != handoffDeliveryPending ||
+	if seen == nil || seen.ID != result.Handoff.ID || seen.DeliveryStatus != string(handoffDeliveryPending) ||
 		seen.BriefRevision != handoffBriefRevision(&brief) || seen.SupersedesID != prior.ID ||
 		seen.Summary != result.Handoff.Summary || !strings.Contains(seen.Summary, "pre-stop failure") ||
 		strings.Contains(seen.Summary, "post-stop failure") {
@@ -1413,7 +1439,7 @@ func (f *failingHandoffStore) UpdateTodoContextHandoffDelivery(_ context.Context
 	r.DeliveryStatus = deliveryStatus
 	r.DeliveryError = deliveryError
 	r.UpdatedAt = at
-	if deliveryStatus == handoffDeliveryAccepted && r.DeliveredAt == nil {
+	if deliveryStatus == string(handoffDeliveryAccepted) && r.DeliveredAt == nil {
 		r.DeliveredAt = &at
 	}
 	f.rows[id] = r
