@@ -38,17 +38,19 @@ func TestTerminalCodexAnswerQueue(t *testing.T) {
 					t.Fatalf("submit %s = %d %s, want queued", answer, code, body)
 				}
 			}
-			waitForCondition(t, 4*time.Second, "the busy answer attempt", func() bool {
+			attempts := func() int {
 				node.mu.Lock()
 				defer node.mu.Unlock()
-				return len(node.answers) >= 1
-			})
+				return len(node.answers)
+			}
+			waitForCondition(t, 4*time.Second, "the busy answer attempt", func() bool { return attempts() >= 1 })
 			if current, ok := s.pendingIx(ix.ID); !ok || current.AnswerDelivery != proto.AnswerQueued {
 				t.Fatalf("question should remain pending: %+v", current)
 			}
 			listCodex(s) // the inventory withdrawal can race the answer receipt
-			if _, ok := s.pendingIx(ix.ID); !ok {
-				t.Fatal("inventory withdrawal closed the question before its answer was confirmed")
+			waitForCondition(t, 500*time.Millisecond, "the immediate inventory recheck", func() bool { return attempts() == 2 })
+			if current, ok := s.pendingIx(ix.ID); !ok || current.AnswerDelivery != proto.AnswerQueued {
+				t.Fatal("inventory withdrawal did not keep the queued question pending")
 			}
 			node.mu.Lock()
 			switch finish {
@@ -80,8 +82,8 @@ func TestTerminalCodexAnswerQueue(t *testing.T) {
 			}
 			node.mu.Lock()
 			defer node.mu.Unlock()
-			if len(node.answers) != 2 {
-				t.Fatalf("expected one busy probe and one delivery attempt, got %d", len(node.answers))
+			if len(node.answers) != 3 {
+				t.Fatalf("expected a busy probe, a recheck and a delivery attempt, got %d", len(node.answers))
 			}
 			for _, req := range node.answers {
 				res, _ := json.Marshal(req["resolution"])
