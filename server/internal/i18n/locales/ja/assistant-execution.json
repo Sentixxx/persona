@@ -2,7 +2,7 @@
   "reason_runtime_unknown": "ランタイム「{runtime}」は不明です。",
   "reason_channel_unknown": "チャネル「{channel}」は不明です。",
   "reason_no_common_protocol": "「{runtime}」は {needs} で通信しますが、チャネル「{channel}」は {offers} しか提供しないため接続できません。",
-  "reason_model_not_offered": "チャネル「{channel}」はモデル {model} を提供していません。",
+  "reason_model_not_offered": "モデルの入口「{channel}」はモデル「{model}」を提供していません。",
   "reason_machine_unknown": "コンピュータ {machine} は不明です。",
   "reason_runtime_not_ready": "{machine} にはまだ「{runtime}」が用意されていません。",
   "reason_channel_not_ready": "{machine} には「{runtime}」用のこのサインインやランチャーがありません。",

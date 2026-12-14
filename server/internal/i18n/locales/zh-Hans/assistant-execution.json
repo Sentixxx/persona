@@ -2,7 +2,7 @@
   "reason_runtime_unknown": "不认识运行时「{runtime}」。",
   "reason_channel_unknown": "不认识渠道「{channel}」。",
   "reason_no_common_protocol": "「{runtime}」用 {needs} 通信，渠道「{channel}」只提供 {offers}，两者接不上。",
-  "reason_model_not_offered": "渠道「{channel}」不提供模型 {model}。",
+  "reason_model_not_offered": "模型入口「{channel}」不提供模型「{model}」。",
   "reason_machine_unknown": "不认识电脑 {machine}。",
   "reason_runtime_not_ready": "{machine} 上还没装好「{runtime}」。",
   "reason_channel_not_ready": "{machine} 上没有「{runtime}」可用的这个登录或启动器。",
