@@ -1018,7 +1018,8 @@ func (d *Devices) summaryOf(m *Machine) Summary {
 	s := Summary{ID: m.cfg.ID, Name: m.name(), Kind: m.cfg.Kind, SSHHost: m.cfg.SSHHost, Home: m.info.Home,
 		HomeReal: m.info.HomeReal, DataDir: m.info.DataDir, Executable: m.info.Executable,
 		Online:                m.online || m.warmLocked(time.Now()),
-		WebBundleReviewModels: m.online && m.info.Protocol > 0 && slices.Contains(m.info.Capabilities, nodeproto.WebBundleReviewModels)}
+		WebBundleReviewModels: m.online && m.info.Protocol > 0 && slices.Contains(m.info.Capabilities, nodeproto.WebBundleReviewModels),
+		GoalSync:              m.online && m.info.Protocol > 0 && slices.Contains(m.info.Capabilities, nodeproto.GoalSync)}
 	m.mu.Unlock()
 	s.Reachable = m.reachable()
 	return s
@@ -1125,6 +1126,7 @@ type Summary struct {
 	Executable            string
 	Online, Reachable     bool
 	WebBundleReviewModels bool
+	GoalSync              bool
 }
 
 // Shown is how a machine's sessions are shown now, for a reader that takes them as the computer's word (the assistant's

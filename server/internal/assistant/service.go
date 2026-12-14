@@ -114,8 +114,10 @@ type Options struct {
 
 // Service is the assistant. It implements Handler.
 type Service struct {
-	toolVisibility   toolVisibilityBook
-	blockerReconcile todoBlockerReconciler
+	toolVisibility        toolVisibilityBook
+	goalSync              goalSyncBook
+	goalSyncReportFailure func(Todo, SessionRef, string)
+	blockerReconcile      todoBlockerReconciler
 	// modules are the feature modules loaded (modules.go); nil, none.
 	modules *kernel.Kernel
 	// moduleSwitch is the same list as the provider seams read it (moduleswitch): recording's and Lark's layers.

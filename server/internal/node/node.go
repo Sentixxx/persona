@@ -61,6 +61,7 @@ type Node struct {
 	managerNetTunnel      atomic.Bool
 	managerRouteLeases    atomic.Bool
 	managerGoalWait       atomic.Bool // the manager answers structured goal wait queries
+	managerGoalSync       atomic.Bool
 	routeFences           routeFenceState
 	netTunnels            netTunnelState
 
@@ -312,6 +313,7 @@ type Node struct {
 	kept            map[string]bool   // sessions always listed (node.configure keep_sessions)
 	forked          map[string]bool   // sessions "Branch to new chat" made (fork.go): listed however short they are
 	roundForks      map[string]string // forked background supervision round session id -> base supervisor id (assistant_round.go)
+	goalSync        codexGoalSyncBook
 	// ccPlugins: Persona's Claude Code plugin in the sessions outside Persona's terminals that loaded it (ccplugin.go).
 	ccPlugins ccPluginRegistry
 	// uncertainResumes: resumes whose outcome was uncertain, which the assistant's next resume waits out
@@ -1727,6 +1729,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 				n.managerNetTunnel.Store(slices.Contains(q.ManagerFeatures, nodeproto.NetTunnel))
 				n.managerRouteLeases.Store(slices.Contains(q.ManagerFeatures, nodeproto.SessionRouteLeases))
 				n.managerGoalWait.Store(slices.Contains(q.ManagerFeatures, assistantwire.NodeGoalWait))
+				n.managerGoalSync.Store(slices.Contains(q.ManagerFeatures, assistantwire.ManagerFeatureGoalSync))
 			})
 			if q.RouteEpochPrefix != "" {
 				n.noteRouteEpochPrefix(q.RouteEpochPrefix)

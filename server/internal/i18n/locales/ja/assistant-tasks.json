@@ -1,4 +1,5 @@
 {
+  "codex_goal_sync_failed": "Persona はこの Codex ゴールを自動で一時停止または再開できませんでした。同じタスク状態では再試行しません。Codex ターミナルでゴールを確認してください。原因：{reason}",
   "result_waiting": "結果が出ました。エージェントにメッセージを送ったばかりなので、結果は後ほど届きます。",
   "result_owner_only": "タスクの結果を送信できるのはオーナーだけです。",
   "result_id_required": "現在の結果を選んでください。",

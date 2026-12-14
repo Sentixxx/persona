@@ -213,6 +213,8 @@ type codexGoalPause struct {
 	Offset      int64  `json:"offset,omitempty"`
 	Digest      string `json:"digest,omitempty"`
 	Structured  bool   `json:"structured,omitempty"`
+	Generation  string `json:"generation,omitempty"`
+	RPCUpdated  int64  `json:"rpc_updated,omitempty"`
 }
 
 // begin claims a look at session id's rollout: false when it has not changed since the last look or a look is running.
@@ -374,7 +376,7 @@ func (n *Node) saveCodexGoalPause(id string, next codexGoalPause) {
 		st.CodexGoalPause = &next
 		return true
 	}
-	if next.Digest != "" {
+	if next.Digest != "" || next.RPCUpdated != 0 {
 		n.state.updateOrCreate(id, sessionState{Launcher: "codex", ExternalResume: true}, change)
 	} else {
 		n.state.update(id, change)
