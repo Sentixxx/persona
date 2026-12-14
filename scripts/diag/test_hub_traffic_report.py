@@ -143,7 +143,9 @@ class TrafficReportTests(unittest.TestCase):
                             f"count={count} body_bytes={size} max_body_bytes={size} elapsed_ms={count}"})
                 for device, count, size in ((identity, 2, 8), ("fedcba9876543210", 3, 12), (identity, 4, 9))
             ))
-            (root / "journal.jsonl").write_text("\n".join(events) + "\n")
+            broken = events[1].encode().replace(b"count=2", b"count=100 note=\xff")
+            lines = [events[0].encode(), events[1].encode(), broken, *(event.encode() for event in events[2:])]
+            (root / "journal.jsonl").write_bytes(b"\n".join(lines) + b"\n")
             command = [sys.executable, "-I", str(HERE / "hub_traffic_report.py"),
                        "--since", "2026-01-01T00:00:00Z", "--until", "2026-01-02T00:00:00Z",
                        "--journal-file", str(root / "journal.jsonl"), "--connections-file", str(root / "connections.json"),

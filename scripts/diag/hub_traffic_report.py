@@ -41,6 +41,8 @@ def rows(stream, since, until):
     allowed = route_templates()
     for line in stream:
         try:
+            if isinstance(line, bytes):
+                line = line.decode("utf-8")
             entry = json.loads(line)
             if not isinstance(entry, dict):
                 continue
@@ -185,7 +187,7 @@ def main():
         if not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{16}", identity):
             raise ValueError("identity file must contain a 16-hex anonymous identity, not a token")
     if args.journal_file:
-        with Path(args.journal_file).open() as stream:
+        with Path(args.journal_file).open("rb") as stream:
             all_clients, target = aggregate(rows(stream, since, until), identity)
     else:
         unit = args.unit
