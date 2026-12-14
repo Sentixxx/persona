@@ -33,6 +33,8 @@
   "err_no_provider": "このプロバイダーはありません",
   "err_all_offline": "このランチャーがあるコンピューターがすべてオフラインのため、モデルを一覧できません",
   "no_gateway": "このランチャーにはゲートウェイのアドレスがありません（デフォルトの公式APIを使っています）",
+  "quota_machine_offline": "このランチャーを読み取るコンピューターがオフラインです",
+  "quota_read_failed": "このゲートウェイの利用上限を確認できませんでした",
   "quota_node_outdated": "{name} の Persona が古いため、アップデートするまで利用枠を確認できません",
   "err_effort_default": "デフォルトの思考の強さ{effort}はサポートされていません（{levels}のいずれかにしてください）",
   "err_effort_model": "モデル{model}の思考の強さ{effort}はサポートされていません（{levels}のいずれかにしてください）",

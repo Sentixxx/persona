@@ -33,6 +33,8 @@
   "err_no_provider": "没有这个供应商",
   "err_all_offline": "有这个启动器的电脑都不在线，列不出模型",
   "no_gateway": "这个启动器没有设网关地址（用的是默认的官方接口）",
+  "quota_machine_offline": "读取这个启动器的电脑不在线",
+  "quota_read_failed": "无法读取此网关的用量限额",
   "quota_node_outdated": "{name} 上的 Persona 太旧：更新后才能查额度",
   "err_effort_default": "默认的思考档位 {effort} 不支持（只能是 {levels}）",
   "err_effort_model": "模型 {model} 的思考档位 {effort} 不支持（只能是 {levels}）",

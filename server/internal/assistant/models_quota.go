@@ -1,9 +1,11 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/quota"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"golang.org/x/sync/singleflight"
 )
 
 // A launcher's quota at its gateway (docs/integrations/launchers.md "Quota"): GET /api/v1/launchers/{name}/quota. Which gateway and
@@ -30,8 +33,9 @@ type quotaEntry struct {
 }
 
 type quotaCache struct {
-	mu sync.Mutex
-	m  map[string]quotaEntry
+	mu        sync.Mutex
+	m         map[string]quotaEntry
+	listReads singleflight.Group
 }
 
 func (c *quotaCache) get(name string) (quotaEntry, bool) {
@@ -101,6 +105,7 @@ func (s *Service) launcherQuota(ctx context.Context, name, machine string, refre
 }
 
 func (s *Service) launcherQuotaRoutes() {
+	s.launcherQuotasRoute()
 	s.handle("GET /api/v1/launchers/{name}/quota", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 		defer cancel()
@@ -118,5 +123,164 @@ func (s *Service) launcherQuotaRoutes() {
 			out["quota"] = e.report
 		}
 		apierr.WriteJSON(w, out)
+	})
+}
+
+// Every gateway's quota together (#29464, docs/integrations/launchers.md "Quota"): GET /api/v1/launchers/quotas, what
+// the Resources page lists as its gateway quotas. Each launcher with a gateway address is read as
+// GET /api/v1/launchers/{name}/quota reads it (LauncherQuota, through the same one-minute cache), and the launchers
+// that share a gateway and a key name are one entry, so a client draws the list without asking per launcher or
+// merging anything itself. A launcher no quota extension knows, or with no gateway, is left out; one that could not be
+// read is an entry with why, in the request's language.
+
+// quotaListReads is how many launchers are read at once: each may wait on its gateway.
+const quotaListReads = 4
+
+var errQuotaMachineOffline = i18n.Err("assistant-models_launchers.quota_machine_offline")
+var errQuotaRead = i18n.Err("assistant-models_launchers.quota_read_failed")
+
+// gatewayQuotaLauncher is a launcher of an entry: its name and the name shown for it ("" shows Name).
+type gatewayQuotaLauncher struct {
+	Name        string `json:"name"`
+	DisplayName string `json:"display_name,omitempty"`
+}
+
+// gatewayQuota is one entry of the list: a gateway and key with its report, or a launcher that could not be read with
+// the reason (Error, no report).
+type gatewayQuota struct {
+	Launchers []gatewayQuotaLauncher `json:"launchers"`
+	Machine   string                 `json:"machine,omitempty"`
+	CheckedAt time.Time              `json:"checked_at"`
+	Quota     *quota.Report          `json:"quota,omitempty"`
+	Error     string                 `json:"error,omitempty"`
+}
+
+// quotaRead is one launcher's read: its entry (nil when there is nothing to list) and the key that merges it.
+type quotaRead struct {
+	key   string
+	entry *gatewayQuota
+}
+
+// launcherQuotas reads every launcher with a gateway (at most quotaListReads at a time) and merges them by gateway and
+// key name; lang is the language the reasons are written in.
+func (s *Service) launcherQuotas(ctx context.Context, lang i18n.Lang) []gatewayQuota {
+	stored := s.storedLaunchers(ctx)
+	views := s.launcherViewsFrom(ctx, s.zshrcLaunchers(ctx, false), stored)
+	return s.readLauncherQuotas(ctx, lang, views, stored)
+}
+
+func (s *Service) readLauncherQuotas(ctx context.Context, lang i18n.Lang, views []LauncherView, stored []storedLauncher) []gatewayQuota {
+	channels := make(map[string]string)
+	for _, launcher := range stored {
+		if launcher.channelAlias != "" {
+			channels[launcher.Name] = launcher.channelAlias
+		}
+	}
+	shared := make(map[[2]string]int)
+	var groups [][]int
+	for index, view := range views {
+		if view.BaseURL == "" {
+			continue
+		}
+		if channel := channels[view.Name]; channel != "" {
+			key := [2]string{channel, view.BaseURL}
+			if group, ok := shared[key]; ok {
+				groups[group] = append(groups[group], index)
+				continue
+			}
+			shared[key] = len(groups)
+		}
+		groups = append(groups, []int{index})
+	}
+	reads := make([]quotaRead, len(views))
+	slots := make(chan struct{}, quotaListReads)
+	var wg sync.WaitGroup
+	for _, group := range groups {
+		slots <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-slots }()
+			name := views[group[0]].Name
+			value, err, _ := s.models.quotas.listReads.Do(name, func() (any, error) {
+				if ctx.Err() != nil {
+					return quotaEntry{}, ctx.Err()
+				}
+				return s.launcherQuota(ctx, name, "", false)
+			})
+			for _, index := range group {
+				reads[index] = gatewayQuotaResult(views[index], lang, value.(quotaEntry), err)
+			}
+		}()
+	}
+	wg.Wait()
+	out := []gatewayQuota{}
+	at := map[string]int{}
+	for _, r := range reads {
+		if r.entry == nil {
+			continue
+		}
+		if i, ok := at[r.key]; ok {
+			out[i].Launchers = append(out[i].Launchers, r.entry.Launchers...)
+			continue
+		}
+		at[r.key] = len(out)
+		out = append(out, *r.entry)
+	}
+	// the gateways by name and key, then the ones that could not be read
+	slices.SortStableFunc(out, func(a, b gatewayQuota) int {
+		if (a.Quota == nil) != (b.Quota == nil) {
+			if a.Quota == nil {
+				return 1
+			}
+			return -1
+		}
+		if a.Quota == nil {
+			return cmp.Compare(a.Launchers[0].Name, b.Launchers[0].Name)
+		}
+		return cmp.Or(cmp.Compare(cmp.Or(a.Quota.GatewayName, a.Quota.Gateway), cmp.Or(b.Quota.GatewayName, b.Quota.Gateway)),
+			cmp.Compare(a.Quota.KeyName, b.Quota.KeyName))
+	})
+	return out
+}
+
+// gatewayQuotaResult describes one launcher. Its entry merges with others of the same gateway and key name; a report with
+// no key name, and a failure, stay the launcher's own.
+func gatewayQuotaResult(v LauncherView, lang i18n.Lang, e quotaEntry, err error) quotaRead {
+	who := []gatewayQuotaLauncher{{Name: v.Name, DisplayName: v.DisplayName}}
+	fail := func(cause error) quotaRead {
+		return quotaRead{key: "\x00" + v.Name, entry: &gatewayQuota{Launchers: who, CheckedAt: time.Now().UTC(), Error: i18n.Localize(cause, lang)}}
+	}
+	switch {
+	case errors.Is(err, errNoLauncher):
+		return quotaRead{}
+	case errors.Is(err, apierr.ErrOffline):
+		return fail(errQuotaMachineOffline)
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		return fail(i18n.Err("http-status.timeout"))
+	case err != nil:
+		return fail(errQuotaRead)
+	case e.cause != nil && (errors.Is(e.cause, errNoGateway) || strings.Contains(e.cause.Error(), errUnsupported.Error())):
+		return quotaRead{} // no quota extension reads this gateway: nothing to list
+	case e.cause != nil:
+		r := fail(errQuotaRead)
+		r.entry.Machine, r.entry.CheckedAt = e.machine, e.at.UTC()
+		return r
+	}
+	report := e.report
+	key := "\x00" + v.Name
+	if report.Gateway != "" && report.KeyName != "" {
+		key = report.Gateway + "\x00" + report.KeyName
+	}
+	return quotaRead{key: key, entry: &gatewayQuota{Launchers: who, Machine: e.machine, CheckedAt: e.at.UTC(), Quota: &report}}
+}
+
+// launcherQuotasRoute is GET /api/v1/launchers/quotas: {"gateways": [...]}, an empty list with no gateway to read;
+// LauncherQuotaRoutes registers it beside the one launcher's route.
+func (s *Service) launcherQuotasRoute() {
+	s.handle("GET /api/v1/launchers/quotas", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+		defer cancel()
+		apierr.WriteJSON(w, map[string]any{"gateways": s.launcherQuotas(ctx, s.requestCtxLang(r.Context()))})
 	})
 }

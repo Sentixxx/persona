@@ -33,6 +33,8 @@
   "err_no_provider": "No such provider",
   "err_all_offline": "No computer with this launcher is online, so its models can’t be listed",
   "no_gateway": "This launcher has no gateway address (it uses the default official API)",
+  "quota_machine_offline": "The computer that reads this launcher is offline",
+  "quota_read_failed": "Couldn’t read this gateway’s usage limits",
   "quota_node_outdated": "Persona on {name} is too old. Update it to check usage limits",
   "err_effort_default": "Default thinking effort {effort} isn’t supported (use {levels})",
   "err_effort_model": "Thinking effort {effort} of model {model} isn’t supported (use {levels})",

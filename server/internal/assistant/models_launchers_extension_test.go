@@ -274,6 +274,7 @@ func TestLauncherRoutesNeedTheNamedScope(t *testing.T) {
 	fullOnly := []string{
 		"GET /api/v1/launchers/{name}",
 		"GET /api/v1/launchers/{name}/quota",
+		"GET /api/v1/launchers/quotas",
 		"GET /api/v1/launchers/{name}/uses",
 		"GET /api/v1/launchers/health",
 		"GET /api/v1/machines/{mid}/launchers",
