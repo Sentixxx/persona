@@ -165,6 +165,23 @@ export interface UsageHours {
   agents?: UsageAgentShare[];
   total: Omit<UsageDay, "date">;
   stored?: boolean;
+  /** Today against a usual day (#21788): absent from an older hub, without stored history, or with nothing used in the
+   *  7 days before today. */
+  pace?: UsagePace;
+}
+
+/** Today's tokens against the average of the 7 days before today in the user's zone (docs/server/machines.md "Token
+ *  usage history"), every kind as today's tokens. */
+export interface UsagePace {
+  /** Today so far. */
+  today: number;
+  /** The days before's average up to this time of day, whole, and in each hour on the clock (24). */
+  usual_by_now: number;
+  usual_day: number;
+  usual_hours: number[];
+  /** Today's and the days before's average after this time of day. */
+  projected: number;
+  days: number;
 }
 
 /** The last `days` days (1–7) by the hour, oldest first, the last the hour under way. */

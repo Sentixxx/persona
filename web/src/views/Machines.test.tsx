@@ -87,16 +87,18 @@ describe("Machines", () => {
     }];
     act(() => root.render(<Machines onToggleSidebar={() => {}} />));
     await flush();
-    const views = [...host.querySelectorAll<HTMLButtonElement>('[role="radiogroup"] [role="radio"]')];
+    const views = [...host.querySelectorAll<HTMLButtonElement>('#resources-computers [role="radiogroup"] [role="radio"]')];
     const tokens = () => host.querySelector('[data-testid="machines-tokens"]');
     const hint = t("machines.refresh_interval", { seconds: 10 });
     expect(views[0]?.textContent).toBe(t("machines.view_cards"));
     expect(views.at(-1)?.textContent).toBe(t("resources.assistant_resources"));
     expect(tokens()).not.toBeNull();
+    expect(host.querySelector("[data-resources-summary]")).not.toBeNull();
     expect(host.textContent).toContain(hint);
     for (const view of views.slice(1)) {
       await act(async () => view.click());
       expect(Boolean(tokens())).toBe(view.textContent === t("machines.view_capabilities"));
+      expect(host.querySelector("[data-resources-summary]")).not.toBeNull();
       expect(host.textContent).not.toContain(hint);
     }
     await flush();
@@ -299,7 +301,7 @@ describe("Machines", () => {
 
   // #3578: on a phone the card's "Details" link alone was a 48 × 17 target; a tap anywhere on the card opens the machine.
   const click = (el: Element) => act(() => void el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })));
-  const card = () => host.querySelector("section")!;
+  const card = () => host.querySelector("[data-machine-card]")!;
 
   it("opens the machine from a tap on the card's blank space", async () => {
     fake.machines = [{ id: "mac", name: "电脑 A", online: true }];
@@ -674,7 +676,7 @@ describe("Machines battery and temperature", () => {
     };
     act(() => root.render(<Machines onToggleSidebar={() => {}} />));
     await flush();
-    const cards = [...host.querySelectorAll("section")];
+    const cards = [...host.querySelectorAll("[data-machine-card]")];
     expect(cards.length).toBe(2);
     const laptopBattery = cards[0].querySelector('[data-testid="metric-battery"]');
     const laptopTemp = cards[0].querySelector('[data-testid="metric-temp"]');
@@ -705,7 +707,7 @@ describe("Machines co-located managers (#14964)", () => {
     ];
     act(() => root.render(<Machines onToggleSidebar={() => {}} />));
     await flush();
-    const cardOf = (name: string) => [...host.querySelectorAll("section")].find((s) => s.querySelector("h2")?.textContent === name)!;
+    const cardOf = (name: string) => [...host.querySelectorAll("[data-machine-card]")].find((s) => s.querySelector("h2")?.textContent === name)!;
 
     const workBadge = cardOf("Work Box").querySelector('[data-hosted-manager="m-1"]');
     expect(workBadge?.getAttribute("data-manager-state")).toBe("online");

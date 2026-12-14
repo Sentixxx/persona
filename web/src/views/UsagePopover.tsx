@@ -1002,6 +1002,7 @@ function ProviderCard({
  *  so desktop conversations stay unobstructed and "Set up with assistant" populates the composer right beside it. */
 export function UsagePanel({
   onClose,
+  inPage,
   accounts: controlledAccounts,
   unconnected: controlledUnconnected,
   now: fixed,
@@ -1011,6 +1012,7 @@ export function UsagePanel({
   defaultUnconnectedOpen,
 }: {
   onClose: () => void;
+  inPage?: boolean;
   accounts?: UsageAccount[];
   unconnected?: readonly UnconnectedProvider[];
   now?: number;
@@ -1108,25 +1110,26 @@ export function UsagePanel({
   };
 
   const effectiveViewMode: UsageViewMode = accounts.length > 0 ? viewMode : "cards";
+  const actions = (
+    <div className="flex flex-wrap items-center justify-end gap-1.5">
+      {hasAnyScaleData && <UsageScaleToggle scale={percentScale} onPick={pickPercentScale} />}
+      {accounts.length > 0 && <UsageViewToggle viewMode={viewMode} onPick={pickViewMode} />}
+    </div>
+  );
 
   return (
-    <div data-usage-panel data-view={effectiveViewMode} data-scale={percentScale} className="flex min-h-0 flex-1 flex-col bg-surface">
+    <div data-usage-panel data-view={effectiveViewMode} data-scale={percentScale} data-in-page={inPage || undefined} className={inPage ? undefined : "flex min-h-0 flex-1 flex-col bg-surface"}>
       {controlledUnconnected === undefined && (
         <UsageUnconnectedLoader accounts={controlledAccounts ?? storeAccounts} onChange={setLoadedUnconnected} />
       )}
-      <PanelHeader
+      {inPage ? actions : <PanelHeader
         icon="activity"
         title={tr("usage.title")}
         subtitle={hasAnyWindows ? sortSubtitle : (!accounts.length && unconnected.length > 0 ? tr("usage.unconnected_title") : undefined)}
-        actions={
-          <div className="flex flex-wrap items-center justify-end gap-1.5">
-            {hasAnyScaleData && <UsageScaleToggle scale={percentScale} onPick={pickPercentScale} />}
-            {accounts.length > 0 && <UsageViewToggle viewMode={viewMode} onPick={pickViewMode} />}
-          </div>
-        }
+        actions={actions}
         onClose={onClose}
-      />
-      <div data-usage-panel-body className="@container min-h-0 flex-1 overflow-y-auto p-3">
+      />}
+      <div data-usage-panel-body className={inPage ? "@container" : "@container min-h-0 flex-1 overflow-y-auto p-3"}>
         <div className="flex flex-col gap-2.5">
           {pinnedIds.length > 0 && (accounts.length > 0 || unconnected.length > 0) && (
             <div data-usage-pinned-bar className="flex items-center justify-between gap-2 border-b border-line pb-2 text-submeta">

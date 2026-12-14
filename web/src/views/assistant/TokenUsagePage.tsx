@@ -1,10 +1,10 @@
-// Token usage (#10042, the iPhone's TokenUsagePage; docs/web/web.md): what the token calendar's line opens, in a
-// dialog (a sheet on a phone; TokenCalendar.tsx). Today's, the last 7 and the last 30 days' tokens; the calendar again
+// Token usage (#10042, the iPhone's TokenUsagePage; docs/web/web.md): the Resources page's token section (#21789,
+// machines/TokenSection.tsx; the token calendar's line opens it). Today's, the last 7 and the last 30 days' tokens; the calendar again
 // (only a picked day's line over it); the last 7 days by the hour; by computer, by agent and by kind over those 7
 // days; the line that says what the count is: input, output, cache write and cache read added up, the same count as
 // today's tokens on the Machines page; under the totals, by project (#16530, TokenProjects.tsx), whose picked project
 // replaces the page. Read when it opens and when the tab comes back to the front, never on a timer.
-// In the calendar's lazy chunk (no route and no chunk of its own: the first screen has no room for either); its strings
+// Each section says where it goes on the page's wide layout (`data-tu`, machines/ResourcesSummary.css); its strings
 // are the calendar's namespace.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatDate, formatNumber, t } from "../../i18n";
@@ -76,9 +76,10 @@ function useUsage(): { days: UsageDays | null; hours: UsageHours | null; project
   return { days, hours, projects, failed };
 }
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+/** area: where the section goes on the Resources page's wide layout (ResourcesSummary.css, `data-tu`). */
+function Section({ title, area, children }: { title: string; area: string; children: React.ReactNode }) {
   return (
-    <section className="mt-5">
+    <section className="mt-5" data-tu={area}>
       <h2 className="mb-1.5 px-1 text-label font-medium text-ink-3">{title}</h2>
       <div className="rounded-card bg-surface px-4 py-3 shadow-card">{children}</div>
     </section>
@@ -251,7 +252,7 @@ export default function TokenUsage({ project, onProject }: { project?: UsageProj
     <div ref={top} data-token-usage-page>
           {days && (
             <>
-              <div className="grid grid-cols-3 gap-3 rounded-card bg-surface px-4 py-3 shadow-card">
+              <div className="grid grid-cols-3 gap-3 rounded-card bg-surface px-4 py-3 shadow-card" data-tu="tiles">
                 {(
                   [
                     ["today", 1],
@@ -265,8 +266,8 @@ export default function TokenUsage({ project, onProject }: { project?: UsageProj
                   </div>
                 ))}
               </div>
-              {projects && onProject && <ProjectsSection data={projects} range={range} onRange={setRange} onOpen={onProject} />}
-              <Section title={t("tokencalendar.each_day")}>
+              {projects && onProject && <div data-tu="projects"><ProjectsSection data={projects} range={range} onRange={setRange} onOpen={onProject} /></div>}
+              <Section title={t("tokencalendar.each_day")} area="days">
                 <TokenCalendar days={days} page />
                 <Legend />
               </Section>
@@ -274,11 +275,11 @@ export default function TokenUsage({ project, onProject }: { project?: UsageProj
           )}
           {hours && (
             <>
-              <Section title={t("tokencalendar.by_hour")}>
+              <Section title={t("tokencalendar.by_hour")} area="hours">
                 <HourGrid hours={hours} />
               </Section>
               {machines.length > 0 && (
-                <Section title={t("tokencalendar.by_computer")}>
+                <Section title={t("tokencalendar.by_computer")} area="computers">
                   <Shares
                     rows={machines.map((m) => ({
                       key: m.id,
@@ -289,14 +290,14 @@ export default function TokenUsage({ project, onProject }: { project?: UsageProj
                 </Section>
               )}
               {agents.length > 0 && (
-                <Section title={t("tokencalendar.by_agent")}>
+                <Section title={t("tokencalendar.by_agent")} area="agents">
                   <Shares rows={agents.map((a) => ({ key: a.agent || "-", name: agentRowName(a), total: dayTotal({ ...a, date: "" }) }))} />
                 </Section>
               )}
-              <Section title={t("tokencalendar.by_kind")}>
+              <Section title={t("tokencalendar.by_kind")} area="kinds">
                 <Kinds total={hours.total} />
               </Section>
-              <p className="mt-3 px-1 text-label text-ink-3">{t("tokencalendar.count_note")}</p>
+              <p className="mt-3 px-1 text-label text-ink-3" data-tu="note">{t("tokencalendar.count_note")}</p>
             </>
           )}
           {!days && !hours && (failed ? <p className="py-10 text-center text-meta text-ink-3">{t("tokencalendar.failed")}</p> : <Loading />)}
