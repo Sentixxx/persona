@@ -18,6 +18,66 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+type historyPageStore struct {
+	conversationHistoryStore
+	rows []conversationlog.Item
+}
+
+func (store historyPageStore) ConversationItems(context.Context, string, string, string, int, int, int, bool) ([]conversationlog.Item, error) {
+	return store.rows, nil
+}
+
+func TestHistoryPagePartialTracksCoverage(t *testing.T) {
+	end := 2
+	for _, payload := range []struct {
+		name       string
+		text       string
+		incomplete bool
+		fullSize   int
+	}{
+		{name: "complete", text: "tool output"},
+		{name: "truncated", text: "bounded preview", incomplete: true, fullSize: 100000},
+		{name: "external output", text: "The tool's output was truncated. You can find the full output at /tmp/steps/1/output.txt", incomplete: true},
+	} {
+		for _, coverage := range []struct {
+			name    string
+			from    int
+			tail    *int
+			partial bool
+		}{
+			{name: "complete coverage", tail: &end},
+			{name: "missing coverage", from: 1, tail: &end, partial: true},
+			{name: "unknown tail", partial: true},
+		} {
+			t.Run(payload.name+"/"+coverage.name, func(t *testing.T) {
+				var span conversationlog.Range
+				span.From, span.Through = coverage.from, end
+				history := &db.ConversationHistory{MachineID: "m1", SessionID: "s1", History: "h1", TailSeq: coverage.tail,
+					Coverage: []conversationlog.Range{span}}
+				row, err := conversationlog.Bound(proto.Item{ID: "tool-1", Seq: end, Kind: proto.KindToolResult, Text: payload.text, FullSize: payload.fullSize})
+				if err != nil {
+					t.Fatal(err)
+				}
+				store := historyPageStore{rows: []conversationlog.Item{row}}
+				raw, ok := new(Service).historyPage(t.Context(), store, history, historyParams{LazyImages: true}, true, true)
+				var page historyPage
+				if !ok || json.Unmarshal(raw, &page) != nil || page.Partial != coverage.partial || page.Fallback || len(page.Items) != 1 {
+					t.Fatalf("page partial should reflect coverage only: %s", raw)
+				}
+				item := page.Items[0]
+				if payload.incomplete {
+					if item.Stored == nil || item.Stored.Complete || item.Stored.SourceBytes != row.SourceBytes ||
+						item.Stored.MachineID != "m1" || item.Stored.SessionID != "s1" || item.Stored.History != "h1" || item.Stored.ItemID != "tool-1" || item.FullSize < len(payload.text) {
+						t.Fatalf("missing per-item truncation metadata: %+v", item)
+					}
+				} else if item.Stored != nil {
+					t.Fatalf("complete item has a stored reference: %+v", item)
+				}
+			})
+		}
+	}
+}
+
 // historyRuntime is a fake normalized runtime. No CLI or model process is started.
 type historyRuntime struct {
 	mu      sync.Mutex
@@ -1280,7 +1340,7 @@ func TestDurableHistoryOnlineSourceFailureRejectsStaleOrDirtyFallback(t *testing
 		}
 	})
 
-	t.Run("fresh durable page with a clipped item is partial without fallback", func(t *testing.T) {
+	t.Run("fresh durable page with a clipped item has complete coverage", func(t *testing.T) {
 		s, f, st := setup(t)
 		f.setSessions("server", proto.Session{SessionID: "main-chat", Assistant: true, Rev: 100})
 		f.answerNode(DeviceSessionItems, func(_ string, _ json.RawMessage) (any, error) {
@@ -1299,8 +1359,8 @@ func TestDurableHistoryOnlineSourceFailureRejectsStaleOrDirtyFallback(t *testing
 		}
 
 		p := readHistory(t, s, "main-chat", map[string]any{"turns": 1, "lazy_images": true})
-		if !p.Partial || p.Fallback || len(p.Items) != 2 || p.Items[1].Stored == nil || p.Items[1].Stored.Complete {
-			t.Fatalf("expected fresh partial page with an incomplete item: %+v", p)
+		if p.Partial || p.Fallback || len(p.Items) != 2 || p.Items[1].Stored == nil || p.Items[1].Stored.Complete || p.Items[1].FullSize != 100000 {
+			t.Fatalf("expected complete coverage with an incomplete item: %+v", p)
 		}
 	})
 

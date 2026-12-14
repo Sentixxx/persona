@@ -246,7 +246,7 @@ type historyPage struct {
 	MoreAfter      bool         `json:"more_after,omitempty"`
 	More           bool         `json:"more,omitempty"`
 	StrictRead     bool         `json:"strict_read,omitempty"`
-	// Partial marks missing coverage, incomplete payloads or an uncertain offline end.
+	// Partial marks missing coverage or an uncertain end, not truncated item payloads.
 	Partial bool `json:"partial,omitempty"`
 	// Fallback marks durable history served when the machine is offline or the live source read failed.
 	// The page may lag behind live items.
@@ -632,9 +632,7 @@ func (s *Service) historyPage(ctx context.Context, st conversationHistoryStore, 
 		}
 	}
 	items := make([]proto.Item, 0, len(windowRows))
-	payloadIncomplete := false
 	for _, row := range windowRows {
-		payloadIncomplete = payloadIncomplete || !row.Complete || transcript.IsIncompleteExternalToolRow(row.Item)
 		if !p.LazyImages && row.Item.Image != nil && !row.Complete {
 			return nil, false
 		}
@@ -651,7 +649,7 @@ func (s *Service) historyPage(ctx context.Context, st conversationHistoryStore, 
 	}
 	hasMore := pageFrom > 0
 	answer := historyPage{Items: items, History: h.History, ToSeq: &pageTo,
-		Partial: payloadIncomplete || unknownTail || !conversationlog.Covers(h.Coverage, 0, *h.TailSeq)}
+		Partial: unknownTail || !conversationlog.Covers(h.Coverage, 0, *h.TailSeq)}
 	if newest {
 		answer.HasMore = &hasMore
 	} else {
