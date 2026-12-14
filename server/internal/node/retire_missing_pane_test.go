@@ -19,6 +19,8 @@ type missingPaneHost struct {
 	bareHost
 	host.Organizer
 	layout, afterFailure *host.Layout
+	failAtTail           bool
+	tailReads            int
 	failAtKey            int
 	keyCount, closeCount int
 	failure              error
@@ -32,6 +34,19 @@ func (h *missingPaneHost) Snapshot(context.Context) (*host.Layout, error) {
 		return nil, h.snapshotFailure
 	}
 	return h.layout, nil
+}
+
+func (h *missingPaneHost) Read(ctx context.Context, ref host.PaneRef, opts host.ReadOpts) (string, error) {
+	if opts.Source == "recent" {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.tailReads++
+		if h.failAtTail {
+			h.layout = h.afterFailure
+			return "", h.failure
+		}
+	}
+	return h.bareHost.Read(ctx, ref, opts)
 }
 
 func (h *missingPaneHost) SendKeys(context.Context, host.PaneRef, ...string) error {
@@ -105,8 +120,50 @@ func TestRetirementHandlesMissingHerdrPaneOverRPC(t *testing.T) {
 			}
 			h.mu.Lock()
 			defer h.mu.Unlock()
+			if h.tailReads != 0 {
+				t.Fatalf("read a terminal tail without a node data directory: %d reads", h.tailReads)
+			}
 			if tc.failAtKey > 0 && (h.keyCount != tc.failAtKey || h.closeCount != 0) {
 				t.Fatalf("continued touching a missing pane: keys=%d closes=%d", h.keyCount, h.closeCount)
+			}
+		})
+	}
+}
+
+func TestRetirementConfirmsMissingPaneDuringTailRead(t *testing.T) {
+	for _, name := range []string{"gone", "reused", "snapshot unavailable"} {
+		t.Run(name, func(t *testing.T) {
+			node, terminal, agent := missingPaneNode(t)
+			node.dir = t.TempDir()
+			terminal.failAtTail = true
+			switch name {
+			case "reused":
+				terminal.afterFailure = &host.Layout{Panes: []host.Agent{{PaneID: agent.PaneID}}}
+			case "snapshot unavailable":
+				terminal.afterFailure, terminal.snapshotFailure = nil, context.DeadlineExceeded
+			}
+			result, err := request(t, node, nodeproto.StopIfIdle, map[string]any{
+				"session_id": sidA, "retire": true, "stop_cause": proto.StopTaskCompleted, "close_terminal": true,
+			})
+			switch name {
+			case "gone":
+				if _, live := node.agent(sidA); live || err != nil || result["closed"] != true {
+					t.Fatalf("missing pane was not retired: %v, %v", result, err)
+				}
+			case "reused":
+				if code, _ := refusalOf(t, err); code != "agent_busy" {
+					t.Fatalf("reused pane refusal: %v", err)
+				}
+			case "snapshot unavailable":
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("snapshot error: %v", err)
+				}
+			}
+			if node.stopCause(sidA).AllowsSupervisorResume() {
+				t.Fatal("missing pane granted automatic resume provenance")
+			}
+			if terminal.tailReads != 1 || terminal.keyCount != 0 || terminal.closeCount != 0 {
+				t.Fatalf("unexpected terminal calls: reads=%d keys=%d closes=%d", terminal.tailReads, terminal.keyCount, terminal.closeCount)
 			}
 		})
 	}

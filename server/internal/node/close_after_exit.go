@@ -102,26 +102,41 @@ func (n *Node) closeAfterExit(ctx context.Context, id string, st sessionState, b
 	if err != nil || !present {
 		return false, err
 	}
-	rest, err := hh.PaneShellAtRest(ctx, ref)
-	if herdr.IsPaneNotFound(err) {
-		if cerr := n.confirmHerdrPaneGone(ctx, id, pane); cerr != nil {
-			return false, cerr
+	confirmGone := func(err error) (bool, error) {
+		if !herdr.IsPaneNotFound(err) {
+			return false, err
+		}
+		if err := n.confirmHerdrPaneGone(ctx, id, pane); err != nil {
+			return false, err
 		}
 		n.forgetFinishedPane(pane)
 		return true, nil
 	}
-	if err != nil {
-		return false, err
+	recheck := func() (bool, error) {
+		rest, err := hh.PaneShellAtRest(ctx, ref)
+		if err != nil {
+			return false, err
+		}
+		if !rest {
+			return false, busy()
+		}
+		after, present, err := owned()
+		if err != nil || !present {
+			return false, err
+		}
+		if after.TabID != before.TabID || after.WorkspaceID != before.WorkspaceID || paneDir(after) != paneDir(before) {
+			return false, busy()
+		}
+		return true, nil
 	}
-	if !rest {
-		return false, busy()
+	if ready, err := recheck(); !ready {
+		return confirmGone(err)
 	}
-	after, present, err := owned()
-	if err != nil || !present {
-		return false, err
+	if err := n.saveFinishedTerminalTail(ctx, hh, ref, id); err != nil {
+		return confirmGone(err)
 	}
-	if after.TabID != before.TabID || after.WorkspaceID != before.WorkspaceID || paneDir(after) != paneDir(before) {
-		return false, busy()
+	if ready, err := recheck(); !ready {
+		return confirmGone(err)
 	}
 	// Snapshot checks and close are separate calls, not an atomic engine claim.
 	// Close just this pane; Herdr removes its parent tab only if it becomes empty.
@@ -130,16 +145,8 @@ func (n *Node) closeAfterExit(ctx context.Context, id string, st sessionState, b
 			return false, err
 		}
 	}
-	err = target.c.PaneClose(ctx, target.id)
-	if herdr.IsPaneNotFound(err) {
-		if cerr := n.confirmHerdrPaneGone(ctx, id, pane); cerr != nil {
-			return false, cerr
-		}
-		n.forgetFinishedPane(pane)
-		return true, nil
-	}
-	if err != nil {
-		return false, err
+	if err := target.c.PaneClose(ctx, target.id); err != nil {
+		return confirmGone(err)
 	}
 	n.forgetFinishedPane(pane)
 	return true, nil

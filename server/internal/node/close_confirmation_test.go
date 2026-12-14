@@ -32,6 +32,10 @@ func TestForceCloseTerminalConfirmation(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := withoutAgentReports(f.trace())
+			if len(got) == 0 || got[0] != `pane.read {"lines":24,"pane_id":"w1:p1","source":"recent"}` {
+				t.Fatalf("missing terminal tail before close: %v", got)
+			}
+			got = got[1:]
 			if len(got) < 3 || got[0] != sendKeys("w1:p1", "ctrl+c") || got[1] != sendKeys("w1:p1", "ctrl+c") {
 				t.Fatalf("close did not cancel: %v", got)
 			}

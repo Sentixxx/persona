@@ -83,6 +83,10 @@ func readVisible(pane string) string {
 	return call("pane.read", map[string]any{"pane_id": pane, "source": "visible", "lines": 60})
 }
 
+func readTerminalTail(pane string) string {
+	return call("pane.read", map[string]any{"pane_id": pane, "source": "recent", "lines": 24})
+}
+
 // readCodexEnd is how a Codex pane is read (codexScreen): the end of its output, colored.
 func readCodexEnd(pane string) string {
 	return call("pane.read", map[string]any{"pane_id": pane, "source": "recent", "lines": 60, "format": "ansi", "strip_ansi": false})
@@ -1144,12 +1148,15 @@ func TestHerdrClose(t *testing.T) {
 		}
 	}
 	assertTrace(t, f.trace(), []string{
+		readTerminalTail("w1:p1"),
 		sendKeys("w1:p1", "ctrl+c"), sendKeys("w1:p1", "ctrl+c"),
 		call("pane.list", map[string]any{"workspace_id": "w1"}),
 		call("pane.close", map[string]any{"pane_id": "w1:p1"}),
+		readTerminalTail("w1:p2"),
 		sendKeys("w1:p2", "ctrl+c"), sendKeys("w1:p2", "ctrl+c"),
 		call("pane.list", map[string]any{"workspace_id": "w1"}),
 		call("tab.close", map[string]any{"tab_id": "w1:t2"}),
+		readTerminalTail("w2:p1"),
 		sendKeys("w2:p1", "ctrl+c"), sendKeys("w2:p1", "ctrl+c"),
 		call("pane.list", map[string]any{"workspace_id": "w2"}),
 		call("pane.close", map[string]any{"pane_id": "w2:p1"}), // pane count unknown: only the pane

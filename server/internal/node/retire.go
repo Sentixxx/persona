@@ -314,13 +314,30 @@ func (n *Node) closeExited(ctx context.Context, id string) (bool, error) {
 // The running Agent's Close and an already exited Agent's shell both recheck input at their irreversible boundaries.
 func (n *Node) closeIdleTerminal(ctx context.Context, id string, cause proto.StopCause) (stopped, closed bool, err error) {
 	release := n.recovery.lock(id)
-	defer release()
 	if err := ctx.Err(); err != nil {
+		release()
 		return false, false, err
 	}
 	if err := n.refreshHosts(ctx); err != nil {
+		release()
 		return false, false, err
 	}
+	agent, live := n.agent(id)
+	pane := agent.PaneID
+	if !live {
+		state, _ := n.state.get(id)
+		pane = state.Pane
+		if pane == "" {
+			kept, _ := n.keptPane(id)
+			pane = kept.PaneID
+		}
+	}
+	if host.ParsePane(pane).Kind == host.Herdr && !n.terminalReclaimAllowed(ctx, id, agentTerminalGrace()) {
+		release()
+		stopped, err = n.stopWithGuard(ctx, id, true, cause, true)
+		return stopped, false, err
+	}
+	defer release()
 	before := func() error { return n.checkAutomaticStop(ctx, id) }
 	unlock, _, running, err := n.stoppable(id, true)
 	if err != nil {
