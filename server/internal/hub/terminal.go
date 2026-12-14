@@ -45,9 +45,12 @@ func (t *terminals) callLock(key [2]string) *sync.Mutex {
 type termRelay struct {
 	// Each subscriber with the machine ids it asked by: the computer's own id, or one it absorbed. Everything an app
 	// gets carries the id it asked with, which is what its page matches a push by (web/src/views/session/terminal/feed.ts).
-	subs   map[*client]map[string]bool
+	subs   map[*client]map[string]devicewire.TerminalPace
 	epoch  string
 	frames []termFrame // from the latest whole frame on
+	// A watch that advertises pacing accepts changes in place, keeping its frames and epoch.
+	pacing     bool
+	syncedPace *devicewire.TerminalPace // nil when the outcome of an update is unknown
 
 	// The app driving the terminal at its size (nil: the stream is of the pane at its own size) and that size. What
 	// the node runs follows these: every change starts a sync (terminalSync).
@@ -74,6 +77,18 @@ type termRelay struct {
 	// by hand.
 	life context.Context
 	end  context.CancelFunc
+}
+
+func (r *termRelay) pace() devicewire.TerminalPace {
+	var fastest devicewire.TerminalPace
+	for _, ids := range r.subs {
+		for _, pace := range ids {
+			if fastest == "" || pace.Gap() < fastest.Gap() {
+				fastest = pace
+			}
+		}
+	}
+	return fastest
 }
 
 // termCtl is a controlled terminal's grid.
@@ -135,7 +150,7 @@ func (h *Hub) terminalSubscribe(ctx context.Context, c *client, machineID, sessi
 // terminalSubscribeFit is terminalSubscribe from an app that says whether it can drive a terminal the node cannot
 // stream by reading its screen at its grid (fit): the node then fits the terminal to the app's size, and the app
 // hears fitted instead of active.
-func (h *Hub) terminalSubscribeFit(ctx context.Context, c *client, machineID, sessionID, epoch string, after int, ctl *termCtl, takeover, fit bool) {
+func (h *Hub) terminalSubscribeFit(ctx context.Context, c *client, machineID, sessionID, epoch string, after int, ctl *termCtl, takeover, fit bool, hint ...devicewire.TerminalPace) {
 	m := h.localMachine(machineID)
 	if m == nil {
 		c.sendJSON(map[string]any{"type": "terminal", "machine_id": machineID, "session_id": sessionID, "error": "unknown machine"})
@@ -162,14 +177,20 @@ func (h *Hub) terminalSubscribeFit(ctx context.Context, c *client, machineID, se
 	r := t.relays[key]
 	first := r == nil
 	if first {
-		r = &termRelay{subs: map[*client]map[string]bool{}}
+		r = &termRelay{subs: map[*client]map[string]devicewire.TerminalPace{}}
 		r.life, r.end = context.WithCancel(context.Background())
 		t.relays[key] = r
 	}
-	if r.subs[c] == nil {
-		r.subs[c] = map[string]bool{}
+	var pace devicewire.TerminalPace
+	if len(hint) != 0 {
+		pace = hint[0]
 	}
-	r.subs[c][asked] = true
+	previousGap := r.pace().Gap()
+	if r.subs[c] == nil {
+		r.subs[c] = map[string]devicewire.TerminalPace{}
+	}
+	r.subs[c][asked] = pace
+	paceChanged := r.pacing && r.pace().Gap() != previousGap
 	sync := first
 	switch {
 	case ctl != nil && !fit && r.fitted && (r.controller != c || r.controllerID != asked):
@@ -214,7 +235,7 @@ func (h *Hub) terminalSubscribeFit(ctx context.Context, c *client, machineID, se
 	}
 	t.mu.Unlock()
 	h.fleetClientsChanged()
-	if sync {
+	if sync || paceChanged {
 		go h.terminalSync(context.WithoutCancel(ctx), m, key, r)
 	}
 }
@@ -273,6 +294,7 @@ func (h *Hub) terminalSyncOnce(ctx context.Context, m *Machine, key [2]string, r
 	}
 	controller, controllerID, ctl, takeover, fit := r.controller, r.controllerID, r.ctl, r.takeover, r.fit
 	target := termControlTarget{controller, controllerID}
+	pace := r.pace()
 	fittedFor := r.fitted && r.fitFor == controller && r.fitForID == controllerID
 	if controller == nil && r.observing ||
 		controller != nil && r.synced != nil && !takeover && (fittedFor && fit || !r.fitted && *r.synced == ctl) {
@@ -286,12 +308,19 @@ func (h *Hub) terminalSyncOnce(ctx context.Context, m *Machine, key [2]string, r
 			controller.sendTerm(termControlMessage(controllerID, key[1], state, &size, ""))
 			r.controlNotified = target
 		}
-		t.mu.Unlock() // the node already streams it so
+		updatePace := !r.fitted && r.pacing && (r.syncedPace == nil || r.syncedPace.Gap() != pace.Gap())
+		t.mu.Unlock()
+		if updatePace {
+			return h.terminalSyncPace(ctx, m, key, r, pace)
+		}
 		return false
 	}
 	t.mu.Unlock()
 
 	params := map[string]any{"session_id": key[1]}
+	if pace != "" {
+		params["pace"] = pace
+	}
 	if controller != nil {
 		c := map[string]any{"cols": ctl.Cols, "rows": ctl.Rows, "takeover": takeover}
 		if fit {
@@ -302,17 +331,11 @@ func (h *Hub) terminalSyncOnce(ctx context.Context, m *Machine, key [2]string, r
 	var res struct {
 		Control *bool `json:"control"`
 		Fitted  bool  `json:"fitted"`
+		Pacing  bool  `json:"pacing"`
 		Cols    int   `json:"cols"`
 		Rows    int   `json:"rows"`
 	}
-	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	stop := func() bool { return false }
-	if r.life != nil { // the machine's connection went meanwhile: this watch went with it
-		stop = context.AfterFunc(r.life, cancel)
-	}
-	err := m.call(cctx, "terminal.watch", params, &res)
-	stop()
-	cancel()
+	err := r.call(ctx, m, 20*time.Second, "terminal.watch", params, &res)
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -324,6 +347,7 @@ func (h *Hub) terminalSyncOnce(ctx context.Context, m *Machine, key [2]string, r
 		r.fitted, r.fitFor, r.fitForID = false, nil, ""
 	}
 	sameController := r.controller == controller && r.controllerID == controllerID
+	r.pacing, r.syncedPace = err == nil && !res.Fitted && res.Pacing, &pace
 	switch {
 	case controller != nil && errors.As(err, &rerr) && rerr.Code == "attach_busy":
 		if sameController {
@@ -376,7 +400,35 @@ func (h *Hub) terminalSyncOnce(ctx context.Context, m *Machine, key [2]string, r
 	default:
 		r.synced, r.observing = nil, true
 	}
-	return r.controller != controller || r.controllerID != controllerID || r.controller != nil && (r.takeover || r.fit != fit)
+	return r.controller != controller || r.controllerID != controllerID || r.controller != nil && (r.takeover || r.fit != fit) || r.pacing && r.pace().Gap() != pace.Gap()
+}
+
+// terminalSyncPace shares the watch/unwatch call lock. A pace change can neither overtake a watch nor restart one.
+func (h *Hub) terminalSyncPace(ctx context.Context, m *Machine, key [2]string, r *termRelay, pace devicewire.TerminalPace) bool {
+	params := devicewire.TerminalPaceParams{SessionID: wireids.SessionID(key[1]), Pace: pace}
+	err := r.call(ctx, m, 3*time.Second, devicewire.MethodTerminalPace, params, nil)
+	t := &h.terms
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.relays[key] != r {
+		return false
+	}
+	if err != nil {
+		r.syncedPace = nil // a later subscription change can reconcile an update whose reply was lost
+		return false
+	}
+	r.syncedPace = &pace
+	return r.pace().Gap() != pace.Gap()
+}
+
+func (r *termRelay) call(ctx context.Context, m *Machine, timeout time.Duration, method string, params, result any) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if r.life != nil { // a call to the old connection must release the lock as soon as the connection ends
+		stop := context.AfterFunc(r.life, cancel)
+		defer stop()
+	}
+	return m.call(ctx, method, params, result)
 }
 
 // terminalNotify sends the node an event about a terminal it streams (keys, sizes, the lease); events keep their order.
@@ -540,10 +592,15 @@ func (h *Hub) terminalLeave(c *client, m *Machine, key [2]string, asked string) 
 	t := &h.terms
 	t.mu.Lock()
 	r := t.relays[key]
-	if r == nil || !r.subs[c][asked] {
+	if r == nil {
 		t.mu.Unlock()
 		return
 	}
+	if _, ok := r.subs[c][asked]; !ok {
+		t.mu.Unlock()
+		return
+	}
+	previousGap := r.pace().Gap()
 	delete(r.subs[c], asked)
 	if len(r.subs[c]) == 0 {
 		delete(r.subs, c)
@@ -557,13 +614,14 @@ func (h *Hub) terminalLeave(c *client, m *Machine, key [2]string, asked string) 
 	if drove {
 		r.controller, r.controllerID, r.takeover, r.fit, r.controlNotified = nil, "", false, false, termControlTarget{} // the pane goes back to its size; whoever still watches sees it there
 	}
+	paceChanged := r.pacing && r.pace().Gap() != previousGap
 	t.mu.Unlock()
 	if m == nil {
 		return
 	}
 	if last {
 		go h.terminalUnwatch(m, key)
-	} else if drove {
+	} else if drove || paceChanged {
 		go h.terminalSync(context.Background(), m, key, r)
 	}
 }
