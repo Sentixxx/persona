@@ -51,14 +51,19 @@ func Code(text string) string {
 		// Explicit upstream account-pool exhaustion (#13372): ahead of model_route in case the message also names the model.
 		return proto.TurnErrorUpstreamUnavailable
 	}
-	switch ClassifyLauncherError(t) { // the launcher health checks' classes (launcher_health.go)
+	kind := ClassifyLauncherError(t)
+	switch kind {
 	case errKindUsageLimit:
 		return proto.TurnErrorRateLimited
 	case errKindUpstream:
 		return proto.TurnErrorUpstreamUnavailable
 	case errKindAuth:
 		return proto.TurnErrorAuthFailed
-	case errKindModelRoute:
+	}
+	if modelretry.CapacityUnavailable(t) && !rateLimited.MatchString(t) {
+		return proto.TurnErrorCapacityUnavailable
+	}
+	if kind == errKindModelRoute {
 		return proto.TurnErrorModelRoute
 	}
 	if rateLimited.MatchString(t) {

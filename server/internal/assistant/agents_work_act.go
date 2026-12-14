@@ -32,6 +32,12 @@ func accountExhaustionRetryAllowed(c proto.Session, retries, limit int) bool {
 }
 
 func stoppedTransientLine(l i18n.Lang, c proto.Session, errText string) string {
+	if capacityUnavailableTurn(c) {
+		if !c.Assistant {
+			return workT(l, "capacity_queued_switch_launcher")
+		}
+		return workT(l, "capacity_queued_stopped")
+	}
 	if sessionTurnErrorCode(c) == proto.TurnErrorUpstreamUnavailable || c.TurnErrorCode == proto.TurnErrorUpstreamUnavailable ||
 		modelretry.GatewayOrUpstreamFailure(c.TurnError) {
 		return clip(oneLine(workT(l, "upstream_unavailable_stopped", i18n.Args{"error": errText})), 120)
@@ -95,9 +101,17 @@ func (s *Service) actOn(ctx context.Context, v *workView, machine string, c prot
 		if stopped, backup := s.stopTransientRetry(ctx, machine, c, e, cfg); stopped {
 			return backup
 		}
-		after := modelretry.Delay(time.Duration(min(cmp0(cfg.RetryBaseSeconds, 15), 1800))*time.Second, e.Retries, rateLimitError(c.TurnError))
+		capacityQueued := capacityUnavailableTurn(c)
+		defaultBase := 15
+		if capacityQueued {
+			defaultBase = 30
+		}
+		after := modelretry.Delay(time.Duration(min(cmp0(cfg.RetryBaseSeconds, defaultBase), 1800))*time.Second, e.Retries, rateLimitError(c.TurnError))
 		at := now.Add(after).UTC()
 		e.WakeAt, w.WakeAt = &at, &at
+		if capacityQueued {
+			w.Line = workT(l, "capacity_queued_until", i18n.Args{"time": limitClock(at, now, s.location(ctx))})
+		}
 		s.logf("work %s/%s: auto-continue: transient model error, attempt %d in %s: %s", e.MachineID, short(e.SessionID),
 			e.Retries+1, after, clip(w.Wait, 120))
 		return

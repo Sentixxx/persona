@@ -128,7 +128,7 @@ func outageCausedText(text string) bool {
 	if userTurnError(code) || code == proto.TurnErrorToolSearchUnsupported {
 		return false
 	}
-	if code == proto.TurnErrorUpstreamUnavailable {
+	if code == proto.TurnErrorUpstreamUnavailable || code == proto.TurnErrorCapacityUnavailable {
 		return true
 	}
 	if modelretry.AccountExhausted(text) || modelretry.UpstreamServerError(text) {
@@ -141,7 +141,9 @@ func sessionOutageCaused(c proto.Session) bool {
 	if proto.SilentTurnKind(c.TurnErrorKind) || c.TurnErrorKind == proto.TurnErrorUnrecoverable {
 		return false
 	}
-	if sessionTurnErrorCode(c) == proto.TurnErrorUpstreamUnavailable || c.TurnErrorCode == proto.TurnErrorUpstreamUnavailable {
+	code := sessionTurnErrorCode(c)
+	if code == proto.TurnErrorUpstreamUnavailable || c.TurnErrorCode == proto.TurnErrorUpstreamUnavailable ||
+		code == proto.TurnErrorCapacityUnavailable {
 		return true
 	}
 	if c.TurnErrorKind == proto.TurnErrorUsageLimit {

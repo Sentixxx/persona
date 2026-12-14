@@ -81,12 +81,20 @@ var upstreamServerWords = []string{
 	"service unavailable",
 	"gateway timeout",
 	"overloaded",
-	"at capacity",
 	"temporarily unavailable",
 	"upstream connect error",
 	"upstream request timeout",
 	"upstream request failed",
 	"upstream unavailable",
+}
+
+var capacityUnavailableWords = []string{
+	"no capacity",
+	"at capacity",
+	"capacity temporarily unavailable",
+	"capacity is temporarily unavailable",
+	"capacity is unavailable",
+	"capacity unavailable",
 }
 
 var gatewayFailureWords = []string{
@@ -123,8 +131,15 @@ func RateLimited(text string) bool {
 	return hasStatusCode(text, rateLimitStatusCodes) || containsMarker(text, rateLimitWords)
 }
 
+// CapacityUnavailable recognizes transient upstream model-capacity shortages
+// (such as HTTP 503 "No capacity available for model ...") distinct from
+// permanent failures and 429 rate or quota limits.
+func CapacityUnavailable(text string) bool {
+	return containsMarker(text, capacityUnavailableWords) && !Permanent(text) && !RateLimited(text)
+}
+
 func upstreamFailure(text string) bool {
-	return hasStatusCode(text, upstream5xxStatusCodes) || containsMarker(text, upstreamServerWords)
+	return hasStatusCode(text, upstream5xxStatusCodes) || containsMarker(text, upstreamServerWords) || containsMarker(text, capacityUnavailableWords)
 }
 
 func gatewayFailure(text string) bool {

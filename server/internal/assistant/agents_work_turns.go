@@ -570,7 +570,9 @@ func triageRules(c proto.Session, loc *time.Location, l i18n.Lang) (w *proto.Wor
 		}
 		if turnErrorTransient(c) {
 			line := workT(l, "transient_retrying")
-			if c.TurnErrorCode == proto.TurnErrorUpstreamUnavailable {
+			if capacityUnavailableTurn(c) {
+				line = workT(l, "capacity_queued")
+			} else if c.TurnErrorCode == proto.TurnErrorUpstreamUnavailable {
 				line = clip(oneLine(workT(l, "upstream_unavailable_retrying", i18n.Args{"error": e})), 120)
 			} else if runtimeStepDesync(c) {
 				line = workT(l, "runtime_step_desync_retrying")
@@ -695,6 +697,10 @@ func transientError(text string) bool {
 // rateLimitError: a transient error that is a rate limit (429): its "Continue" waits longer (retryBackoff).
 func rateLimitError(text string) bool {
 	return modelretry.RateLimited(text)
+}
+
+func capacityUnavailableTurn(c proto.Session) bool {
+	return sessionTurnErrorCode(c) == proto.TurnErrorCapacityUnavailable
 }
 
 var (

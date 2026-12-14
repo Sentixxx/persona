@@ -508,6 +508,19 @@ func sessionTurnErrorCode(c proto.Session) string {
 	if code == "" && runtimeStepDesync(c) {
 		return proto.TurnErrorRuntimeStepDesync
 	}
+	if code == proto.TurnErrorCapacityUnavailable {
+		if c.TurnErrorCode == proto.TurnErrorRateLimited || c.TurnErrorCode == proto.TurnErrorRuntimeStepDesync || userTurnError(c.TurnErrorCode) {
+			return c.TurnErrorCode
+		}
+		if c.TurnErrorKind != "" && c.TurnErrorKind != proto.TurnErrorTransient {
+			return ""
+		}
+	}
+	if c.TurnErrorCode == proto.TurnErrorCapacityUnavailable && (c.TurnErrorKind == "" || c.TurnErrorKind == proto.TurnErrorTransient) &&
+		!modelretry.Permanent(c.TurnError) && !modelretry.RateLimited(c.TurnError) &&
+		(code == "" || code == proto.TurnErrorModelRoute && modelretry.UpstreamServerError(c.TurnError)) {
+		return proto.TurnErrorCapacityUnavailable
+	}
 	// Preserve a node's transcript-streak upstream_unavailable code (#13372), including on a 503 whose words also
 	// matched model_route, while keeping auth, sign-in, 429 and tool-search codes ahead of it.
 	if c.TurnErrorCode == proto.TurnErrorUpstreamUnavailable &&

@@ -37,6 +37,8 @@
   "rate_limited_detail": "今はモデルの利用が速すぎます。しばらくすると自動で回復します。",
   "upstream_unavailable_title": "モデルサービスは今利用できません",
   "upstream_unavailable_detail": "モデルサービスに空きがないため応答できません。お使いのコンピューターの設定に問題はありません。しばらくしてからもう一度お試しください。",
+  "capacity_unavailable_title": "モデルが混み合っています",
+  "capacity_unavailable_detail": "お使いのコンピューターの設定に問題はありません。しばらくしてからもう一度お試しください。",
   "model_unverified_title": "モデルはまだ確認されていません",
   "model_unverified_detail": "メッセージを送って、モデルが答えるか確認してください。",
   "model_key_unverified_detail": "{machine} の Claude Code は設定済みのアカウントまたはキーを使っていますが、まだ試していません。メッセージを送って使えるか確認してください。",
