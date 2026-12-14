@@ -56,11 +56,15 @@ func sameAntigravityAccountIdentity(a, b proto.UsageAccount) bool {
 }
 
 // sameProviderAccountConflict reports whether two samples of the same provider carry distinct explicit account
-// identities (either distinct cryptographic node AccountKeys, or distinct signed-in Antigravity emails/names of the
-// same kind). An unnamed/generic sample never conflicts here so rolling upgrades and generic external pools still reconcile.
+// identities (distinct cryptographic node AccountKeys, distinct emails a local collector reported, or distinct
+// signed-in Antigravity emails/names of the same kind). An unnamed/generic sample never conflicts here so rolling
+// upgrades and generic external pools still reconcile.
 func sameProviderAccountConflict(a, b proto.UsageAccount) bool {
 	if a.CodexAccountKey != "" && b.CodexAccountKey != "" && a.CodexAccountKey != b.CodexAccountKey {
 		return true
+	}
+	if ea, eb := usageDetailsEmail(a), usageDetailsEmail(b); ea != "" && eb != "" && ea != eb {
+		return true // two accounts a local collector named, even with a reset second in common
 	}
 	idA, idB := antigravityAccountIdentity(a), antigravityAccountIdentity(b)
 	if idA == "" || idB == "" || idA == idB {

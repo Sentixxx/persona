@@ -124,7 +124,7 @@ func (n *Node) refreshUsageWindows(ctx context.Context) {
 
 	homes := n.usageWindowCodexHomes()
 	claudeDirs := n.usageWindowClaudeDirs()
-	found := n.collectUsageWindows(time.Now(), homes)
+	found := n.collectUsageWindowsWithClaudeDirs(time.Now(), homes, claudeDirs)
 	collectCodexAppUsage(ctx, homes, found)
 	probeUpdates := n.collectClaudeCLIUsage(ctx, claudeDirs, prevClaudeProbes, found)
 	agyUpdates := n.collectAgyWrapperUsage(ctx, prevAgyProbes, prevAccounts, found)
@@ -209,6 +209,7 @@ func formatUsageSnapshot(view map[string]proto.UsageNodeAccount, at time.Time) p
 	for _, k := range keys {
 		account := view[k]
 		normalizeAgyUsageTitle(&account.UsageAccount)
+		sanitizeClaudeDetailsAccount(&account)
 		out.Accounts = append(out.Accounts, account)
 	}
 	return out
@@ -224,7 +225,7 @@ func mergeUsage(kept, found map[string]proto.UsageNodeAccount, now time.Time) ma
 		}
 	}
 	for k, a := range found {
-		previous := out[k]
+		previous, hadPrev := out[k]
 		if previous.AccountKey != "" && a.AccountKey == "" && !a.SampledAt.After(previous.SampledAt) {
 			continue
 		}
@@ -237,8 +238,19 @@ func mergeUsage(kept, found map[string]proto.UsageNodeAccount, now time.Time) ma
 			a.Name, a.Plan, a.AccountKey = previous.Name, previous.Plan, previous.AccountKey
 			a.AccountLabel = previous.AccountLabel
 		}
+		// Preserve a carried Claude tier on an unnamed status-line drop across repeated refreshes and CLI sample
+		// expiry while its active plan window still identifies the same account. Named drops (Details != nil) own
+		// their own persona_account metadata and never inherit heuristic plans from unnamed CLI readings.
+		if isClaudeStatusKey(k) && hadPrev && previous.Details == nil && a.Details == nil &&
+			a.Plan == "" && previous.Plan != "" && sameClaudeAccount(previous.UsageAccount, a.UsageAccount) {
+			a.Plan = previous.Plan
+			if a.Name == "" || a.Name == "Claude" {
+				a.Name = claudeAccountName(previous.Plan)
+			}
+		}
 		out[k] = a
 	}
+	carryClaudeCLIPlansToStatus(out)
 	return out
 }
 
@@ -345,6 +357,10 @@ func (n *Node) readableUsageCodexHomes(homes []string) []string {
 
 // collectUsageWindows reads the local files of every source once.
 func (n *Node) collectUsageWindows(now time.Time, homes []string) map[string]proto.UsageNodeAccount {
+	return n.collectUsageWindowsWithClaudeDirs(now, homes, nil)
+}
+
+func (n *Node) collectUsageWindowsWithClaudeDirs(now time.Time, homes, claudeDirs []string) map[string]proto.UsageNodeAccount {
 	out := map[string]proto.UsageNodeAccount{}
 	pass := newCodexListPass()
 	if n.codices != nil {
@@ -357,6 +373,7 @@ func (n *Node) collectUsageWindows(now time.Time, homes []string) map[string]pro
 		}
 	}
 	files, _ := filepath.Glob(filepath.Join(n.dir, "usage", "claude*.json"))
+	var statusKeys []string
 	for _, p := range files {
 		st, err := os.Stat(p)
 		if err != nil || !st.Mode().IsRegular() || st.Size() > 1<<20 || now.Sub(st.ModTime()) > usageWindowsMaxAge {
@@ -367,7 +384,25 @@ func (n *Node) collectUsageWindows(now time.Time, homes []string) map[string]pro
 			continue
 		}
 		if a, ok := parseClaudeStatusLimits(data, st.ModTime(), now); ok {
-			out["claude:"+filepath.Base(p)] = proto.UsageNodeAccount{UsageAccount: a}
+			key := "claude:" + filepath.Base(p)
+			out[key] = proto.UsageNodeAccount{UsageAccount: a, Details: parseClaudeStatusAccount(data)}
+			statusKeys = append(statusKeys, key)
+		}
+	}
+	// Enrich a status-line-only Claude account from local .claude.json only when both the drop and the computer's
+	// Claude config directory are unambiguous (one unnamed drop and one Claude config directory).
+	if len(statusKeys) == 1 {
+		key := statusKeys[0]
+		entry := out[key]
+		if entry.Plan == "" && entry.Details == nil {
+			dirs := claudeDirs
+			if dirs == nil {
+				dirs = n.usageWindowClaudeDirs()
+			}
+			if len(dirs) == 1 {
+				applyClaudeLocalPlan(&entry.UsageAccount, readClaudeLocalPlan(n.claudeConfigPathForDir(dirs[0])))
+				out[key] = entry
+			}
 		}
 	}
 	return out
@@ -618,4 +653,27 @@ func parseClaudeStatusLimits(data []byte, mod, now time.Time) (proto.UsageAccoun
 		return proto.UsageAccount{}, false
 	}
 	return proto.UsageAccount{Provider: "claude", Name: "Claude", Windows: wins, SampledAt: mod.UTC()}, true
+}
+
+// parseClaudeStatusAccount reads the persona_account object a local collector may write beside rate_limits
+// (docs/server/usage-windows.md "Account details"): the email and plan of the account the windows are for. nil when the
+// drop has none, or only empty or oversized values.
+func parseClaudeStatusAccount(data []byte) *proto.UsageAccountDetails {
+	var in struct {
+		Account *proto.UsageAccountDetails `json:"persona_account"`
+	}
+	if json.Unmarshal(data, &in) != nil || in.Account == nil {
+		return nil
+	}
+	email, plan := strings.TrimSpace(in.Account.Email), strings.TrimSpace(in.Account.Plan)
+	if len(email) > 254 {
+		email = ""
+	}
+	if len(plan) > 64 {
+		plan = ""
+	}
+	if email == "" && plan == "" {
+		return nil
+	}
+	return &proto.UsageAccountDetails{Email: email, Plan: plan}
 }

@@ -52,11 +52,12 @@ type usageAnswer struct {
 }
 
 type usageWindowsHub struct {
-	mu        sync.Mutex
-	byMachine map[string]usageAnswer
-	merged    []proto.UsageAccount
-	at        time.Time
-	loading   chan struct{} // closed when the poll in flight is done
+	mu         sync.Mutex
+	byMachine  map[string]usageAnswer
+	merged     []proto.UsageAccount
+	scheduling []proto.UsageAccount
+	at         time.Time
+	loading    chan struct{} // closed when the poll in flight is done
 	// gateways gives the samples of the account-pool gateways (usagegateways.go, #2595); nil: none.
 	gateways func(now time.Time) []proto.UsageAccount
 	// balances gives the launchers' prepaid balances (usagebalance.go, #11825); nil: none.
@@ -191,6 +192,8 @@ func (u *usageWindowsHub) refresh(ctx context.Context, sources []usageSource, no
 		}
 	}
 	var all []proto.UsageAccount
+	var displayOnly map[int]bool
+	hasDetails := false
 	for id, a := range u.byMachine {
 		name, ok := known[id]
 		if !ok || now.Sub(a.at) > usageHubMaxAge { // a machine taken out of hub.json, or one gone for days
@@ -203,6 +206,16 @@ func (u *usageWindowsHub) refresh(ctx context.Context, sources []usageSource, no
 			acct.Local, acct.Machines, acct.MachineIDs, acct.Sources, acct.Problem, acct.Ref = true, []string{name}, []wireids.MachineID{wireids.MachineID(id)}, nil, "", ""
 			acct.Origin = id + "/" + strconv.Itoa(n)
 			acct.CodexAccountKey = sample.AccountKey
+			if acct.Provider == "claude" {
+				acct.Details = sample.Details
+				hasDetails = hasDetails || acct.Details != nil
+				if sample.DisplayOnly {
+					if displayOnly == nil {
+						displayOnly = make(map[int]bool)
+					}
+					displayOnly[len(all)] = true
+				}
+			}
 			if acct.Provider == "codex" && sample.SourceKey != "" {
 				acct.Origin = id + "/source/" + sample.SourceKey
 			}
@@ -216,6 +229,18 @@ func (u *usageWindowsHub) refresh(ctx context.Context, sources []usageSource, no
 		all = append(all, u.balances(now)...)
 	}
 	u.merged, u.at = mergeUsageAccounts(all, now), now
+	u.scheduling = nil
+	if hasDetails || len(displayOnly) != 0 {
+		input := all[:0]
+		for index, account := range all {
+			if displayOnly[index] {
+				continue
+			}
+			account.Details = nil
+			input = append(input, account)
+		}
+		u.scheduling = mergeUsageAccounts(input, now)
+	}
 	u.loading = nil
 	close(done)
 	return u.merged
@@ -290,6 +315,35 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 		minutes  int
 		resets   int64
 		local    bool
+		unnamed  bool
+	}
+	planKey := func(a proto.UsageAccount, w proto.UsageWindow) key {
+		provider := canonicalUsageProvider(a.Provider)
+		k := key{provider: provider, minutes: w.WindowMinutes, resets: w.ResetsAt.Unix()}
+		if provider == antigravityUsageProvider {
+			// Reconcile local and external Antigravity windows individually in the display response.
+			k.scope, k.local = antigravityQuotaScope(a, w), a.Local
+		}
+		return k
+	}
+	// A reset second that two accounts a collector named (Details.Email) share cannot say which of them an unnamed
+	// sample is (Claude's windows often reset on the hour).
+	namedAt, sharedNamed := map[key]string{}, map[key]bool{}
+	for _, a := range live {
+		email := usageDetailsEmail(a)
+		if email == "" || a.Provider == "codex" {
+			continue
+		}
+		for _, w := range a.Windows {
+			if w.ResetsAt == nil || strings.TrimSpace(w.Model) != "" {
+				continue
+			}
+			k := planKey(a, w)
+			if e, ok := namedAt[k]; ok && e != email {
+				sharedNamed[k] = true
+			}
+			namedAt[k] = email
+		}
 	}
 	seen := map[key]int{}
 	codexAccounts := map[string]int{}
@@ -320,6 +374,30 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 			balanceRefs[a.Ref] = i
 		}
 	}
+	// A local collector that names its account (Details.Email) says whose windows these are: one provider and email is
+	// one account on any computer, also after its windows rolled over, and two emails are never one
+	// (sameProviderAccountConflict).
+	type emailKey struct{ provider, email string }
+	byEmail := map[emailKey]int{}
+	for i, a := range live {
+		email := usageDetailsEmail(a)
+		if email == "" {
+			continue
+		}
+		k := emailKey{canonicalUsageProvider(a.Provider), email}
+		j, ok := byEmail[k]
+		if !ok {
+			byEmail[k] = i
+			continue
+		}
+		if left, right := find(i), find(j); left != right {
+			parent[left] = right
+			refs[right] = append(refs[right], refs[left]...)
+			delete(refs, left)
+			compMembers[right] = append(compMembers[right], compMembers[left]...)
+			delete(compMembers, left)
+		}
+	}
 	var modelOnlyInfos []modelOnlyInfo
 	for i, a := range live {
 		if a.Provider == "codex" {
@@ -332,6 +410,9 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 			}
 			continue
 		}
+		if a.Details != nil && a.Details.Email == "" {
+			continue // a collector read an account it could not name: a reset time cannot say which named one it is
+		}
 		provider := canonicalUsageProvider(a.Provider)
 		hasPlan := slices.ContainsFunc(a.Windows, func(w proto.UsageWindow) bool { return strings.TrimSpace(w.Model) == "" })
 		if !hasPlan {
@@ -340,15 +421,22 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 			}
 			continue
 		}
+		// An unnamed sample with a reset second two named accounts share could be either of them: on all its keys it
+		// groups only with other such samples, so neither it nor one grouped with it reaches a named account.
+		ambiguous := false
+		if usageDetailsEmail(a) == "" && len(sharedNamed) > 0 {
+			for _, w := range a.Windows {
+				if w.ResetsAt != nil && strings.TrimSpace(w.Model) == "" && sharedNamed[planKey(a, w)] {
+					ambiguous = true
+				}
+			}
+		}
 		for _, w := range a.Windows {
 			if w.ResetsAt == nil || strings.TrimSpace(w.Model) != "" {
 				continue
 			}
-			k := key{provider: provider, minutes: w.WindowMinutes, resets: w.ResetsAt.Unix()}
-			if provider == antigravityUsageProvider {
-				// Reconcile local and external Antigravity windows individually in the display response.
-				k.scope, k.local = antigravityQuotaScope(a, w), a.Local
-			}
+			k := planKey(a, w)
+			k.unnamed = ambiguous
 			j, ok := seen[k]
 			if !ok {
 				seen[k] = i
@@ -419,15 +507,19 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 		acct := proto.UsageAccount{Provider: newest.Provider, Name: newest.Name, Plan: newest.Plan, AccountLabel: newest.AccountLabel, SampledAt: newest.SampledAt,
 			Problem: newest.Problem, CodexAccountKey: newest.CodexAccountKey, Balance: newest.Balance, ReadingSource: newest.ReadingSource}
 		// A gateway's name is one somebody gave the account; the machines only know "Codex Pro".
-		naming := -1
+		naming, namedLocal := -1, -1
 		for i, m := range members {
-			if len(m.Sources) > 0 && !m.Local {
+			if naming < 0 && len(m.Sources) > 0 && !m.Local {
 				naming = i
-				break
+			}
+			if namedLocal < 0 && m.Details != nil {
+				namedLocal = i
 			}
 		}
 		if naming >= 0 {
 			acct.Name, acct.Plan = members[naming].Name, members[naming].Plan
+		} else if namedLocal >= 0 && canonicalUsageProvider(newest.Provider) == "claude" {
+			acct.Name, acct.Plan, acct.AccountLabel = "Claude", "", ""
 		}
 		type slot struct {
 			minutes int
@@ -438,13 +530,16 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 		var sources, machines []string
 		var machineIDs []wireids.MachineID
 		for i, m := range members {
-			if acct.AccountLabel == "" {
+			if acct.AccountLabel == "" && namedLocal < 0 {
 				acct.AccountLabel = m.AccountLabel
 			}
 			if acct.CodexAccountKey == "" && m.CodexAccountKey != "" {
 				acct.CodexAccountKey = m.CodexAccountKey
 			}
-			if acct.Plan == "" && m.Plan != "" { // the newest sample that knows the plan names the account
+			if acct.Details == nil && m.Details != nil { // the newest sample whose collector named the account
+				acct.Details = m.Details
+			}
+			if acct.Plan == "" && m.Plan != "" && (namedLocal < 0 || (len(m.Sources) > 0 && !m.Local)) {
 				acct.Plan = m.Plan
 				if naming < 0 {
 					acct.Name = m.Name
@@ -493,6 +588,7 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 			acct.Windows = []proto.UsageWindow{} // a JSON list, not null: clients filter it as one
 		}
 		acct.Sources, acct.Machines, acct.MachineIDs = uniqueSorted(sources), uniqueSorted(machines), uniqueSortedMachineIDs(machineIDs)
+		acct.HasAccountDetails = acct.Details != nil
 		acct.Ref, acct.Origin = firstOf(members, func(m proto.UsageAccount) string { return m.Ref }), firstOf(members, func(m proto.UsageAccount) string { return m.Origin })
 		// Row IDs predate provider aliases and are stored by clients that pin accounts.
 		acct.ID = usageAccountID(acct)
@@ -511,13 +607,17 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 
 	out = mergeLocalIntoPassed(out, passed, now)
 
-	// Whatever still shares an id (two accounts with only per-model windows that reset together) is numbered in the
-	// order of where it was read, so that every id is a row of its own in the clients' lists (#1904).
+	// Whatever still shares an id (two accounts with only per-model windows that reset together, two seats a collector
+	// named whose windows reset together) is numbered in the order of their identity, then of where it was read, so that
+	// every id is a row of its own in the clients' lists (#1904) and a seat keeps its number however full it is.
+	identity := func(a proto.UsageAccount) string {
+		return cmp.Or(a.CodexAccountKey, antigravityAccountIdentity(a), usageDetailsEmail(a))
+	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].ID != out[j].ID {
 			return out[i].ID < out[j].ID
 		}
-		if kA, kB := cmp.Or(out[i].CodexAccountKey, antigravityAccountIdentity(out[i])), cmp.Or(out[j].CodexAccountKey, antigravityAccountIdentity(out[j])); kA != kB {
+		if kA, kB := identity(out[i]), identity(out[j]); kA != kB {
 			return kA < kB
 		}
 		return out[i].Origin < out[j].Origin
@@ -653,6 +753,11 @@ func localPassConflict(a, b proto.UsageAccount, ia, ib passWindowIndex) bool {
 	if a.CodexAccountKey != "" && b.CodexAccountKey != "" && a.CodexAccountKey != b.CodexAccountKey {
 		return true
 	}
+	// Two seats a collector named are two accounts; a named seat and an unnamed row the merge kept apart from it (its
+	// reset seconds could be another seat's) do not meet in one extension row either.
+	if ea, eb := usageDetailsEmail(a), usageDetailsEmail(b); ea != eb && (ea != "" || eb != "") {
+		return true
+	}
 	if a.Origin != "" && b.Origin != "" && sameMachineOtherOrigin(a.Origin, b.Origin) {
 		return true
 	}
@@ -712,6 +817,9 @@ func mergeLocalIntoPassed(out, passed []proto.UsageAccount, now time.Time) []pro
 	for li, a := range out {
 		if !a.Local || len(a.Sources) > 0 || isBalanceSample(a) || canonicalUsageProvider(a.Provider) == antigravityUsageProvider {
 			continue
+		}
+		if a.Details != nil && a.Details.Email == "" {
+			continue // as in mergeUsageAccounts: a reset time cannot say which account it is
 		}
 		idx := indexPassWindows(a, now)
 		if len(idx.plan) == 0 || len(idx.multiPlan) > 0 {
@@ -777,6 +885,14 @@ func mergeLocalIntoPassed(out, passed []proto.UsageAccount, now time.Time) []pro
 		p.Local = true
 		p.Machines = uniqueSorted(machines)
 		p.MachineIDs = uniqueSortedMachineIDs(machineIDs)
+		if p.Details == nil {
+			for _, li := range matchedLocals {
+				if d := out[li].Details; d != nil && d.Email != "" {
+					p.Details, p.HasAccountDetails = d, true
+					break
+				}
+			}
+		}
 
 		best := out[matchedLocals[0]]
 		bestReading := usageAccountReading(best, now)
@@ -1205,6 +1321,13 @@ func (d *Devices) usageWindowRoutes(api *http.ServeMux) {
 		hidden := d.usageGW.config().HiddenProviders
 		writeJSON(w, usageWindowsAnswer(hideUsageProviders(d.usageWin.read(r.Context(), d.usageSources(), now), hidden), hidden, now))
 	})
+}
+
+func usageDetailsEmail(account proto.UsageAccount) string {
+	if account.Details == nil {
+		return ""
+	}
+	return strings.ToLower(account.Details.Email)
 }
 
 // usageWindowsAnswer is the body of GET /api/v1/usage/windows. hidden_providers (#13179) names the providers the owner

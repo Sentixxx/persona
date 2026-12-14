@@ -9,7 +9,8 @@ import (
 
 // Subscription rate-limit windows (#2432, docs/server/usage-windows.md): how much of an account's 5-hour and weekly allowance
 // is used. A node reads them from Codex app-server or from local files and answers usage.windows. The usage manager
-// groups the machines' answers. No credential or raw upstream account ID crosses this boundary.
+// groups the machines' answers. No credential or raw upstream account ID crosses this boundary. An opt-in local
+// collector may name its account's email and plan (UsageAccountDetails) for internal grouping.
 
 // UsageReadingSource describes how a node obtained a usage reading, when known.
 type UsageReadingSource string
@@ -70,6 +71,8 @@ type UsageAccount struct {
 	Balance *UsageBalance `json:"balance,omitempty"`
 	// ReadingSource is "rollout" when the node read a Codex rollout file. Omitted for other readings and by older nodes.
 	ReadingSource UsageReadingSource `json:"reading_source,omitempty"`
+	// HasAccountDetails: a local collector reported this account's email or plan (Details).
+	HasAccountDetails bool `json:"has_account_details,omitempty"`
 	// SampledAt is when the source wrote the newest of these numbers (not when we read them).
 	SampledAt time.Time `json:"sampled_at"`
 	// Stale: the sample is older than the collector's schedule allows (its source has not been written to for a
@@ -116,6 +119,8 @@ type UsageAccount struct {
 	BalanceSkipped bool `json:"-"`
 	// CodexAccountKey is the node's digest of the upstream account ID, used only by the usage manager.
 	CodexAccountKey string `json:"-"`
+	// Details is what a local collector said of the account it read (UsageNodeAccount.Details). Hub-internal.
+	Details *UsageAccountDetails `json:"-"`
 	// Pass: a usage extension's row (usagesource.FromExtension), drawn exactly as the extension sent it and never merged
 	// with the accounts the computers and the other gateways report. Hub-internal.
 	Pass bool `json:"-"`
@@ -130,6 +135,16 @@ type UsageNodeAccount struct {
 	UsageAccount
 	AccountKey string `json:"account_key,omitempty"` // digest of the Codex ID from this usage snapshot
 	SourceKey  string `json:"source_key,omitempty"`  // digest of the Codex home, scoped to the reporting machine
+	// Details is the persona_account object an opt-in local collector wrote next to the windows it dropped
+	// (docs/server/usage-windows.md "Account details"): the email and plan of the account those windows belong to.
+	Details     *UsageAccountDetails `json:"persona_account,omitempty"`
+	DisplayOnly bool                 `json:"display_only,omitempty"`
+}
+
+// UsageAccountDetails is what a local collector knows of the account it read. Either may be empty.
+type UsageAccountDetails struct {
+	Email string `json:"email,omitempty"`
+	Plan  string `json:"plan,omitempty"`
 }
 
 // UsageSnapshot is what a node answers to usage.windows.
