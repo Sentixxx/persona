@@ -82,15 +82,31 @@ func (s *Service) larkAgentFollowsCurrentModel(ctx context.Context, machine, sid
 	return true, err
 }
 
+func (s *Service) larkAgentOverrideSaved(ctx context.Context) bool {
+	record, err := s.modelRecord(ctx, purposeLarkAgent)
+	return err == nil && (record.Binding.Provider != "" || record.Binding.Model != "" || record.Binding.Effort != "")
+}
+
 func (s *Service) larkAgentConversation(ctx context.Context, machine, sid string) bool {
 	b := &s.origins
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if !s.originsLocked(ctx) {
+		b.mu.Unlock()
 		return false
 	}
 	o := b.m[sid]
-	return o != nil && o.Origin == OriginLarkAgent && (o.MachineID == "" || o.MachineID == machine)
+	matches := o != nil && (o.MachineID == "" || o.MachineID == machine)
+	legacy := matches && o.Origin == OriginLarkAgent
+	channel := matches && o.Origin == OriginChannel && o.Ref == "larkx"
+	b.mu.Unlock()
+	if !channel {
+		return legacy
+	}
+	cfg := s.settings(ctx)
+	if cfg.Main == sid && cfg.mainRouteMachine() == machine || cfg.BackgroundSupervisor == sid {
+		return false
+	}
+	return s.larkAgentOverrideSaved(ctx)
 }
 
 func (s *Service) larkAgentApplyCurrentModel(ctx context.Context, params map[string]any, binding ModelBinding, launcher string, lang i18n.Lang) error {

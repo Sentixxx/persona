@@ -1965,6 +1965,9 @@ func (s *Service) conversationModelPurpose(ctx context.Context, machine, sid str
 	if s.isBackground(ctx, sid) {
 		return purposeSupervise
 	}
+	if s.larkAgentConversation(ctx, machine, sid) {
+		return purposeLarkAgent
+	}
 	return "assistant"
 }
 
