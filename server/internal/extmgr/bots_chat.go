@@ -112,8 +112,65 @@ func (h *Manager) botEventFrom(ctx context.Context, payload []byte, api botport.
 		if json.Unmarshal(env.Event, &ev) == nil {
 			go h.botWelcome(ev.OperatorID.OpenID, ev.ChatID)
 		}
+	case botcard.EventBotMenu:
+		var ev botcard.BotMenu
+		if err := json.Unmarshal(env.Event, &ev); err != nil {
+			return nil, err
+		}
+		press := assistantwire.FeishuMenu{Key: ev.EventKey, EventID: assistantwire.FeishuEventID(env.Header.EventID), Owner: ev.Operator.OperatorID.OpenID}
+		if press.Command() == "" || ev.ChatType != "" && ev.ChatType != "p2p" {
+			return nil, nil
+		}
+		b := &h.bots
+		b.mu.Lock()
+		owner := b.set.Owner
+		id := "menu:" + env.Header.EventID
+		if !b.acceptBotEventLocked(api, env.Header.AppID) || owner == nil || owner.OpenID != press.Owner ||
+			ev.ChatID != "" && ev.ChatID != owner.ChatID || slices.Contains(b.seen, id) {
+			b.mu.Unlock()
+			return nil, nil
+		}
+		press.PairedAt = owner.At
+		b.rememberBotMessageLocked(id)
+		done := make(chan struct{})
+		prev := b.line
+		b.line = done
+		b.mu.Unlock()
+		go h.botMenu(api, press, time.Now(), prev, done)
 	}
 	return nil, nil
+}
+
+func (h *Manager) botMenu(source botport.Client, press assistantwire.FeishuMenu, since time.Time, prev, done chan struct{}) {
+	defer close(done)
+	if prev != nil {
+		timer := time.NewTimer(botTurnWait())
+		defer timer.Stop()
+		select {
+		case <-prev:
+		case <-timer.C:
+			return
+		}
+	}
+	api, set := h.botAPI()
+	if api == nil || api != source || set.Owner == nil || set.Owner.OpenID != press.Owner || !set.Owner.At.Equal(press.PairedAt) {
+		return
+	}
+	err := h.toAssistantSince(assistantwire.MethodFeishuMenu, press, since)
+	if err == nil {
+		return
+	}
+	h.forgetBotMessage("menu:" + string(press.EventID))
+	api, set = h.botAPI()
+	if api == nil || api != source || set.Owner == nil || set.Owner.OpenID != press.Owner || !set.Owner.At.Equal(press.PairedAt) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	text := i18n.T(h.userLang(), "hub-bots_chat.not_sent", i18n.Args{"error": clip(oneLine(err.Error()), 200)})
+	if _, err := api.Send(ctx, "open_id", press.Owner, botcard.TypeText, botcard.TextContent(text), feishuSendUUID()); err != nil {
+		h.logf("bots: tell: %v", err)
+	}
 }
 
 // botRecalled cancels a queued owner message locally, or tells the assistant
@@ -189,6 +246,18 @@ func (b *botHub) rememberBotMessageLocked(id string) {
 	if len(b.seen) > botSeenKeep {
 		b.seen = b.seen[len(b.seen)-botSeenKeep:]
 	}
+}
+
+// forgetBotMessage lets go of an event's id the hub remembered (rememberBotMessageLocked), for an event that was not
+// handed over after all.
+func (h *Manager) forgetBotMessage(id string) {
+	if id == "" {
+		return
+	}
+	b := &h.bots
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.seen = slices.DeleteFunc(b.seen, func(seen string) bool { return seen == id })
 }
 
 // feishuMaxUUID is the open platform's uuid length cap on the send/reply message APIs.

@@ -77,6 +77,36 @@ func newFakeHub() *fakeHub {
 	return &fakeHub{apps: map[string]appAnswer{}, blocking: map[string]bool{}}
 }
 
+func TestBotMenuRequiresCurrentOwnerAndUniqueEvent(t *testing.T) {
+	hub := newFakeHub()
+	service := newTestService(t, hub)
+	chat := service.chat()
+	paired := time.Unix(100, 0)
+	hub.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
+		return FeishuStatus{Ready: true, Enabled: true, Owner: "owner", PairedAt: paired, Features: FeishuFeatures{Main: true}}, nil
+	})
+	press := func(menu FeishuMenu) {
+		t.Helper()
+		if err := chat.FeishuMenu(t.Context(), menu); err != nil {
+			t.Fatal(err)
+		}
+		chat.t.workers.Wait()
+	}
+	chat.setBotCurrent(botTarget{Kind: targetMain})
+	press(FeishuMenu{Key: "new", Owner: "member", PairedAt: paired, EventID: "1"})
+	press(FeishuMenu{Key: "new", Owner: "owner", EventID: "1"})
+	press(FeishuMenu{Key: "new", Owner: "owner", PairedAt: paired})
+	press(FeishuMenu{Key: "new text", Owner: "owner", PairedAt: paired, EventID: "1"})
+	if chat.botTargetFor("", "").Kind != targetMain {
+		t.Fatal("an invalid press changed the destination")
+	}
+	press(FeishuMenu{Key: "new", Owner: "owner", PairedAt: paired, EventID: "1"})
+	press(FeishuMenu{Key: "main", Owner: "owner", PairedAt: paired, EventID: "1"})
+	if chat.botTargetFor("", "").Kind != targetPersona {
+		t.Fatal("expected the first valid press alone to change the destination")
+	}
+}
+
 func (f *fakeHub) answerApp(app, method string, answer appAnswer) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

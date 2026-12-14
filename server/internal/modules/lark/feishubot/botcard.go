@@ -46,6 +46,7 @@ const (
 	DomainFeishu       = botcard.DomainFeishu
 	DomainLark         = botcard.DomainLark
 	EventCardAction    = botcard.EventCardAction
+	EventBotMenu       = botcard.EventBotMenu
 	EventMessage       = botcard.EventMessage
 	EventP2PEntered    = botcard.EventP2PEntered
 	EventRecalled      = botcard.EventRecalled
