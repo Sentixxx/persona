@@ -1,4 +1,4 @@
-Start a separate coding Agent for part of your current supervised task, on your current computer and directory. It joins the SAME to-do with the SAME supervisor; this does not make you a task leader or create a new task. Use this instead of a runtime's standalone new-conversation tool (for example Codex create_thread). Title and prompt must describe work within the existing assignment; ask your supervisor for an unrelated task. The server chooses the task, parent, launcher and permission from your verified assignment, never from arguments. Unknown permission stays read-only. The result names the child session, to-do and supervisor. Do not retry a start with an uncertain result.{{template "shared/mcp_language" .}}
+Spawn an Agent for one bounded part of your task in your directory, with the same to-do and supervisor. Use this instead of create_thread. A spawned child cannot spawn again. The server sets launch and permission from your assignment. Unknown permission stays read-only. The receipt names the child, to-do and supervisor. Ask your supervisor about unrelated work or an uncertain start. Do not retry.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -10,7 +10,7 @@ Start a separate coding Agent for part of your current supervised task, on your 
     },
     "prompt": {
       "type": "string",
-      "description": "Self-contained assignment within the current task; include what evidence to return"
+      "description": "State the subtask's scope, exclusions and evidence to return. Never copy the parent assignment verbatim."
     }
   },
   "required": ["title", "prompt"],

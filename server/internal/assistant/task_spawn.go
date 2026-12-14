@@ -38,6 +38,28 @@ func (s *Service) taskSpawn(ctx context.Context, machine, session string, args j
 	if !ok {
 		return "", errors.New("task_spawn requires an active Agent on an open supervised task; ask your supervisor to assign one")
 	}
+	// One supervised handoff layer (#11999): a session already linked as a spawned child does the work itself and
+	// cannot hand out another supervised session. Discovery uses the same decision (spawnTools).
+	if spawnedCaller(t, machine, session) {
+		return "", fmt.Errorf("task_spawn is limited to one supervised handoff layer: you are a spawned child of task %s (%s); do this part of the work here, with your own in-session subagents if it splits, or report to your supervisor (report_to_supervisor) if another supervised task is needed. Nothing was started", t.ID, t.Title)
+	}
+	// Resolve the current assignment once: its prompt is the verbatim-copy baseline, and it also supplies the
+	// permission/model when this caller is that assignment's own Agent. No bound plan (including an ambiguous
+	// binding) falls back to Todo.Notes per #11999; a real plan read failure fails closed instead of comparing
+	// against stale text.
+	plan, planIndex, planErr := s.currentPlanAssignment(ctx, t)
+	if planErr != nil && !errors.Is(planErr, errTaskNotInPlan) {
+		return "", errors.New("task_spawn cannot read this task's current assignment; nothing was started; ask your supervisor, do not retry")
+	}
+	parentAssignment := t.Notes
+	if planErr == nil && planIndex >= 0 && planIndex < len(plan.Tasks) {
+		parentAssignment = plan.Tasks[planIndex].Prompt
+	}
+	// Refuse a verbatim copy of the caller's persisted assignment: the child must get a bounded subtask, not the
+	// whole parent assignment. Exact trimmed equality only; scope narrowing with background kept still passes.
+	if strings.TrimSpace(parentAssignment) == a.Prompt {
+		return "", errors.New("task_spawn refuses a prompt identical to the parent assignment: give the child a bounded subtask with its scope, what not to do, and the evidence to return rather than copying the whole assignment; ask your supervisor if the whole task must be re-run. Nothing was started")
+	}
 	parent, ok := s.session(ctx, machine, session)
 	if !ok || parent.Assistant || parent.Cwd == "" || parent.Launcher == "" {
 		return "", errors.New("Persona cannot verify this Agent's directory and launcher; ask your supervisor, nothing was started")
@@ -53,10 +75,8 @@ func (s *Service) taskSpawn(ctx context.Context, machine, session string, args j
 		}
 	}
 	var assignment *PlanTask
-	if assigned {
-		if p, i, err := s.currentPlanAssignment(ctx, t); err == nil && p.Tasks[i].Machine == machine {
-			assignment = &p.Tasks[i]
-		}
+	if assigned && planErr == nil && planIndex >= 0 && planIndex < len(plan.Tasks) && plan.Tasks[planIndex].Machine == machine {
+		assignment = &plan.Tasks[planIndex]
 	}
 	if mode == "" {
 		mode = "plan"
@@ -171,8 +191,20 @@ func (s *Service) spawnTask(ctx context.Context, machine, session string) (Todo,
 	return t, session != "" && ok && !t.Cancelled() && t.Supervision != nil && t.Supervision.Supervisor != ""
 }
 
+// spawnedCaller reports whether the caller is an active to-do Agent linked as a task_spawn child. The source is the
+// layer verdict (#11999): display ancestry, titles and directories never decide it.
+func spawnedCaller(t Todo, machine, session string) bool {
+	for _, a := range t.Agents {
+		if a.MachineID == machine && a.SessionID == session && a.active() && a.Source == sourceSpawned {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Service) spawnTools(ctx context.Context, machine, session string) []proto.Tool {
-	if _, ok := s.spawnTask(ctx, s.canonical(machine), session); ok {
+	machine = s.canonical(machine)
+	if task, ok := s.spawnTask(ctx, machine, session); ok && !spawnedCaller(task, machine, session) {
 		return toolsNamed([]string{"task_spawn"})
 	}
 	return nil

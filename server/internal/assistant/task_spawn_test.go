@@ -237,7 +237,6 @@ func TestTaskSpawnDoesNotElevatePermissions(t *testing.T) {
 		{"claude", "default", "manual", "default"},
 		{"claude", "plan", "manual", "plan"},
 		{"codex", "", "manual", "bypassPermissions"}, // the original assignment's persisted mode
-		{"codex", "", "spawned", "plan"},             // an unknown child cannot borrow that assignment's mode
 	} {
 		t.Run(tc.launcher+"/"+tc.mode+"/"+tc.source, func(t *testing.T) {
 			s, f, todo := spawnFixture(t, tc.launcher, tc.mode)
@@ -253,6 +252,102 @@ func TestTaskSpawnDoesNotElevatePermissions(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A spawned child is the one bounded layer (#11999): discovery hides task_spawn and a direct call is refused
+// before any start or link, so a second layer cannot be formed even with repeated attempts.
+func TestTaskSpawnRefusesASpawnedCaller(t *testing.T) {
+	s, f, todo := spawnFixture(t, "codex", "plan")
+	s.todos.mu.Lock()
+	s.todos.todos[todo.ID].Agents[0].Source = sourceSpawned
+	s.todos.mu.Unlock()
+	ctx := context.Background()
+	if tools := s.sessionMCPTools(ctx, "box", "s1", false, false); toolListed(tools, "task_spawn") {
+		t.Fatalf("task_spawn listed for a spawned caller: %+v", tools)
+	}
+	n := len(f.starts)
+	res := s.mcpCall(ctx, "box", "s1", "task_spawn", json.RawMessage(spawnArgs), false)
+	if !res.IsError || len(f.starts) != n || len(onlyTodo(s).Agents) != 1 {
+		t.Fatalf("spawned caller was accepted: %+v starts=%d agents=%d", res, len(f.starts), len(onlyTodo(s).Agents))
+	}
+	if !strings.Contains(res.Content[0].Text, "one supervised handoff layer") {
+		t.Fatalf("refusal should name the layer limit: %s", res.Content[0].Text)
+	}
+	// A repeated attempt stays refused and still starts nothing.
+	if res = s.mcpCall(ctx, "box", "s1", "task_spawn", json.RawMessage(spawnArgs), false); !res.IsError || len(f.starts) != n {
+		t.Fatalf("repeated spawned attempt changed state: %+v starts=%d", res, len(f.starts))
+	}
+}
+
+// The candidate prompt must not copy the caller's persisted assignment verbatim (#11999). Exact trimmed equality
+// is the only refusal rule; a bounded narrowing with background kept still starts.
+func TestTaskSpawnRefusesVerbatimParentPrompt(t *testing.T) {
+	parentPrompt := "把登录改造拆成几块交给 worker 做"
+	cases := []struct {
+		name   string
+		prompt string
+		want   bool // true = refused
+	}{
+		{"identical", parentPrompt, true},
+		{"only surrounding whitespace differs", "  \n" + parentPrompt + "\t ", true},
+		{"narrowed bounded subtask", parentPrompt + "；只做登录页布局，补测试并回报命令与结果", false},
+		{"different task", "检查 CI 日志并回报失败步骤", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, todo := spawnFixture(t, "codex", "plan")
+			ctx := context.Background()
+			if err := s.patchPlanTask(ctx, todo.PlanID, 0, func(task *PlanTask) {
+				task.Prompt = parentPrompt
+			}); err != nil {
+				t.Fatal(err)
+			}
+			n := len(f.starts)
+			args := json.RawMessage(`{"title":"bounded part","prompt":` + mustJSONString(t, tc.prompt) + `}`)
+			res := s.mcpCall(ctx, "box", "s1", "task_spawn", args, false)
+			if tc.want {
+				if !res.IsError || len(f.starts) != n || len(onlyTodo(s).Agents) != 1 {
+					t.Fatalf("verbatim prompt accepted: %+v starts=%d agents=%d", res, len(f.starts), len(onlyTodo(s).Agents))
+				}
+				if !strings.Contains(res.Content[0].Text, "identical to the parent assignment") {
+					t.Fatalf("refusal should explain the verbatim rule: %s", res.Content[0].Text)
+				}
+			} else if res.IsError || len(f.starts) != n+1 {
+				t.Fatalf("bounded prompt refused or not started: %+v starts=%d", res, len(f.starts))
+			}
+		})
+	}
+}
+
+// Without a resolvable PlanTask the comparison falls back to the persisted Todo.Notes (#11999).
+func TestTaskSpawnComparesTodoNotesWithoutPlan(t *testing.T) {
+	s, f, todo := spawnFixture(t, "codex", "plan")
+	ctx := context.Background()
+	if err := s.patchPlanTask(ctx, todo.PlanID, 0, func(task *PlanTask) { task.TodoID = "" }); err != nil {
+		t.Fatal(err)
+	}
+	s.todos.mu.Lock()
+	s.todos.todos[todo.ID].Notes = "legacy notes: investigate the flaky queue"
+	s.todos.mu.Unlock()
+	n := len(f.starts)
+	args := json.RawMessage(`{"title":"x","prompt":"  legacy notes: investigate the flaky queue  "}`)
+	if res := s.mcpCall(ctx, "box", "s1", "task_spawn", args, false); !res.IsError || len(f.starts) != n {
+		t.Fatalf("identical Notes prompt accepted: %+v starts=%d", res, len(f.starts))
+	}
+	// A narrowed prompt passes even when Notes and the candidate share background wording.
+	args = json.RawMessage(`{"title":"x","prompt":"legacy notes: investigate the flaky queue; only inspect the retry path and return the root cause"}`)
+	if res := s.mcpCall(ctx, "box", "s1", "task_spawn", args, false); res.IsError || len(f.starts) != n+1 {
+		t.Fatalf("narrowed Notes prompt refused: %+v", res)
+	}
+}
+
+func mustJSONString(t *testing.T, s string) string {
+	t.Helper()
+	raw, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
 }
 
 func TestTaskSpawnUsesOriginalAssignmentModelOnSameLauncher(t *testing.T) {
@@ -318,12 +413,10 @@ func TestTaskSpawnUsesOriginalAssignmentModelWithDefaultLauncher(t *testing.T) {
 func TestTaskSpawnNonAssignmentAgentKeepsReportedModel(t *testing.T) {
 	s, f, todo := spawnFixture(t, "claude", "default")
 	ctx := context.Background()
-	s.todos.mu.Lock()
-	s.todos.todos[todo.ID].Agents[0].Source = "spawned"
-	s.todos.mu.Unlock()
 	f.setSessions("box", proto.Session{MachineID: "box", SessionID: "s1", Agent: "claude", Launcher: "claude",
 		Cwd: "/code/app", PermissionMode: "default", Model: "upstream/model-x", Status: proto.StatusWorking})
 	if err := s.patchPlanTask(ctx, todo.PlanID, 0, func(task *PlanTask) {
+		task.Machine = "other-machine"
 		task.Launcher, task.Model = "claude", "relay/model-x-1m"
 	}); err != nil {
 		t.Fatal(err)
@@ -348,18 +441,20 @@ func TestTaskSpawnStartsWithTheParentsLaunchModel(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name              string
-		requested         *string
-		assignment        string
-		assignmentDefault bool
-		spawned           bool
-		catalog           []proto.AgentModel
-		want              string
+		name                   string
+		requested              *string
+		assignment             string
+		assignmentDefault      bool
+		otherMachineAssignment bool
+		catalog                []proto.AgentModel
+		want                   string
 	}{
 		{name: "node records the requested id", requested: &requested, want: requested},
 		{name: "node records the launcher default", requested: &launcherDefault},
 		{name: "older node uses the assignment launcher default", assignmentDefault: true},
-		{name: "spawned agent keeps its own request", requested: &requested, assignment: "relay/someone-else", spawned: true, want: requested},
+		// A first-layer caller whose current assignment belongs to another machine is not that assignment's
+		// agent, so its own requested model survives (#11999: keep this coverage on a non-spawned caller).
+		{name: "non-assignment agent keeps its own request", requested: &requested, assignment: "relay/someone-else", otherMachineAssignment: true, want: requested},
 		{name: "original assignment wins", requested: &requested, assignment: "relay/planned", want: "relay/planned"},
 		{name: "older node reports a unique resolution", catalog: []proto.AgentModel{row}, want: row.ID},
 		{name: "gateway independently lists the exact reply", catalog: []proto.AgentModel{gatewayRow}, want: reply},
@@ -375,17 +470,15 @@ func TestTaskSpawnStartsWithTheParentsLaunchModel(t *testing.T) {
 			s, f, todo := spawnFixtureOn(t, "claude", "plan", &profileTaskStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}})
 			ctx := context.Background()
 			setModel(t, s, "agent.new", ModelBinding{Provider: "launcher.claude", Model: "an-unrelated-task-default", Effort: "low"})
-			if tc.spawned {
-				s.todos.mu.Lock()
-				s.todos.todos[todo.ID].Agents[0].Source = "spawned"
-				s.todos.mu.Unlock()
-			}
 			f.agentModels = map[string][]proto.AgentModel{"claude": tc.catalog}
 			f.setSessions("box", proto.Session{SessionID: "s1", Agent: "claude", Launcher: "claude", Cwd: "/code/app",
 				PermissionMode: "plan", Model: reply, RequestedModel: tc.requested, Effort: "high", Status: proto.StatusWorking})
 			if err := s.patchPlanTask(ctx, todo.PlanID, 0, func(task *PlanTask) {
 				task.Launcher, task.Model = "claude", tc.assignment
 				task.LauncherDefaultModel = tc.assignmentDefault
+				if tc.otherMachineAssignment {
+					task.Machine = "other-machine"
+				}
 			}); err != nil {
 				t.Fatal(err)
 			}
