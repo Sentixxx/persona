@@ -178,11 +178,29 @@ func TestTransientNeedsYouBlipDoesNotEndWatch(t *testing.T) {
 	})
 }
 
-func TestSustainedNeedsYouEndsWatch(t *testing.T) {
+func TestSustainedUnconfirmedNeedsYouEndsAfterGrace(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		host := &fakeTurnHost{}
 		host.set(proto.Session{SessionID: "s1", Status: proto.StatusBlocked, State: proto.StateNeedsYou, Assistant: true}, false,
 			proto.Item{ID: "p1", Role: "user", Kind: proto.KindText, Text: "Run"})
+		start := time.Now()
+		ctx, cancel := context.WithTimeout(t.Context(), UnconfirmedNeedsYouGrace+2*time.Second)
+		defer cancel()
+		ended, ran := NewTurnWatcher(host, time.Second).Wait(ctx, "server", "s1", nil)
+		if elapsed := time.Since(start); elapsed != UnconfirmedNeedsYouGrace+time.Second {
+			t.Fatalf("watch ended after %v, want the full grace after the first observation", elapsed)
+		}
+		if !ended || !ran {
+			t.Fatalf("Wait = (%v, %v), want (true, true)", ended, ran)
+		}
+	})
+}
+
+func TestPendingInteractionNeedsYouEndsWatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		host := &fakeTurnHost{}
+		host.set(proto.Session{SessionID: "s1", Status: proto.StatusBlocked, State: proto.StateNeedsYou, Assistant: true, PendingInteractions: 1}, false,
+			proto.Item{ID: "tu1", Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "c1"})
 		ended, ran := waitForTurn(t, host)
 		if !ended || !ran {
 			t.Fatalf("Wait = (%v, %v), want (true, true)", ended, ran)
@@ -275,28 +293,41 @@ func TestUnreadableNewestItemDoesNotCountAsIdle(t *testing.T) {
 	})
 }
 
-func TestPersistentUnreadableItemsEndAtTheUnknownBound(t *testing.T) {
+func TestPersistentUnreadableItemsEndOnlyAtWatchDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		host := &fakeTurnHost{}
 		working := proto.Session{SessionID: "s1", Status: proto.StatusWorking, State: proto.StateWorking, Assistant: true}
 		idle := proto.Session{SessionID: "s1", Status: proto.StatusDone, State: proto.StateIdle, Assistant: true}
 		host.set(working, false, proto.Item{ID: "p1", Role: "user", Kind: proto.KindText, Text: "Run"})
 		watcher := NewTurnWatcher(host, time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
 		done := make(chan struct{})
+		var ended, ran bool
 		go func() {
-			watcher.Wait(context.Background(), "server", "s1", nil)
+			ended, ran = watcher.Wait(ctx, "server", "s1", nil)
 			close(done)
 		}()
 		synctest.Wait()
-		<-time.After(time.Second)
+		<-time.After(2 * time.Second)
 		host.set(idle, false, proto.Item{ID: "a1", Role: "assistant", Kind: proto.KindText, Text: "Done."})
 		host.setLastUnreadable(true)
-		<-time.After(8 * time.Second)
+		<-time.After(7 * time.Second)
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Fatal("watch ended before its deadline without a readable item")
+		default:
+		}
+		<-time.After(2 * time.Second)
 		synctest.Wait()
 		select {
 		case <-done:
 		default:
-			t.Fatal("persistent unknown item reads held the watch past its bounded grace")
+			t.Fatal("watch did not end at its context deadline")
+		}
+		if ended || !ran {
+			t.Fatalf("Wait = (%v, %v), want (false, true) at the watch deadline", ended, ran)
 		}
 	})
 }

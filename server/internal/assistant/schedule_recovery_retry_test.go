@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"runtime"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -787,4 +789,170 @@ func TestWaitTurnEndDoesNotHangOnOfflineTransientSession(t *testing.T) {
 			t.Fatalf("waitTurnEnd = (%v, %v), want (true, true)", ended, ran)
 		}
 	})
+}
+
+func TestLastTurnAPIErrorIgnoresQuotedMarkerInFinalReport(t *testing.T) {
+	hub := newFakeHub().withMachine()
+	service := newStorelessService(t, hub)
+	hub.setItems(proto.Item{Role: "assistant", Kind: proto.KindText, Text: "All checks passed after `API Error: 503 upstream unavailable`."})
+	if got := service.lastTurnAPIError(t.Context(), "server", "chat"); got != "" {
+		t.Fatalf("quoted report text: %q", got)
+	}
+	failure := proto.Item{Role: "assistant", Kind: proto.KindText, Text: "API Error: 503 upstream unavailable"}
+	hub.setItems(failure)
+	if got := service.lastTurnAPIError(t.Context(), "server", "chat"); got != failure.Text {
+		t.Fatalf("leading marker missed: %q", got)
+	}
+	hub.setItems(failure, proto.Item{Role: "user", Kind: proto.KindText, Text: "Next run"})
+	if got := service.lastTurnAPIError(t.Context(), "server", "chat"); got != "" {
+		t.Fatalf("previous run's error leaked into the new turn: %q", got)
+	}
+}
+
+func TestScheduledWatchKeepsUncertainTurnOpen(t *testing.T) {
+	for _, scenario := range []string{"missing session", "missing item", "tool media", "transient needs you", "pending interaction", "deadline"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				hub := newFakeHub().withMachine()
+				service := New(Options{Hub: hub, Store: func() Store { return &memStore{} }, Logf: testLogf(t)})
+				service.turnPoll = time.Second
+				start := time.Now()
+				ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+				defer cancel()
+				hub.answerNode(DeviceSessionGet, func(string, json.RawMessage) (any, error) {
+					elapsed := time.Since(start)
+					session := proto.Session{SessionID: "s1", Status: proto.StatusDone, State: proto.StateIdle}
+					switch {
+					case elapsed < 2*time.Second:
+						session.Status, session.State = proto.StatusWorking, proto.StateWorking
+					case elapsed < 12*time.Second:
+						switch scenario {
+						case "missing session":
+							return nil, errors.New("session unavailable")
+						case "transient needs you", "pending interaction":
+							session.State = proto.StateNeedsYou
+							if scenario == "pending interaction" {
+								session.PendingInteractions = 1
+							}
+						}
+					}
+					return map[string]any{"session": session, "ok": true}, nil
+				})
+				hub.answerNode(DeviceSessionItems, func(string, json.RawMessage) (any, error) {
+					item := proto.Item{ID: "answer", Role: "assistant", Kind: proto.KindText, Text: "Done"}
+					if time.Since(start) < 12*time.Second || scenario == "deadline" {
+						switch scenario {
+						case "missing item", "deadline":
+							return nil, errors.New("items unavailable")
+						case "tool media":
+							item = proto.Item{ID: "media", Kind: proto.KindImage, ToolUseID: "call"}
+						}
+					}
+					return map[string]any{"items": []proto.Item{item}}, nil
+				})
+				ended, ran := service.waitTurnFrom(ctx, "server", "s1", nil, scheduledrun.NewBaseline("", true, "", true))
+				elapsed := time.Since(start)
+				if !ran || ended != (scenario != "deadline") || scenario == "pending interaction" && elapsed != 3*time.Second ||
+					scenario != "pending interaction" && elapsed < 13*time.Second {
+					t.Fatalf("ended=%v ran=%v after %v", ended, ran, elapsed)
+				}
+			})
+		})
+	}
+}
+
+func TestNeedsYouConfirmation(t *testing.T) {
+	now := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+	tool := proto.Item{ID: "tu1", Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "call-1"}
+	text := proto.Item{ID: "a1", Role: "assistant", Kind: proto.KindText, Text: "working"}
+
+	t.Run("pending interaction settles after two polls", func(t *testing.T) {
+		c := proto.Session{State: proto.StateNeedsYou, PendingInteractions: 1}
+		var confirmation scheduledrun.NeedsYouConfirmation
+		if confirmation.Settled(c, tool, true, now) {
+			t.Fatal("first needs-you poll settled a pending interaction")
+		}
+		if !confirmation.Settled(c, tool, true, now.Add(time.Second)) {
+			t.Fatal("second unchanged pending interaction did not settle")
+		}
+	})
+
+	t.Run("active tool item without a card stays open", func(t *testing.T) {
+		c := proto.Session{State: proto.StateNeedsYou}
+		var confirmation scheduledrun.NeedsYouConfirmation
+		for i := 0; i < 20; i++ {
+			if confirmation.Settled(c, tool, true, now.Add(time.Duration(i)*time.Second)) {
+				t.Fatalf("unchanged active tool item settled at poll %d", i+1)
+			}
+		}
+	})
+
+	t.Run("unconfirmed prose wait needs the full grace", func(t *testing.T) {
+		c := proto.Session{State: proto.StateNeedsYou}
+		var confirmation scheduledrun.NeedsYouConfirmation
+		if confirmation.Settled(c, text, true, now) {
+			t.Fatal("first needs-you poll settled")
+		}
+		if confirmation.Settled(c, text, true, now.Add(scheduledrun.UnconfirmedNeedsYouGrace-time.Second)) {
+			t.Fatal("unconfirmed needs-you settled before the grace elapsed")
+		}
+		if !confirmation.Settled(c, text, true, now.Add(scheduledrun.UnconfirmedNeedsYouGrace)) {
+			t.Fatal("stable unconfirmed needs-you did not settle after the grace")
+		}
+	})
+
+	t.Run("new tool item restarts a pending interaction streak", func(t *testing.T) {
+		c := proto.Session{State: proto.StateNeedsYou, PendingInteractions: 1}
+		nextTool := proto.Item{ID: "tu2", Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "call-2"}
+		var confirmation scheduledrun.NeedsYouConfirmation
+		if confirmation.Settled(c, tool, true, now) {
+			t.Fatal("first poll settled")
+		}
+		if confirmation.Settled(c, nextTool, true, now.Add(time.Second)) {
+			t.Fatal("new tool work did not restart the needs-you streak")
+		}
+		if confirmation.Settled(c, nextTool, true, now.Add(2*time.Second)) {
+			t.Fatal("first poll after new tool work settled")
+		}
+		if !confirmation.Settled(c, nextTool, true, now.Add(3*time.Second)) {
+			t.Fatal("second unchanged poll after new tool work did not settle")
+		}
+	})
+
+	t.Run("unreadable item resets the streak", func(t *testing.T) {
+		c := proto.Session{State: proto.StateNeedsYou, PendingInteractions: 1}
+		var confirmation scheduledrun.NeedsYouConfirmation
+		confirmation.Settled(c, tool, true, now)
+		if confirmation.Settled(c, proto.Item{}, false, now.Add(time.Second)) {
+			t.Fatal("unreadable item settled the wait")
+		}
+		if confirmation.Settled(c, tool, true, now.Add(2*time.Second)) {
+			t.Fatal("first readable poll after an unknown item settled")
+		}
+		if !confirmation.Settled(c, tool, true, now.Add(3*time.Second)) {
+			t.Fatal("second consecutive readable poll did not settle")
+		}
+	})
+}
+
+func TestApiErrorTextRequiresLeadingMarker(t *testing.T) {
+	tests := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{name: "leading api error", text: "API Error: 503 upstream unavailable", want: true},
+		{name: "leading api error after whitespace", text: "\n  API Error: 429 rate limited\n", want: true},
+		{name: "leading model selection error", text: "There's an issue with the selected model", want: true},
+		{name: "quoted in prose", text: "The report explains that `API Error: 503 upstream unavailable` is transient.", want: false},
+		{name: "inline after explanation", text: "The command failed because API Error: 503 was returned by the gateway.", want: false},
+		{name: "ordinary report", text: "Completed the routine. Everything is healthy.", want: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := apiErrorText(tc.text); got != tc.want {
+				t.Fatalf("ApiErrorText(%q) = %v, want %v", tc.text, got, tc.want)
+			}
+		})
+	}
 }

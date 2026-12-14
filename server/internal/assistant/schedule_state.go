@@ -248,9 +248,7 @@ func currentTaskStateRun(items []proto.Item, key string) bool {
 	return i >= 0 && current == key
 }
 
-// taskStateUnknownLimit bounds consecutive history reads that cannot prove what happened to this run. Active
-// session/transcript work resets the streak, so a slow or lagging page gets several chances without holding a run
-// forever when the node is persistently unreadable.
+// taskStateUnknownLimit bounds consecutive readable pages missing the run prompt.
 const taskStateUnknownLimit = 3
 
 const (
@@ -354,7 +352,7 @@ func (c *Service) finishTaskStateRun(ctx context.Context, t Task, run ScheduleRu
 		d.exitReason = "starting"
 		return sess, d
 	}
-	if sess.State == proto.StateNeedsYou {
+	if sess.State == proto.StateNeedsYou && scheduledrun.ConcreteUserWait(sess) {
 		d.exitReason = "needs_you"
 		return sess, d
 	}
@@ -377,7 +375,7 @@ func (c *Service) finishTaskStateRun(ctx context.Context, t Task, run ScheduleRu
 		}
 	}
 	needWait := true
-	if d.promptStatus == promptStatusCurrent {
+	if d.promptStatus == promptStatusCurrent && sess.State != proto.StateNeedsYou {
 		needWait = c.shouldWaitTaskStateRun(ctx, machine, run.SessionID, t.stateRunKey, items)
 	}
 	for {
@@ -464,8 +462,8 @@ func idleReplyItem(session proto.Session, item proto.Item) bool {
 }
 
 // waitRunBackground waits for a settled, answered page of this run. A page that does not contain the run prompt is
-// unknown unless it is fresh and carries a different latest scheduled prompt; unknown reads get a short bounded
-// grace. Active session or transcript work keeps the wait open past that budget until the watch context ends.
+// unknown unless it is fresh and carries a different latest scheduled prompt. Active work and failed reads keep
+// the wait open until the watch context ends.
 func (s *Service) waitRunBackground(ctx context.Context, machine, sid, key string) (items []proto.Item, sess proto.Session, ok bool, exitReason string) {
 	return s.waitRunBackgroundAfter(ctx, machine, sid, key, "")
 }
@@ -475,8 +473,9 @@ func (s *Service) waitRunBackgroundAfter(ctx context.Context, machine, sid, key,
 	if s.turnPoll > 0 {
 		poll = s.turnPoll
 	}
-	quiet, needsYou, unknown := 0, 0, 0
-	looked, needsYouID := "", ""
+	quiet, unknown := 0, 0
+	var needsYou scheduledrun.NeedsYouConfirmation
+	looked := ""
 	hasLooked, lookedStaged, lookedCurrent := false, false, false
 	for {
 		select {
@@ -488,37 +487,24 @@ func (s *Service) waitRunBackgroundAfter(ctx context.Context, machine, sid, key,
 		idleReply = ""
 		c, read := s.session(ctx, machine, sid)
 		if !read {
-			unknown++
-			if unknown >= taskStateUnknownLimit {
-				return nil, proto.Session{}, false, "session_read_unknown"
-			}
+			quiet, unknown, lookedCurrent = 0, 0, false
+			needsYou.Reset()
 			continue
 		}
 		if scheduledrun.SessionHardStopped(c) {
 			return nil, proto.Session{}, false, "hard_stop"
 		}
 		if c.State == proto.StateNeedsYou {
-			quiet = 0
-			if needsYou == 0 {
-				if it, found := s.lastItem(ctx, machine, sid); found {
-					needsYouID = it.ID
-				}
-			}
-			needsYou++
-			if needsYou >= 2 {
-				// A new tool item after the first NeedsYou poll means the turn moved again; a pending approval with
-				// the same newest item is a real wait for the user and must not be held until the watch timeout.
-				if it, found := s.lastItem(ctx, machine, sid); found && it.ID != needsYouID && scheduledrun.ItemShowsMidTurnWork(it) {
-					needsYou, needsYouID = 0, it.ID
-					continue
-				}
+			quiet, unknown, lookedCurrent = 0, 0, false
+			it, found := s.lastItem(ctx, machine, sid)
+			if needsYou.Settled(c, it, found, time.Now()) {
 				return nil, proto.Session{}, false, "needs_you"
 			}
 			continue
 		}
-		needsYou, needsYouID = 0, ""
+		needsYou.Reset()
 		if scheduledrun.SessionInProgress(c) {
-			quiet, unknown = 0, 0
+			quiet, unknown, lookedCurrent = 0, 0, false
 			continue
 		}
 		if quiet++; quiet < 2 && previousReply == "" {
@@ -527,19 +513,14 @@ func (s *Service) waitRunBackgroundAfter(ctx context.Context, machine, sid, key,
 		last, read := s.lastItem(ctx, machine, sid)
 		staged := s.taskStateStaged(key)
 		if !read {
-			if unknown++; unknown >= taskStateUnknownLimit {
-				return nil, proto.Session{}, false, "item_read_unknown"
-			}
+			unknown, lookedCurrent = 0, false
 			continue
 		}
 		if hasLooked && last.ID == looked && staged == lookedStaged && lookedCurrent {
 			continue
 		}
 		if items, read = s.taskStateItems(ctx, machine, sid); !read {
-			lookedCurrent = false
-			if unknown++; unknown >= taskStateUnknownLimit {
-				return nil, c, false, "history_read_unknown"
-			}
+			unknown, lookedCurrent = 0, false
 			continue
 		}
 		looked, hasLooked, lookedStaged = last.ID, true, staged
@@ -547,7 +528,7 @@ func (s *Service) waitRunBackgroundAfter(ctx context.Context, machine, sid, key,
 			return items, c, false, "turn_error"
 		}
 		status := runPromptEvidence(items, key)
-		lookedCurrent = status == promptStatusCurrent
+		lookedCurrent = status == promptStatusCurrent && last.ID != "" && len(items) > 0 && items[len(items)-1].ID == last.ID
 		if status == promptStatusMissing && previousReply != "" && last.ID == previousReply && idleReplyItem(c, last) && len(items) > 0 {
 			tail := items[len(items)-1]
 			if tail.ID == previousReply && scheduledrun.ItemShowsTurnEnded(tail, scheduledrun.TurnDurationKind) && !s.taskStateStaged(key) {
@@ -568,7 +549,7 @@ func (s *Service) waitRunBackgroundAfter(ctx context.Context, machine, sid, key,
 			continue
 		}
 		unknown = 0
-		if !runPromptAnswered(items, key) {
+		if !runPromptAnswered(items, key) || items[len(items)-1].ID != last.ID {
 			continue
 		}
 		if staged || runBackground(items, key) == 0 {

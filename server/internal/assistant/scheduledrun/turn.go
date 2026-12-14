@@ -2,6 +2,7 @@ package scheduledrun
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -35,10 +36,37 @@ func NewTurnWatcher(host TurnHost, poll time.Duration) TurnWatcher {
 
 const TurnDurationKind = "turn_duration"
 
-// unknownReadLimit bounds consecutive session/item read failures before the watcher returns an uncertain terminal
-// decision. The caller's state settlement adds its own shorter prompt-evidence grace, while the watch context remains
-// the absolute bound for active work.
-const unknownReadLimit = 6
+const UnconfirmedNeedsYouGrace = 30 * time.Second
+
+func ConcreteUserWait(session proto.Session) bool {
+	return session.PendingInteractions > 0 || session.AwaitsReply || strings.TrimSpace(session.Asks) != ""
+}
+
+type NeedsYouConfirmation struct {
+	polls  int
+	since  time.Time
+	itemID string
+}
+
+func (confirmation *NeedsYouConfirmation) Reset() { *confirmation = NeedsYouConfirmation{} }
+
+func (confirmation *NeedsYouConfirmation) Settled(session proto.Session, last proto.Item, read bool, now time.Time) bool {
+	concrete := ConcreteUserWait(session)
+	changed := last.ID != confirmation.itemID && confirmation.polls > 0
+	if !read || (!concrete || changed) && ItemShowsMidTurnWork(last) {
+		confirmation.Reset()
+		return false
+	}
+	if confirmation.polls == 0 || changed {
+		confirmation.since = now
+		confirmation.itemID = last.ID
+	}
+	confirmation.polls++
+	if concrete {
+		return confirmation.polls >= 2
+	}
+	return now.Sub(confirmation.since) >= UnconfirmedNeedsYouGrace
+}
 
 // Wait waits until the sent turn is over. ended is false when ctx ends; ran says the turn was observed working.
 func (w TurnWatcher) Wait(ctx context.Context, machine, sid string, onReady func()) (ended, ran bool) {
@@ -58,10 +86,7 @@ func (w TurnWatcher) WaitFrom(ctx context.Context, machine, sid string, onReady 
 	if onReady != nil {
 		onReady()
 	}
-	midTurn := func(it proto.Item, hasLast bool) bool {
-		if !hasLast {
-			return false
-		}
+	midTurn := func(it proto.Item) bool {
 		if ItemShowsMidTurnWork(it) {
 			return true
 		}
@@ -69,11 +94,10 @@ func (w TurnWatcher) WaitFrom(ctx context.Context, machine, sid string, onReady 
 			return false
 		}
 		items, ok := w.host.MidTurnTail(ctx, machine, sid)
-		return ok && TailShowsMidTurnWork(items, TurnDurationKind)
+		return !ok || TailShowsMidTurnWork(items, TurnDurationKind)
 	}
-	idle, needsYou := 0, 0
-	sessionUnknown, itemUnknown := 0, 0
-	needsYouItem := ""
+	idle := 0
+	var needsYou NeedsYouConfirmation
 	lastIdleText := ""
 	for {
 		select {
@@ -83,13 +107,10 @@ func (w TurnWatcher) WaitFrom(ctx context.Context, machine, sid string, onReady 
 		}
 		c, ok := w.host.Session(ctx, machine, sid)
 		if !ok {
-			idle, needsYou, lastIdleText = 0, 0, ""
-			if sessionUnknown++; sessionUnknown >= unknownReadLimit {
-				return true, ran
-			}
+			idle, lastIdleText = 0, ""
+			needsYou.Reset()
 			continue
 		}
-		sessionUnknown = 0
 		if baseline != nil && !before.errorKnown {
 			before.turnError, before.errorKnown = c.TurnError, true
 			unknownUntil = time.Now().Add(time.Minute)
@@ -97,30 +118,19 @@ func (w TurnWatcher) WaitFrom(ctx context.Context, machine, sid string, onReady 
 		previousError := !ran && c.TurnError != "" && c.TurnError == before.turnError &&
 			(unknownUntil.IsZero() || time.Now().Before(unknownUntil))
 		if !previousError && w.host.TransientRetryPending(ctx, machine, sid, c) {
-			ran, idle, needsYou, lastIdleText = true, 0, 0, ""
+			ran, idle, lastIdleText = true, 0, ""
+			needsYou.Reset()
 			continue
 		}
 		if c.State == proto.StateNeedsYou {
 			ran, idle, lastIdleText = true, 0, ""
-			if needsYou == 0 {
-				if it, found := w.host.LastItem(ctx, machine, sid); found {
-					needsYouItem = it.ID
-				}
-			}
-			// Require two consecutive polls in StateNeedsYou (matching idle >= 2) so a brief transient
-			// StatusBlocked blip mid-turn does not terminate the watch and drop the state draft or round.
-			// A new tool item after the first poll means the turn moved again; the same newest item is a real wait for
-			// the user and still ends promptly on the second poll.
-			if needsYou++; needsYou >= 2 {
-				if it, found := w.host.LastItem(ctx, machine, sid); found && it.ID != needsYouItem && ItemShowsMidTurnWork(it) {
-					needsYou, needsYouItem = 0, it.ID
-					continue
-				}
+			it, found := w.host.LastItem(ctx, machine, sid)
+			if needsYou.Settled(c, it, found, time.Now()) {
 				return true, ran
 			}
 			continue
 		}
-		needsYou, needsYouItem = 0, ""
+		needsYou.Reset()
 		if c.Status == proto.StatusWorking || (c.State == proto.StateWorking && !c.BackgroundWorking) {
 			ran, idle, lastIdleText = true, 0, ""
 			continue
@@ -133,12 +143,8 @@ func (w TurnWatcher) WaitFrom(ctx context.Context, machine, sid string, onReady 
 			it, hasLast := w.host.LastItem(ctx, machine, sid)
 			if !hasLast {
 				lastIdleText = ""
-				if itemUnknown++; itemUnknown >= unknownReadLimit {
-					return true, false
-				}
 				continue
 			}
-			itemUnknown = 0
 			if before.itemKnown && it.ID != before.itemID {
 				if (c.TurnError != "" && !previousError) || it.TurnDuration != nil || it.Kind == TurnDurationKind {
 					return true, false
@@ -156,16 +162,7 @@ func (w TurnWatcher) WaitFrom(ctx context.Context, machine, sid string, onReady 
 		}
 		if !SessionHardStopped(c) {
 			it, hasLast := w.host.LastItem(ctx, machine, sid)
-			if !hasLast {
-				// An unreadable newest item is unknown, not proof of an unchanged idle turn.
-				idle = 0
-				if itemUnknown++; itemUnknown >= unknownReadLimit {
-					return true, ran
-				}
-				continue
-			}
-			itemUnknown = 0
-			if midTurn(it, hasLast) {
+			if !hasLast || midTurn(it) {
 				idle = 0
 				continue
 			}

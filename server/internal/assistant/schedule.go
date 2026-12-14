@@ -3457,7 +3457,7 @@ func (s *Service) stillEnded(ctx context.Context, machine, sid string, items []p
 		return false
 	}
 	c, ok := s.session(ctx, machine, sid)
-	if !ok || c.Status == proto.StatusWorking || (c.State == proto.StateWorking && !c.BackgroundWorking) || c.Starting {
+	if !ok || scheduledrun.SessionInProgress(c) || c.State == proto.StateNeedsYou {
 		return false
 	}
 	id, ok := s.lastItemID(ctx, machine, sid)
@@ -3474,9 +3474,10 @@ func (s *Service) lastTurnAPIError(ctx context.Context, machine, sid string) str
 	if err := s.call(cctx, machine, DeviceSessionItems, map[string]any{"session_id": sid, "limit": 8, "lazy_images": true}, &res); err != nil {
 		return ""
 	}
-	for i := len(res.Items) - 1; i >= 0; i-- {
-		it := res.Items[i]
-		if it.Role != "assistant" && it.Kind != "" && it.Kind != "text" {
+	_, items := splitLastTurn(res.Items)
+	for i := len(items) - 1; i >= 0; i-- {
+		it := items[i]
+		if it.Role != "assistant" && it.Role != "" || it.Kind != "" && it.Kind != proto.KindText {
 			continue
 		}
 		text := strings.TrimSpace(it.Text)
@@ -3499,8 +3500,9 @@ func cutOff(answer string) bool { return assistantwire.CutOff(answer) }
 
 // apiErrorText: what Claude Code answers when the model call itself failed (an error card in the app).
 func apiErrorText(text string) bool {
+	text = strings.TrimSpace(text)
 	for _, marker := range apiErrorMarkers {
-		if strings.Contains(text, marker) {
+		if strings.HasPrefix(text, marker) {
 			return true
 		}
 	}

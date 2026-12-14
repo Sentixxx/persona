@@ -785,7 +785,7 @@ func TestFinishTaskStateRunExitsForHardStops(t *testing.T) {
 		{name: "turn error", sess: proto.Session{TurnError: "model failed"}, want: "hard_stop"},
 		{name: "user interrupted", sess: proto.Session{Status: proto.StatusInterrupted}, want: "hard_stop"},
 		{name: "starting", sess: proto.Session{Starting: true}, want: "starting"},
-		{name: "needs you", sess: proto.Session{State: proto.StateNeedsYou}, want: "needs_you"},
+		{name: "needs you", sess: proto.Session{State: proto.StateNeedsYou, PendingInteractions: 1}, want: "needs_you"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			host := newLaggingHost(t, tc.sess)
@@ -796,6 +796,39 @@ func TestFinishTaskStateRunExitsForHardStops(t *testing.T) {
 				t.Fatalf("exit reason = %q, want %q", decision.exitReason, tc.want)
 			}
 		})
+	}
+}
+
+func TestFinishTaskStateRunWithoutPendingInteractionKeepsWaiting(t *testing.T) {
+	task := Task{ID: "patrol", Repeat: repeatInterval, stateRunKey: "key"}
+	sess := proto.Session{SessionID: "chat-ny", Assistant: true, Status: proto.StatusBlocked, State: proto.StateNeedsYou}
+	host := newLaggingHost(t, sess)
+	prompt := settlementPrompt(task, "key", time.Now().UTC())
+	host.setItems(prompt, proto.Item{ID: "a-partial", Role: "assistant", Kind: proto.KindText, Text: "still working"})
+	service := New(Options{Hub: host.fakeHub, Logf: testLogf(t)})
+	service.turnPoll = 5 * time.Millisecond
+	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Millisecond)
+	defer cancel()
+	_, decision := service.finishTaskStateRun(ctx, task, ScheduleRun{SessionID: "chat-ny"}, "server", sess)
+	if decision.exitReason != "watch_context" {
+		t.Fatalf("exit reason = %q, want watch_context while the state stays unconfirmed", decision.exitReason)
+	}
+}
+
+func TestWaitRunBackgroundHistoryReadFailuresDoNotSettle(t *testing.T) {
+	task := Task{ID: "patrol", Repeat: repeatInterval, stateRunKey: "key"}
+	sess := proto.Session{SessionID: "chat-history", Assistant: true, Status: proto.StatusDone, State: proto.StateIdle}
+	host := newLaggingHost(t, sess)
+	prompt := settlementPrompt(task, "key", time.Now().UTC())
+	host.setItems(prompt, proto.Item{ID: "a-final", Role: "assistant", Kind: proto.KindText, Text: "All done."})
+	host.script.errors = map[int]bool{1: true, 2: true, 3: true}
+	service := New(Options{Hub: host.fakeHub, Logf: testLogf(t)})
+	service.turnPoll = 5 * time.Millisecond
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	items, _, ok, why := service.waitRunBackground(ctx, "server", "chat-history", "key")
+	if !ok || why != "answered" || len(items) == 0 {
+		t.Fatalf("waitRunBackground = (items=%d, ok=%v, why=%q), want recovered history and true/answered", len(items), ok, why)
 	}
 }
 
