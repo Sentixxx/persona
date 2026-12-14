@@ -365,6 +365,27 @@ func (s *Service) stuckStartQueued(ctx context.Context, t Todo) bool {
 	return p.Tasks[i].Queue != nil
 }
 
+func movingWithin(agents []proto.Session, progress []time.Time, now time.Time, window time.Duration) bool {
+	var last time.Time
+	for _, at := range progress {
+		last = stuckLater(last, at)
+	}
+	working := false
+	for _, session := range agents {
+		if session.Status == proto.StatusOffline {
+			continue
+		}
+		if aliveBackgroundWork(session, now) {
+			return true
+		}
+		if session.State == proto.StateWorking {
+			working = true
+			last = stuckLater(last, stalledSessionMoved(session))
+		}
+	}
+	return working && now.Sub(last) < window
+}
+
 // stuckWatch is one pass of the stuck watch (see above) at now, with the machines' lists read in this pass. It
 // returns the signals it raised.
 func (s *Service) stuckWatch(ctx context.Context, now time.Time, lists machineSessions) []superviseSignal {
@@ -409,9 +430,26 @@ func (s *Service) stuckWatch(ctx context.Context, now time.Time, lists machineSe
 				starting = s.stuckStartQueued(ctx, t)
 			}
 		}
-		c, ok := stuckOf(t, agents, starting, s.realProgressAt(agents), now)
+		progress := s.realProgressAt(agents)
+		c, ok := stuckOf(t, agents, starting, progress, now)
 		if due, has := t.dueBy(loc); !ok && has {
 			c, ok = overdueStuckOf(t, due, starting, now) // past its deadline and still open (plan_due.go)
+			if ok {
+				moved := []time.Time{progress}
+				for _, agent := range activeTodoAgents(t) {
+					moved = append(moved, agent.LinkedAt)
+				}
+				if report := t.Supervision.Progress; report != nil {
+					moved = append(moved, report.At)
+				}
+				if movingWithin(agents, moved, now, stuckAfter) {
+					plan, index, err := s.currentPlanAssignment(ctx, t)
+					if err == nil {
+						task := plan.Tasks[index]
+						ok = task.DueSource != dueAuto || task.Due != todoDueString(t)
+					}
+				}
+			}
 		}
 		if ok {
 			cases = append(cases, found{t: t, c: c, sup: s.effectiveSupervisor(ctx, cfg, t)})
