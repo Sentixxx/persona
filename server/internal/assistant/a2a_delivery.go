@@ -100,51 +100,6 @@ func (s *Service) a2aItems(ctx context.Context, ref a2aRef) ([]proto.Item, error
 	return res.Items, err
 }
 
-type a2aTurnView struct {
-	echo, current, closed, interrupted, failed bool
-	reply                                      string
-}
-
-// a2aTurn binds only the exchange after the exact input. A completed older
-// exchange can be recovered after restart if the transcript closed that turn.
-func a2aTurn(items []proto.Item, id string) a2aTurnView {
-	var out a2aTurnView
-	start := -1
-	for i, item := range items {
-		user := item.Role == "user" && item.Kind != proto.KindToolResult
-		if user || item.Wake || item.Injected != nil {
-			if user && (item.ClientMsgID == id || prompts.RelayMessageID(item.Text) == id) {
-				start = i
-			} else if start != -1 {
-				return a2aReadTurn(items[start:i], false)
-			}
-		}
-	}
-	if start != -1 {
-		out = a2aReadTurn(items[start:], true)
-	}
-	return out
-}
-
-func a2aReadTurn(items []proto.Item, current bool) a2aTurnView {
-	end, closed := turnEndOf(items)
-	out := a2aTurnView{echo: true, current: current, closed: closed}
-	for _, item := range items {
-		if item.Role == "assistant" && item.Kind == proto.KindText && !item.Narration && item.Text != "" {
-			if item.IsError {
-				out.failed = true
-				continue
-			}
-			out.failed = false
-			out.reply = a2aCleanText(item.Text)
-		}
-		if closed && item.ID == end.Key && item.Kind == proto.KindNotice && item.Text == userStoppedNotice {
-			out.interrupted = true
-		}
-	}
-	return out
-}
-
 func (s *Service) a2aProcess(ctx context.Context, st a2aStore, cfg assistantwire.A2AConfig, t *a2aTask) error {
 	if t.SourceSession != "" && !s.a2aTaskEndpointAllowed(ctx, cfg, t.source(), t) {
 		if !a2aTerminal(t.State) && s.a2aEndpointClosed(ctx, cfg, t.source()) {
@@ -772,6 +727,35 @@ func (s *Service) a2aReceipt(ctx context.Context, st a2aStore, id string, seq in
 	return errA2AConflict
 }
 
+type a2aInteractionRecorder interface {
+	InteractionRecord(context.Context, string) (*db.InteractionRecord, error)
+}
+
+func a2aTrackedAuthPending(ctx context.Context, st a2aStore, t *a2aTask, cards []proto.Interaction, sess proto.Session) bool {
+	if len(t.AuthInteractions) == 0 {
+		// No card record was available at auth entry; follow the session's aggregate pending state conservatively.
+		return PendingInteraction(sess.Status, sess.State, sess.PendingInteractions)
+	}
+	if AuthCardsPending(t.AuthInteractions, cards) {
+		return true
+	}
+	recorder, ok := st.(a2aInteractionRecorder)
+	if !ok {
+		return false
+	}
+	for _, id := range t.AuthInteractions {
+		rec, err := recorder.InteractionRecord(ctx, id)
+		if err != nil {
+			// A database read failure is not evidence that the owner's card ended.
+			return true
+		}
+		if rec != nil && rec.Status == "pending" {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Service) a2aObserve(ctx context.Context, st a2aStore, t *a2aTask) error {
 	if t.State != a2aWorking && t.State != a2aAuth {
 		return nil
@@ -792,39 +776,26 @@ func (s *Service) a2aObserve(ctx context.Context, st a2aStore, t *a2aTask) error
 	if err != nil {
 		return nil
 	}
-	turn := a2aTurn(items, a2aDeliveryID(t.ID, message.Seq))
-	var state, text string
-	switch {
-	case (!turn.echo || !turn.closed && (!turn.current || turn.reply == "" || turn.failed)) &&
-		a2aIdle(sess) && time.Since(message.Attempted) > a2aConfirmFor:
-		state, text = a2aFailed, "Persona could not find the receiving session's finished task turn."
-	case !turn.echo:
-		return nil
-	case len(t.Events) >= a2aMaxEvents-1:
-		state, text = a2aFailed, "This task reached its event limit."
-	case turn.interrupted:
-		state, text = a2aFailed, "The receiving session was interrupted."
-	case turn.failed && turn.closed && (!turn.current || a2aIdle(sess)):
-		state, text = a2aFailed, "The receiving session reported an execution failure."
-	case turn.closed && !turn.current && turn.reply != "":
-		state, text = a2aFinalReply(t.ID, turn.reply)
-	case !turn.current:
-		return nil
-	case sess.Status == proto.StatusBlocked && t.State == a2aWorking:
-		state, text = a2aAuth, "The receiving session is waiting for an interaction in Persona."
-	case sess.Status == proto.StatusInterrupted:
-		state, text = a2aFailed, "The receiving session was interrupted."
-	case sess.Status == proto.StatusOffline && a2aStopped(sess):
-		state, text = a2aFailed, "The receiving session stopped before finishing the task."
-	case a2aIdle(sess) && sess.FailureReason != "":
-		state, text = a2aFailed, "The receiving session reported an execution failure."
-	case a2aIdle(sess) && turn.reply != "":
-		state, text = a2aFinalReply(t.ID, turn.reply)
-	case a2aIdle(sess) && turn.closed:
-		state, text = a2aFailed, "The receiving session ended its turn without a result."
-	case sess.Status == proto.StatusWorking && t.State == a2aAuth:
-		state, text = a2aWorking, "The receiving session resumed work."
-	default:
+	cards := s.pendingInteractionsForSession(t.TargetMachine, t.TargetSession)
+	trackedPending := t.State == a2aAuth && a2aTrackedAuthPending(ctx, st, t, cards, sess)
+	state, text, stale, clearAt, persist := ObserveTask(
+		t.State, t.ID, a2aDeliveryID(t.ID, message.Seq), items, sess, message.Attempted,
+		len(t.Events) >= a2aMaxEvents-1, t.AuthStale, t.AuthClearAt, trackedPending, t.AuthInteractions, a2aConfirmFor)
+	t.AuthStale, t.AuthClearAt = stale, clearAt
+	captureCards := ShouldCaptureAuthCards(t.State, state, t.AuthCardsCaptured)
+	if captureCards {
+		// Capture only this auth episode's entry observation. Cards raised by a later unrelated turn must not become
+		// candidates whose approval result can complete or fail this task.
+		t.AuthInteractions = AuthCardIDs(items, a2aDeliveryID(t.ID, message.Seq), cards)
+		t.AuthCardsCaptured = true
+	}
+	if state != "" && state != a2aWorking && state != a2aAuth {
+		t.AuthInteractions, t.AuthCardsCaptured = nil, false
+	}
+	if state == "" {
+		if persist || captureCards {
+			return s.a2aSave(ctx, st, t)
+		}
 		return nil
 	}
 	t.append(a2aReturn(t, a2aEvent{ID: randomHex(16), Kind: "status", State: state, Text: text}))

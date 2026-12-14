@@ -524,15 +524,20 @@ func TestA2AIsDefaultForTrustedSessionsAndDispatch(t *testing.T) {
 		t.Fatalf("changed prompt was accepted on retry: %s", resultText(conflict))
 	}
 	cfg := s.a2aConfig(ctx)
-	h.setItems(proto.Item{Role: "user", Text: prompt})
-	task = a2aProcessOne(t, s, st, cfg, task.ID)
-	if task.State != a2aWorking {
-		t.Fatalf("first prompt was not recognized: %+v", task.Events)
-	}
+	h.setItems(
+		proto.Item{Role: "user", Text: prompt},
+		proto.Item{Role: "assistant", Kind: proto.KindText, Text: "Waiting for approval."},
+		proto.Item{Role: "system", Kind: "turn_duration", TurnDuration: &proto.TurnDuration{TurnID: "auth-t1"}},
+	)
 	setStatus(h.fakeHub, task.TargetMachine, task.TargetSession, proto.StatusBlocked)
 	task = a2aProcessOne(t, s, st, cfg, task.ID)
+	task = a2aProcessOne(t, s, st, cfg, task.ID)
 	if task.State != a2aAuth {
-		t.Fatalf("native blocker status: %s", task.State)
+		t.Fatalf("closed waiting turn did not enter auth: %s", task.State)
+	}
+	task.AuthInteractions, task.AuthCardsCaptured = []string{"ix-approval-retry"}, true
+	if err := s.a2aSave(ctx, st, task); err != nil {
+		t.Fatal(err)
 	}
 	parentSession := parent.Ref.Session
 	setStatus(h.fakeHub, parent.Ref.Machine, parentSession, proto.StatusDone)
@@ -552,6 +557,21 @@ func TestA2AIsDefaultForTrustedSessionsAndDispatch(t *testing.T) {
 	a2aProcessOne(t, restarted, st, cfg, task.ID)
 	if len(h.sends) != 2 || h.sends[1].Device != parent.Ref.Machine || !strings.Contains(string(h.sends[1].Params), "resumed work") {
 		t.Fatalf("resumed status was not sent to the parent: %+v", h.sends)
+	}
+	approval := approvalResultTextWithSummary("ix-approval-retry", "resolved", "Terminal", "Retry the exact send now.")
+	h.setItems(
+		proto.Item{Role: "user", Text: prompt},
+		proto.Item{Role: "assistant", Kind: proto.KindText, Text: "Waiting for approval."},
+		proto.Item{Role: "system", Kind: "turn_duration", TurnDuration: &proto.TurnDuration{TurnID: "auth-t1"}},
+		proto.Item{Role: "user", Text: approval},
+		proto.Item{Role: "assistant", Kind: proto.KindText, Text: "Sent successfully."},
+		proto.Item{Role: "system", Kind: "turn_duration", TurnDuration: &proto.TurnDuration{TurnID: "auth-t2"}},
+	)
+	setStatus(h.fakeHub, task.TargetMachine, task.TargetSession, proto.StatusIdle)
+	task = a2aProcessOne(t, restarted, st, cfg, task.ID)
+	task = a2aProcessOne(t, restarted, st, cfg, task.ID)
+	if task.State != a2aComplete {
+		t.Fatalf("detached approval retry did not complete: %s", task.State)
 	}
 }
 
