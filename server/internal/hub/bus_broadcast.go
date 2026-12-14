@@ -49,6 +49,7 @@ var hubMessageTypes = map[string]bool{
 	"delta":                true, "live": true, proto.FeatureMessageSendState: true, proto.FeatureTodoSendState: true,
 	"screen": true, "tool_call": true, "hook_event": true, "fs_changed": true, "desktops": true, "endpoints": true,
 	"terminal": true, "terminal_control": true, "herdr_state": true, "herdr_focus": true, "herdr_end": true, "herdr_data": true,
+	"terminal_output_auth": true, "terminal_replay": true,
 	"fleet": true, "liveactivity": true, "look": true, "personas": true, "managers": true, "hub_update": true,
 	"mutes": true, "pins": true,
 	"hub_restarting":                           true,

@@ -247,6 +247,11 @@ func managerSentTypes(t *testing.T) []string {
 
 // Manager and hub registries must match their producers and remain disjoint.
 func TestBroadcastTypes(t *testing.T) {
+	for _, typ := range []string{"terminal_output_auth", "terminal_replay"} {
+		if !hubMessageTypes[typ] || managerMessageTypes[typ] {
+			t.Errorf("%q must be reserved to the hub", typ)
+		}
+	}
 	if !hubMessageTypes[string(extwire.EventWebBundleGrantRevoked)] {
 		t.Error("Web bundle revocation must be reserved to the hub")
 	}
