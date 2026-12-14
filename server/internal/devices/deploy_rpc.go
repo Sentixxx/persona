@@ -7,12 +7,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/buswire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/link"
@@ -118,6 +120,8 @@ type nodeDeployRecord struct {
 	HotUpdate        bool                 `json:"hot_update,omitempty"`
 	PreviousInstance proto.NodeInstanceID `json:"previous_instance,omitempty"`
 	RunnersBefore    int                  `json:"runners_before,omitempty"`
+	beginSent        bool
+	commitSent       bool
 }
 
 type nodeDeployWatch struct {
@@ -285,12 +289,24 @@ func (m *Machine) canDeployLocked() error {
 func (m *Machine) deployRecordKey() string { return "node.deploy." + m.cfg.ID }
 
 func (m *Machine) saveDeployRecord(ctx context.Context, record nodeDeployRecord) error {
+	return m.saveDeployRecordWithContext(ctx, record, record.Phase, record.TransactionID)
+}
+
+func (m *Machine) saveDeployRecordWithContext(ctx context.Context, record nodeDeployRecord, phase, txID string) error {
 	if m.d.opts.Store == nil {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(db.Background(ctx), 10*time.Second)
 	defer cancel()
-	return m.d.opts.Store.PutSetting(ctx, m.deployRecordKey(), record)
+	if err := m.d.opts.Store.PutSetting(ctx, m.deployRecordKey(), record); err != nil {
+		detail := fmt.Sprintf("machine=%s state=%s phase=%s begin_sent=%t commit_sent=%t",
+			m.cfg.ID, record.State, cmp.Or(phase, "none"), record.beginSent || txID != "", record.commitSent)
+		if txID != "" {
+			detail += " tx_id=" + txID
+		}
+		return fmt.Errorf("%s: %w", detail, err)
+	}
+	return nil
 }
 
 func (m *Machine) deploymentPhase(ctx context.Context, record *nodeDeployRecord, phase string) error {
@@ -375,11 +391,12 @@ func (m *Machine) runRPCDeployment(ctx context.Context, pkg nodePackage, record 
 		err = m.performRPCDeployment(ctx, bin, &record)
 	}
 	if ctx.Err() == nil {
+		lastPhase, lastTxID := record.Phase, record.TransactionID
 		record.State, record.Phase, record.TransactionID, record.Error, record.At = "succeeded", "", "", "", time.Now().UTC()
 		if err != nil {
 			record.State, record.Error = "failed", err.Error()
 		}
-		if saveErr := m.saveDeployRecord(ctx, record); saveErr != nil {
+		if saveErr := m.saveDeployRecordWithContext(ctx, record, lastPhase, lastTxID); saveErr != nil {
 			m.d.logf("[%s] save node deployment: %v", m.cfg.ID, saveErr)
 			if err == nil {
 				err = explain(i18n.Err("devices-deploy.save_result_failed", i18n.Args{"err": saveErr.Error()}), saveErr)
@@ -440,13 +457,17 @@ func (m *Machine) performRPCDeployment(ctx context.Context, bin string, record *
 	}
 	m.mu.Unlock()
 	if already {
+		record.beginSent = record.TransactionID != ""
+		record.commitSent = true
 		return m.confirmNodeDeployment(ctx, record, nil, false)
 	}
 	if resumingDrain {
 		txID := cmp.Or(record.TransactionID, drainingID)
 		if txID != "" {
 			record.TransactionID = txID
+			record.beginSent = true
 		}
+		record.commitSent = true
 		watch := newNodeDeployWatch(txID, record.Target)
 		clearWatch := m.setDeployWatch(watch)
 		defer clearWatch()
@@ -460,6 +481,7 @@ func (m *Machine) performRPCDeployment(ctx context.Context, bin string, record *
 	defer m.endUpdateHandoff()
 	for {
 		record.TransactionID = ""
+		record.beginSent, record.commitSent = false, false
 		m.mu.Lock()
 		hot := nodeHas(m.info, nodeproto.NodeHotUpdate)
 		m.mu.Unlock()
@@ -625,6 +647,8 @@ func (m *Machine) transferAndCommitNodeUpdate(ctx context.Context, bin string, r
 	if begin.ID == "" {
 		return nodeCommitOutcome{}, i18n.Err("devices-deploy.bad_transaction")
 	}
+	record.beginSent = true
+	record.TransactionID = begin.ID
 	committed := false
 	defer func() {
 		if !committed {
@@ -669,7 +693,6 @@ func (m *Machine) transferAndCommitNodeUpdate(ctx context.Context, bin string, r
 	if err := m.d.CheckDevelopmentTarget(ctx, record.Development); err != nil {
 		return nodeCommitOutcome{}, err
 	}
-	record.TransactionID = begin.ID
 	nextPhase := "restarting"
 	if hot {
 		nextPhase = "switching"
@@ -682,6 +705,7 @@ func (m *Machine) transferAndCommitNodeUpdate(ctx context.Context, bin string, r
 	// Preflight, draining, or handover events can arrive as soon as the node writes the commit reply.
 	watch := newNodeDeployWatch(begin.ID, record.Target)
 	clearWatch := m.setDeployWatch(watch)
+	record.commitSent = true
 	commit, cancelCommit := context.WithTimeout(ctx, deployCommitWait())
 	// An explicit zero grace keeps the resident waiting for natural idle.
 	_, err = buswire.Call(commit, peer, devicewire.NodeUpdateCommitMethod, proto.NodeUpdateCommitParams{
@@ -692,6 +716,7 @@ func (m *Machine) transferAndCommitNodeUpdate(ctx context.Context, bin string, r
 	if err != nil {
 		var remote *rpc.Error
 		if errors.As(err, &remote) {
+			record.commitSent = false
 			clearWatch()
 			return nodeCommitOutcome{}, explain(i18n.Err("devices-deploy.install_update_failed", i18n.Args{"err": err.Error()}), err)
 		}

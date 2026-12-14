@@ -112,6 +112,7 @@ func (s *Service) searchWake() {
 
 // searchLoop keeps the index current until ctx ends.
 func (s *Service) searchLoop(ctx context.Context) {
+	ctx = db.Background(ctx)
 	if s.searchDB() == nil {
 		return
 	}

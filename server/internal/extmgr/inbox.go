@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/db"
 )
 
 // The unified inbox (docs/assistant/inbox.md) is the assistant's (internal/assistant's inbox*.go; "the manager" in the
@@ -160,6 +161,7 @@ func (b *inboxSources) signal() {
 // inboxLoop is the inbox's wake-ups: every inboxPoll, a kick (debounced), mail every inboxMailPoll. The first round is
 // a full one when the manager connects (inboxManagerConnected).
 func (h *Manager) inboxLoop(ctx context.Context) {
+	ctx = db.Background(ctx)
 	h.inbox.init()
 	lastMail := time.Now()
 	t := time.NewTicker(inboxPoll)
@@ -200,7 +202,7 @@ func (h *Manager) inboxManagerConnected() {
 	h.inbox.owed.Store(true)
 	h.inbox.wide.Store(true)
 	h.inbox.signal()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(db.Background(context.Background()), 30*time.Second)
 	defer cancel()
 	h.githubMutes(ctx)
 }

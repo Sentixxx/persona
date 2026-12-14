@@ -208,6 +208,14 @@ func WithRole(ctx context.Context, role PoolRole) context.Context {
 	return context.WithValue(ctx, poolRoleKey{}, role)
 }
 
+func PoolRoleFromContext(ctx context.Context) PoolRole {
+	if ctx == nil {
+		return PoolPrimary
+	}
+	role, _ := ctx.Value(poolRoleKey{}).(PoolRole)
+	return role
+}
+
 // WithAcquireWait gives the acquires made under ctx (without a deadline) wait instead of the default budget; 0 or less
 // waits without bound, as a bare pool does. Maintenance that queues on purpose (migrations, a copy between databases)
 // uses it.
