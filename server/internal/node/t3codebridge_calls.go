@@ -88,7 +88,7 @@ func (b *t3codeBridge) request(ctx context.Context, method string, params json.R
 		b.wakeSoon()
 		return ok, nil
 	case "session.close":
-		if err := b.mcp.call(ctx, "t3_thread_organize", map[string]any{"threadId": threadID, "action": "archive"}, nil); err != nil {
+		if err := b.archiveThread(ctx, threadID); err != nil {
 			return nil, err
 		}
 		b.wakeSoon()
@@ -96,6 +96,30 @@ func (b *t3codeBridge) request(ctx context.Context, method string, params json.R
 	default:
 		return nil, &rpc.Error{Code: "unsupported", Message: "unsupported: " + method}
 	}
+}
+
+func (b *t3codeBridge) archiveThread(ctx context.Context, threadID string) error {
+	b.mu.Lock()
+	mode := b.threads[threadID].RuntimeMode
+	b.mu.Unlock()
+	args := map[string]any{"threadId": threadID, "action": "archive"}
+	var denied *t3codeToolError
+	if mode != "full-access" {
+		err := b.mcp.call(ctx, "t3_thread_organize", args, nil)
+		if !errors.As(err, &denied) || denied.Code != "runtime_mode_escalation_denied" {
+			return err
+		}
+	}
+	session, err := b.signInFullAccess(ctx, "close")
+	if err == nil {
+		defer session.end(b.logf)
+		err = session.mcp.call(ctx, "t3_thread_organize", args, nil)
+		if !errors.As(err, &denied) || !strings.HasSuffix(denied.Code, "_escalation_denied") {
+			return err
+		}
+	}
+	b.logf("t3code bridge: closing thread %s: %v", threadID, err)
+	return &rpc.Error{Code: "unsupported", Message: "unsupported: 这个线程的权限比 Persona 拿到的高，请在 T3 Code 里归档它"}
 }
 
 // send sends a message to the thread threadID: `t3 thread send`, or with its pictures through T3 Code's MCP tools

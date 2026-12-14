@@ -135,7 +135,7 @@ func t3codeLaunchTitle(text string) string {
 // are discarded, and the session is revoked however it ends.
 func (b *t3codeBridge) withPictures(ctx context.Context, pics []t3codePicture,
 	send func(m *t3codeMCP, attachments []map[string]any) error) error {
-	fa, err := b.signInFullAccess(ctx)
+	fa, err := b.signInFullAccess(ctx, "pictures")
 	if err != nil {
 		return fmt.Errorf("signing in to T3 Code for the pictures: %w", err)
 	}
@@ -182,13 +182,13 @@ var t3codeHTTP = &http.Client{Timeout: 60 * time.Second,
 // signInFullAccess signs in to the MCP endpoint at full access through T3 Code's sign-in for MCP clients: it registers a
 // client named for this message, approves its sign-in at full access with a one-time pairing code from the t3 command
 // line, and exchanges the approval's code for the session's token.
-func (b *t3codeBridge) signInFullAccess(ctx context.Context) (*t3codeFullAccess, error) {
+func (b *t3codeBridge) signInFullAccess(ctx context.Context, purpose string) (*t3codeFullAccess, error) {
 	origin, err := url.Parse(b.mcp.endpoint)
 	if err != nil {
 		return nil, err
 	}
 	origin = &url.URL{Scheme: origin.Scheme, Host: origin.Host}
-	fa := &t3codeFullAccess{origin: origin, label: "Persona pictures " + newUUID()[:8]}
+	fa := &t3codeFullAccess{origin: origin, label: "Persona " + purpose + " " + newUUID()[:8]}
 
 	var client struct {
 		ClientID string `json:"client_id"`
@@ -365,6 +365,6 @@ func (fa *t3codeFullAccess) end(logf func(string, ...any)) {
 		err = errors.New("not listed")
 	}
 	if err != nil {
-		logf("t3code bridge: revoking the session it signed in with for pictures (%s): %v", fa.label, err)
+		logf("t3code bridge: revoking the temporary session (%s): %v", fa.label, err)
 	}
 }

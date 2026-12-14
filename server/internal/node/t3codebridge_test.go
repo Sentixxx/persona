@@ -35,6 +35,8 @@ type fakeT3Code struct {
 	pinged      bool
 	interrupts  []string
 	archived    []string
+	fullCalls   []string
+	noPairing   bool
 	sends       []string // "<thread> <message>"
 	starts      []string // "<project> <message>"
 	revoked     []string
@@ -177,8 +179,28 @@ func (f *fakeT3Code) serve(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 		writeT3Tool(w, msg.ID, map[string]any{"threadId": tid, "runId": "run-2", "status": "interrupt_requested"})
 	case "t3_thread_organize":
+		tid, _ := args["threadId"].(string)
 		f.mu.Lock()
-		f.archived = append(f.archived, fmt.Sprint(args["threadId"], " ", args["action"]))
+		threads := f.threads
+		if threads == nil {
+			threads = t3codeFakeThreads()
+		}
+		mode := ""
+		if len(f.starts) > 0 && tid == cmp.Or(f.startID, "thr-new") {
+			mode = "full-access"
+		}
+		if i := slices.IndexFunc(threads, func(th map[string]any) bool { return th["threadId"] == tid }); i >= 0 {
+			mode = fmt.Sprint(threads[i]["runtimeMode"])
+		}
+		if mode != "" && !fullAccess && mode != "approval-required" {
+			f.mu.Unlock()
+			writeT3Failure(w, msg.ID, "runtime_mode_escalation_denied", "Thread "+tid+" runs in "+mode+"/default, above this caller's approval-required/default limit.")
+			return
+		}
+		if fullAccess {
+			f.fullCalls = append(f.fullCalls, fmt.Sprint(msg.Params.Name, " ", args["action"], " ", tid))
+		}
+		f.archived = append(f.archived, fmt.Sprint(tid, " ", args["action"]))
 		f.mu.Unlock()
 		writeT3Tool(w, msg.ID, map[string]any{"sequence": 1})
 	case "t3_attachment_prepare_upload", "t3_attachment_discard", "t3_thread_send_attachments", "t3_thread_launch":
@@ -442,6 +464,9 @@ func (f *fakeT3Code) cli(_ context.Context, stdin string, args ...string) ([]byt
 		}
 		return json.Marshal(list)
 	case strings.HasPrefix(joined, "auth pairing create "):
+		if f.noPairing {
+			return nil, errors.New("pairing unavailable")
+		}
 		label, ok := strings.CutPrefix(joined[strings.Index(joined, "--label "):], "--label ")
 		label = strings.TrimSuffix(label, " --json")
 		// A code approves a session only at an access its scopes cover: full access needs these four.
