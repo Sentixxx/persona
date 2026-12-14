@@ -44,8 +44,12 @@ type claudeDirs struct {
 	byPID            map[int]string     // live claude pid -> its config directory
 	bySession        map[string]procEnv // session a live claude runs (its sessions/<pid>.json) -> that claude's environment
 	scanned          time.Time
-	scanComplete     bool                // the last process scan could read the whole table, command lines and environments
-	scanGeneration   uint64              // increments for every process scan
+	scanComplete     bool   // the last process scan could read the whole table, command lines and environments
+	scanGeneration   uint64 // increments for every process scan
+	searchRevision   uint64
+	searchGeneration uint64
+	searchDirsAt     time.Time
+	searchDirs       []string
 	scanFresh        bool                // the last scan was forced to bypass the shared process snapshot
 	scanning         bool                // one process scan is populating the fields above
 	report           func(dirs []string) // tells the hub about newly found directories
@@ -136,14 +140,15 @@ type claudeDirCandidate struct {
 }
 
 type claudeDirsSnapshot struct {
-	candidates    []claudeDirCandidate
-	blocked       []string
-	explicit      []string
-	explicitKnown bool
-	byPID         map[int]string
-	scanComplete  bool
-	generation    uint64
-	fresh         bool
+	candidates     []claudeDirCandidate
+	blocked        []string
+	explicit       []string
+	explicitKnown  bool
+	byPID          map[int]string
+	scanComplete   bool
+	generation     uint64
+	searchRevision uint64
+	fresh          bool
 }
 
 // claudeDirCandidates is the mixed directory list with where each spelling came from. It deliberately does not
@@ -199,13 +204,14 @@ func (n *Node) claudeDirCandidates() claudeDirsSnapshot {
 			add(dir, "known")
 		}
 		snapshot := claudeDirsSnapshot{
-			candidates:    candidates,
-			blocked:       slices.Clone(d.blocked),
-			explicit:      slices.Clone(d.explicit),
-			explicitKnown: d.explicitKnown,
-			scanComplete:  d.scanComplete,
-			generation:    d.scanGeneration,
-			fresh:         d.scanFresh,
+			candidates:     candidates,
+			blocked:        slices.Clone(d.blocked),
+			explicit:       slices.Clone(d.explicit),
+			explicitKnown:  d.explicitKnown,
+			scanComplete:   d.scanComplete,
+			generation:     d.scanGeneration,
+			searchRevision: d.searchRevision,
+			fresh:          d.scanFresh,
 		}
 		byPID := make(map[int]string, len(d.byPID))
 		for pid, dir := range d.byPID {
@@ -656,17 +662,63 @@ func (n *Node) claudeSessionFileExact(envPID, filePID int) (string, bool) {
 	return best, true
 }
 
+// claudeSessionSearchDirsCacheTTL bounds how long the fan-out root list is
+// reused across the many pid lookups in one agent poll. It is deliberately
+// short: this is a lookup fallback (the byPID/proc fast paths handle known
+// pids), config edits invalidate immediately, and a process-scan generation
+// change recomputes at once.
+const claudeSessionSearchDirsCacheTTL = time.Second
+
 // claudeSessionSearchDirs returns the config-root spellings to fan out a
-// sessions/<pid>.json lookup across using the last scan's liveness evidence.
+// sessions/<pid>.json lookup across, memoized for claudeSessionSearchDirsCacheTTL
+// so a fleet poll resolves the roots once instead of once per pid.
 func (n *Node) claudeSessionSearchDirs() []string {
 	if n.sessionScope != nil {
 		return []string{n.sessionScope.claude}
 	}
+	if dirs := n.cachedClaudeSearchDirs(); dirs != nil {
+		return dirs
+	}
 	snapshot := n.claudeDirCandidates()
 	deadline := time.Now().Add(n.dirProbes.listBudget())
-	return n.filterClaudeDirs(snapshot, func(dir string) (string, error) {
+	dirs := n.filterClaudeDirs(snapshot, func(dir string) (string, error) {
 		return n.resolveReadableDir(dir, deadline)
 	}, true).roots
+	n.storeClaudeSearchDirs(snapshot, dirs)
+	return dirs
+}
+
+func (n *Node) cachedClaudeSearchDirs() []string {
+	if n == nil || n.cdirs == nil {
+		return nil
+	}
+	d := n.cdirs
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.searchGeneration == d.scanGeneration && time.Since(d.searchDirsAt) < claudeSessionSearchDirsCacheTTL {
+		return slices.Clone(d.searchDirs)
+	}
+	return nil
+}
+
+func (n *Node) storeClaudeSearchDirs(snapshot claudeDirsSnapshot, dirs []string) {
+	if n == nil || n.cdirs == nil {
+		return
+	}
+	d := n.cdirs
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if snapshot.generation != d.scanGeneration || snapshot.searchRevision != d.searchRevision {
+		return
+	}
+	d.searchDirs = slices.Clone(dirs)
+	d.searchGeneration = snapshot.generation
+	d.searchDirsAt = time.Now()
+}
+
+func (d *claudeDirs) invalidateSearchDirsLocked() {
+	d.searchRevision++
+	d.searchDirs = nil
 }
 
 func (n *Node) claudeSessionFileIn(dir, name string) string {
@@ -791,12 +843,14 @@ func (n *Node) setBlockedClaudeDirs(patterns []string) {
 	patterns = proto.CleanClaudeDirPatterns(patterns)
 	d.mu.Lock()
 	before := d.blocked
-	d.blocked = patterns
-	found, report := slices.Clone(d.found), d.report
-	d.mu.Unlock()
 	if slices.Equal(before, patterns) {
+		d.mu.Unlock()
 		return
 	}
+	d.blocked = patterns
+	d.invalidateSearchDirsLocked()
+	found, report := slices.Clone(d.found), d.report
+	d.mu.Unlock()
 	offlineCache.Lock()
 	offlineCache.at = time.Time{}
 	offlineCache.Unlock()
@@ -846,6 +900,7 @@ func (n *Node) setKnownClaudeDirsWithExplicit(dirs []string, explicit *[]string)
 		n.cdirs.explicit = slices.Clone(*explicit)
 		n.cdirs.explicitKnown = true
 	}
+	n.cdirs.invalidateSearchDirsLocked()
 	n.cdirs.mu.Unlock()
 }
 
@@ -894,6 +949,7 @@ func (n *Node) refreshClaudeDirsOnce(force bool, afterGeneration *uint64) (scann
 	}
 	d.scanned = time.Now()
 	d.scanning = true
+	d.invalidateSearchDirsLocked()
 	d.scanFresh = false
 	d.scanComplete = false // discovery during the scan must not take the previous result for this one
 	scan := d.scan
