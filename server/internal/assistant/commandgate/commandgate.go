@@ -35,6 +35,7 @@ type Component struct {
 	cache policyCache
 	wake  chan struct{}
 
+	syncMu   sync.Mutex
 	mu       sync.Mutex
 	interval time.Duration // 0: defaultReloadInterval
 }
@@ -83,13 +84,19 @@ func (c *Component) Policy() proto.CommandGatePolicy {
 // Sync reads the policy again (force: even when the file looks unchanged, as on SIGHUP) and, when it changed since the
 // nodes were last told, tells them; it reports whether it did.
 func (c *Component) Sync(ctx context.Context, force bool) bool {
+	c.syncMu.Lock()
+	defer c.syncMu.Unlock()
 	c.cache.read(c.host.ConfigFile(), force, c.host.ReadPolicy, c.host.Logf)
-	if !c.cache.takePendingBroadcast() {
+	target, pending := c.cache.pendingBroadcast()
+	if !pending {
 		return false
 	}
 	if err := c.host.InvalidateLark(ctx); err != nil {
+		c.cache.deferBroadcast(target)
 		c.host.Logf("assistant: invalidate command gate policy: %v", err)
+		return false
 	}
+	c.cache.commitBroadcast(target)
 	return true
 }
 
@@ -140,6 +147,12 @@ type policyCache struct {
 	errSize        int64
 	broadcasted    proto.CommandGatePolicy
 	broadcastedSet bool
+	deferred       proto.CommandGatePolicy
+	deferredSet    bool
+}
+
+func (c *policyCache) wakeNeededLocked() bool {
+	return c.broadcastedSet && c.policy != c.broadcasted && (!c.deferredSet || c.policy != c.deferred)
 }
 
 func (c *policyCache) read(file string, force bool, readPolicy func(string) (proto.CommandGatePolicy, error), logf func(string, ...any)) (proto.CommandGatePolicy, bool) {
@@ -157,7 +170,7 @@ func (c *policyCache) read(file string, force bool, readPolicy func(string) (pro
 			if !c.broadcastedSet {
 				c.broadcasted, c.broadcastedSet = c.policy, true
 			}
-			return c.policy, c.policy != c.broadcasted
+			return c.policy, c.wakeNeededLocked()
 		}
 		if !c.errSeen {
 			c.errSeen = true
@@ -169,7 +182,7 @@ func (c *policyCache) read(file string, force bool, readPolicy func(string) (pro
 	}
 	if !force && c.loaded && !c.missing && c.info != nil &&
 		os.SameFile(c.info, info) && c.modTime.Equal(info.ModTime()) && c.size == info.Size() {
-		return c.policy, c.broadcastedSet && c.policy != c.broadcasted
+		return c.policy, c.wakeNeededLocked()
 	}
 	if !force && c.errSeen && c.errInfo != nil &&
 		os.SameFile(c.errInfo, info) && c.errModTime.Equal(info.ModTime()) && c.errSize == info.Size() {
@@ -189,19 +202,33 @@ func (c *policyCache) read(file string, force bool, readPolicy func(string) (pro
 	if !c.broadcastedSet {
 		c.broadcasted, c.broadcastedSet = policy, true
 	}
-	return c.policy, c.policy != c.broadcasted
+	return c.policy, c.wakeNeededLocked()
 }
 
-func (c *policyCache) takePendingBroadcast() bool {
+func (c *policyCache) pendingBroadcast() (proto.CommandGatePolicy, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.broadcastedSet {
 		c.broadcasted, c.broadcastedSet = c.policy, true
-		return false
 	}
 	if c.policy == c.broadcasted {
-		return false
+		c.deferredSet = false
+		return c.policy, false
 	}
-	c.broadcasted = c.policy
-	return true
+	return c.policy, true
+}
+
+func (c *policyCache) commitBroadcast(target proto.CommandGatePolicy) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.broadcasted, c.broadcastedSet = target, true
+	c.deferredSet = false
+}
+
+func (c *policyCache) deferBroadcast(target proto.CommandGatePolicy) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.policy == target {
+		c.deferred, c.deferredSet = target, true
+	}
 }

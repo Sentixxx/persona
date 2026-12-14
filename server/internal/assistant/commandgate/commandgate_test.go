@@ -1,7 +1,9 @@
 package commandgate
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -125,11 +127,13 @@ func TestReadCommandGatePolicyAndStatCache(t *testing.T) {
 	if p, dirty := cache.read(cfgFile, false, readTestPolicy, logf); p.AllowLocalDownloadPaths || !dirty {
 		t.Fatalf("switch back to false: policy=%+v dirty=%v", p, dirty)
 	}
-	if !cache.takePendingBroadcast() {
+	target, pending := cache.pendingBroadcast()
+	if !pending {
 		t.Fatal("expected pending broadcast after policy transition")
 	}
-	if cache.takePendingBroadcast() {
-		t.Fatal("pending broadcast should be cleared after take")
+	cache.commitBroadcast(target)
+	if _, pending := cache.pendingBroadcast(); pending {
+		t.Fatal("pending broadcast should be cleared after commit")
 	}
 
 	// Switching to true then deleting the file resets to zero policy and marks dirty.
@@ -141,7 +145,11 @@ func TestReadCommandGatePolicyAndStatCache(t *testing.T) {
 	if p, dirty := cache.read(cfgFile, false, readTestPolicy, logf); !p.AllowLocalDownloadPaths || !dirty {
 		t.Fatalf("switch to true: policy=%+v dirty=%v", p, dirty)
 	}
-	cache.takePendingBroadcast()
+	target, pending = cache.pendingBroadcast()
+	if !pending {
+		t.Fatal("expected pending broadcast before removing the file")
+	}
+	cache.commitBroadcast(target)
 
 	if err := os.Remove(cfgFile); err != nil {
 		t.Fatal(err)
@@ -149,4 +157,102 @@ func TestReadCommandGatePolicyAndStatCache(t *testing.T) {
 	if p, dirty := cache.read(cfgFile, false, readTestPolicy, logf); p.AllowLocalDownloadPaths || !dirty {
 		t.Fatalf("deleted file should reset to zero and mark dirty: policy=%+v dirty=%v", p, dirty)
 	}
+}
+
+type fakeGateHost struct {
+	file         string
+	invalidated  int
+	invalidateFn func(context.Context) error
+}
+
+func (host *fakeGateHost) ConfigFile() string { return host.file }
+func (host *fakeGateHost) ReadPolicy(file string) (proto.CommandGatePolicy, error) {
+	return readTestPolicy(file)
+}
+func (host *fakeGateHost) InvalidateLark(ctx context.Context) error {
+	host.invalidated++
+	return host.invalidateFn(ctx)
+}
+func (host *fakeGateHost) Logf(string, ...any) {}
+
+func TestComponentSyncRetriesInvalidateLarkAfterTransientFailure(t *testing.T) {
+	const initial = `{"assistant":{"command_gate":{"allow_local_download_paths":false}}}`
+	const first = `{"assistant":{"command_gate":{"allow_local_download_paths":true}}}`
+	const next = `{"assistant":{"command_gate":{"allow_local_download_paths":true,"relax_non_gated_bypass_scripts":true}}}`
+	writeAt := func(t *testing.T, file, raw string, stamp time.Time) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(file, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	drainWake := func(comp *Component) bool {
+		select {
+		case <-comp.wake:
+			return true
+		default:
+			return false
+		}
+	}
+	start := time.Now().Add(-10 * time.Second).Truncate(time.Second)
+	ctx := context.Background()
+	t.Run("command_gate policy retries on next Sync without wake spin", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "manager.json")
+		writeAt(t, file, initial, start)
+		fail := true
+		host := &fakeGateHost{file: file, invalidateFn: func(context.Context) error {
+			if fail {
+				return errors.New("temporary node rpc failure")
+			}
+			return nil
+		}}
+		comp := New(host)
+		writeAt(t, file, first, start.Add(2*time.Second))
+		if comp.Sync(ctx, false) || host.invalidated != 1 {
+			t.Fatalf("first failing Sync: invalidated=%d", host.invalidated)
+		}
+		drainWake(comp)
+		if !comp.Policy().AllowLocalDownloadPaths || drainWake(comp) {
+			t.Fatal("expected the updated local policy without a wake for the deferred broadcast")
+		}
+		writeAt(t, file, next, start.Add(4*time.Second))
+		if !comp.Policy().RelaxNonGatedBypassScripts || !drainWake(comp) {
+			t.Fatal("fresh policy edit did not reload and wake the loop while the prior failure was deferred")
+		}
+		if comp.Sync(ctx, false) || host.invalidated != 2 {
+			t.Fatalf("second failing Sync: invalidated=%d", host.invalidated)
+		}
+		fail = false
+		if !comp.Sync(ctx, false) || host.invalidated != 3 {
+			t.Fatalf("recovery Sync did not retry InvalidateLark: invalidated=%d", host.invalidated)
+		}
+		if comp.Sync(ctx, false) || host.invalidated != 3 {
+			t.Fatalf("settled Sync triggered extra invalidation: invalidated=%d", host.invalidated)
+		}
+	})
+	t.Run("concurrent policy reload during in-flight InvalidateLark is not lost", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "manager.json")
+		writeAt(t, file, initial, start)
+		host := &fakeGateHost{file: file}
+		comp := New(host)
+		host.invalidateFn = func(context.Context) error {
+			if host.invalidated == 1 {
+				writeAt(t, file, next, start.Add(4*time.Second))
+				_ = comp.Policy()
+			}
+			return nil
+		}
+		writeAt(t, file, first, start.Add(2*time.Second))
+		if !comp.Sync(ctx, false) || host.invalidated != 1 {
+			t.Fatalf("v1 Sync: invalidated=%d", host.invalidated)
+		}
+		if !comp.Sync(ctx, false) || host.invalidated != 2 {
+			t.Fatalf("v2 Sync after concurrent reload: invalidated=%d", host.invalidated)
+		}
+		if comp.Sync(ctx, false) || host.invalidated != 2 {
+			t.Fatalf("settled Sync after v2: invalidated=%d", host.invalidated)
+		}
+	})
 }
