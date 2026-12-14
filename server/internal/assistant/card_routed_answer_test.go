@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -548,8 +549,23 @@ func TestRoutedRoutineNonPermissionCardOwnerFlipRefused(t *testing.T) {
 				"Daily report", assistantHome, "claude"); err != nil {
 				t.Fatal(err)
 			}
+			waitFleetOrder(t, e.s)
+			waitFor(t, "conversation origins backfill", func() bool {
+				e.s.origins.mu.Lock()
+				defer e.s.origins.mu.Unlock()
+				return !e.s.origins.running
+			})
+			waitFleetOrder(t, e.s)
 			// The env's current turn is the patrol round (unattended) at routing time.
 			ix := tc.ix()
+			// Its agent waits on the card, so its row says blocked; a screen card of a working agent is dropped.
+			list, _ := e.d.Sessions("server")
+			index := slices.IndexFunc(list, func(row proto.Session) bool { return row.SessionID == ix.SessionID })
+			if index < 0 {
+				t.Fatalf("missing routine session %s", ix.SessionID)
+			}
+			list[index].Status = proto.StatusBlocked
+			e.d.setSessions("server", list)
 			done := e.raise(ix)
 			e.noticeWith("lead1", "interaction_id="+ix.ID)
 			if route := routedRoute(t, e, ix.ID); len(route.ladder) == 0 || route.ladder[0] != "lead1" {
