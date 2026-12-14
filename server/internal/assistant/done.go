@@ -1471,7 +1471,7 @@ func (s *Service) applyTaskDone(ctx context.Context, t Todo, work time.Time, wor
 	if ai.IsNotConfigured(err) && c.Verdict != verdictNeedsUser {
 		// A missing provider is not a transient judge failure: keep the same localized explanation the settings row shows.
 		// A deterministic owner-only action remains actionable without a judge and must reach the visible wait (#5732).
-		c = taskDoneCheck{Verdict: verdictWaiting, Reason: mc(s.lang(ctx), s.noAPIStatus(ctx))}
+		c = taskDoneCheck{Verdict: verdictWaiting, Reason: mc(s.lang(ctx), s.noAPIStatus(ctx)), run: c.run}
 	}
 	if err == nil || ai.IsNotConfigured(err) {
 		s.keepTaskCheck(ctx, t, work, c) // why it is (not) done, on the todo (task_check.go)
@@ -1492,10 +1492,16 @@ func (s *Service) applyTaskDone(ctx context.Context, t Todo, work time.Time, wor
 				if !ai.IsPaused(err) {
 					s.logf("task %s: done judge: %v (left open)", t.ID, err)
 				}
+				if !s.isOutageCausedUnjudged(ctx, t, c, err) {
+					s.settleSupervisedExecution(ctx, t.ID, c.run)
+				}
 				return
 			}
 			if !c.WouldClose {
 				s.logf("task %s: not closed: %s (%s)", t.ID, c.Verdict, c.Reason)
+				if !s.isOutageCausedUnjudged(ctx, t, c, nil) {
+					s.settleSupervisedExecution(ctx, t.ID, c.run)
+				}
 				return
 			}
 			reason := c.Reason
