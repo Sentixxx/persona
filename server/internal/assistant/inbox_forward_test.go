@@ -959,6 +959,7 @@ func TestInboxTodoForwardLedgerWriteFailureRetries(t *testing.T) {
 	turnInboxTodoForwardOn(t, s)
 
 	todo := agentTask(t, s, f)
+	callsBeforeForward := f.callCount()
 	s.todos.mu.Lock()
 	s.todos.todos[todo.ID].PRURL = "https://github.com/example/repo/pull/501"
 	s.todos.mu.Unlock()
@@ -996,7 +997,7 @@ func TestInboxTodoForwardLedgerWriteFailureRetries(t *testing.T) {
 	}
 	var clientIDs []string
 	f.mu.Lock()
-	for _, call := range f.calls {
+	for _, call := range f.calls[callsBeforeForward:] {
 		if call.Method == DeviceSessionSend {
 			var p map[string]any
 			if json.Unmarshal(call.Params, &p) == nil {
@@ -1035,6 +1036,7 @@ func TestInboxTodoForwardSendUnknownRetriesSameClientIDWithoutFallback(t *testin
 	turnInboxTodoForwardOn(t, s)
 
 	todo := agentTask(t, s, f)
+	callsBeforeForward := f.callCount()
 	s.todos.mu.Lock()
 	s.todos.todos[todo.ID].PRURL = "https://github.com/example/repo/pull/502"
 	s.todos.mu.Unlock()
@@ -1081,7 +1083,7 @@ func TestInboxTodoForwardSendUnknownRetriesSameClientIDWithoutFallback(t *testin
 	}
 	var ids []string
 	f.mu.Lock()
-	for _, call := range f.calls {
+	for _, call := range f.calls[callsBeforeForward:] {
 		if call.Method == DeviceSessionSend {
 			var p map[string]any
 			if json.Unmarshal(call.Params, &p) == nil {

@@ -38,6 +38,12 @@ func TestAgentSendTaskMakesATask(t *testing.T) {
 	if sent, src := sentToAgent(f), sentSources(f); len(sent) != 1 || sent[0] != "把周报数据拉一下" || src[0] != "conversation conv1" {
 		t.Fatalf("sent %q from %v", sent, src) // Persona's own send carries its source (#26538)
 	}
+	f.mu.Lock()
+	id, _ := f.agentSent[0]["client_msg_id"].(string)
+	f.mu.Unlock()
+	if !strings.HasPrefix(id, "asend_") {
+		t.Fatalf("agent_send without a wait carried client_msg_id %q", id)
+	}
 	todo := onlyTodo(s)
 	if !strings.Contains(res, todo.ID) || todo.Title != "拉周报数据" || todo.Origin != "conv1" || todo.Notes != "把周报数据拉一下" ||
 		len(todo.Agents) != 1 || todo.Agents[0].SessionID != "sec00001" {

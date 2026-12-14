@@ -736,11 +736,15 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			params["relay_from"] = agentLabel(me) // who wrote it: an outside Claude's inbox names them, not the user (#25790)
 		}
 		inputID := ""
-		if handoff != nil {
+		switch {
+		case handoff != nil:
 			inputID = handoff.ID
-			params["client_msg_id"] = inputID
-		} else if wait > 0 {
+		case wait > 0:
 			inputID = "wait_" + randomHex(16)
+		case resume == "" || contextFull(c):
+			inputID = "asend_" + randomHex(16)
+		}
+		if inputID != "" {
 			params["client_msg_id"] = inputID
 		}
 		var handed handedAttachments
