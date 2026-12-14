@@ -159,7 +159,34 @@ func projectCodexShare(ctx context.Context, data []byte, source, incarnation str
 				seen[key] = digest
 			}
 			if item.Type == "UserMessage" || item.Type == "user_message" {
-				omit("unknown_provenance")
+				var texts []string
+				for _, part := range item.Content {
+					if part.Type == "text" || part.Type == "input_text" || part.Type == "Text" {
+						texts = append(texts, part.Text)
+					}
+				}
+				input := strings.Join(texts, "\n")
+				if current == nil || item.ID == "" || !shareRelayEnvelope(input) {
+					omit("unknown_provenance")
+					continue
+				}
+				result := classifyAndCleanShareUserInput(input, false)
+				for _, reason := range result.omissions {
+					omit(reason)
+				}
+				if result.outcome == shareUserInputOmit {
+					omit(result.reason)
+				} else if result.outcome == shareUserInputInclude {
+					identity := shareDigest([]byte("item:" + item.ID))
+					if _, exists := f.FirstSeen[identity]; !exists {
+						f.FirstSeen[identity] = offset
+					}
+					out.Messages = append(out.Messages, devicewire.ShareProjectionMessage{Identity: identity, FirstSeen: f.FirstSeen[identity],
+						Timestamp: l.Timestamp, Message: devicewire.PublicShareMessage{Role: devicewire.PublicShareRoleUser, Text: result.text}})
+					if len(f.FirstSeen) > ShareLogicalLimit || len(out.Messages) > ShareLogicalLimit {
+						return deny("source_limit")
+					}
+				}
 				continue
 			}
 			if current == nil {
@@ -170,7 +197,7 @@ func projectCodexShare(ctx context.Context, data []byte, source, incarnation str
 			case "AgentMessage", "agent_message":
 				var texts []string
 				for _, part := range item.Content {
-					if part.Type == "text" || part.Type == "output_text" {
+					if part.Type == "text" || part.Type == "output_text" || part.Type == "Text" {
 						texts = append(texts, part.Text)
 					}
 				}

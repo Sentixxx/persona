@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -73,6 +74,12 @@ type shareRecord struct {
 	id         string
 	blocks     []block
 	human      bool
+	origin     shareOrigin
+}
+
+type shareOrigin struct {
+	Kind, Name, Body string
+	Handback         bool
 }
 
 func shareBlocks(raw json.RawMessage) ([]block, bool) {
@@ -192,7 +199,15 @@ func projectShareBytes(ctx context.Context, data []byte, source, incarnation str
 			round = round || prompt && b.Type == "text" && prompts.IsSuperviseRound(b.Text)
 		}
 		tree.add(treeRec{uuid: id, parent: e.ParentUUID, prompt: prompt, reply: e.Type == "assistant" && !e.IsSidechain, system: e.Type == "system", turnEnd: e.Type == "system" && e.Subtype == "turn_duration", round: round})
-		records = append(records, shareRecord{entry: e, start: int64(start), end: int64(end), id: id, blocks: blocks, human: human})
+		origin := e.Origin
+		if len(origin) == 0 && e.Attachment != nil && e.Attachment.Type == "queued_command" {
+			origin = attachmentOrigin(raw)
+		}
+		var provenance shareOrigin
+		if len(origin) != 0 && json.Unmarshal(origin, &provenance) != nil {
+			provenance = shareOrigin{Kind: "unknown"}
+		}
+		records = append(records, shareRecord{entry: e, start: int64(start), end: int64(end), id: id, blocks: blocks, human: human, origin: provenance})
 		start = end
 		if len(records) > 100000 {
 			return deny("source_limit")
@@ -265,33 +280,48 @@ func projectShareBytes(ctx context.Context, data []byte, source, incarnation str
 			continue
 		}
 		e := r.entry
-		var input string
-		if r.human || e.Type == "user" {
-			var relay bool
-			input, relay = sharePersonaInput(r)
-			if relay {
-				if !finish() {
-					return deny("source_limit")
+		queued := e.Attachment != nil && e.Attachment.Type == "queued_command" && e.Attachment.CommandMode == "prompt"
+		if (e.Type == "user" || queued) && !e.IsCompactSummary {
+			input, relay := sharePersonaInput(r)
+			peer := r.origin.Kind == "peer" && strings.TrimSpace(r.origin.Name) != "" &&
+				(strings.TrimSpace(r.origin.Body) != "" || shareRelayEnvelope(input))
+			if peer && r.origin.Body != "" {
+				input = r.origin.Body
+				if r.origin.Name == PersonaPeer {
+					attribution := classifyPersonaPeerBody(input)
+					input, relay = attribution.words, relay || attribution.relay
 				}
+			}
+			relayed := peer || r.origin.Kind == "" && !e.IsMeta && shareRelayEnvelope(input)
+			if (relay || relayed || r.origin.Handback || r.origin.Kind == "task-notification") && !finish() {
+				return deny("source_limit")
+			}
+			if relay {
 				omission("relayed_turn")
 				continue
 			}
-		}
-		if r.human {
-			text, err := SanitizeShareText(input)
-			if err != nil {
-				omission("component_limit")
-			} else if text != "" {
-				if !add("human:"+r.id, r.start, e.Timestamp, devicewire.PublicShareMessage{Role: devicewire.PublicShareRoleUser, Text: ShareDisplayText(text)}) {
-					return deny("source_limit")
+			if r.origin.Handback || r.origin.Kind == "task-notification" {
+				omission("unattended_turn")
+				continue
+			}
+			if r.human || relayed {
+				result := classifyAndCleanShareUserInput(input, false)
+				for _, reason := range result.omissions {
+					omission(reason)
 				}
-			}
-		} else if e.Type == "user" {
-			onlyResults := len(r.blocks) > 0
-			for _, b := range r.blocks {
-				onlyResults = onlyResults && b.Type == "tool_result"
-			}
-			if !onlyResults && !e.IsMeta {
+				switch result.outcome {
+				case shareUserInputOmit:
+					omission(result.reason)
+				case shareUserInputInclude:
+					prefix := "human:"
+					if !r.human {
+						prefix = "user:"
+					}
+					if !add(prefix+r.id, r.start, e.Timestamp, devicewire.PublicShareMessage{Role: devicewire.PublicShareRoleUser, Text: result.text}) {
+						return deny("source_limit")
+					}
+				}
+			} else if !e.IsMeta && !slices.ContainsFunc(r.blocks, func(part block) bool { return part.Type == "tool_result" }) {
 				omission("unknown_provenance")
 			}
 		}
