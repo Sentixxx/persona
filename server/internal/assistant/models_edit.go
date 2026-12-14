@@ -193,7 +193,7 @@ func (s *Service) modelProviderCompatible(p ModelPurpose, v ModelProvider, store
 					compatible = slices.Contains(v.modelRunMachines, p.MachineID)
 				}
 			} else {
-				compatible = modelRunSourceSupported(v.Source, v.Agent, v.builtinCompanion) &&
+				compatible = modelRunSourceSupported(v.Source, v.Agent, v.builtinCompanion || v.modelRun) &&
 					(p.MachineID == "" || len(v.Machines) == 0 || slices.Contains(v.Machines, p.MachineID))
 			}
 		}
@@ -249,7 +249,7 @@ func (s *Service) modelLauncherCompatible(p ModelPurpose, l ConfiguredLauncher, 
 	if proto.IsExternalLauncher(l.Name) || l.Source == proto.ExternalLauncherSource {
 		return p.ID == "assistant" && p.MachineID != "" && externalLauncherError(l.Launcher) == nil
 	}
-	v := ModelProvider{ID: "launcher." + l.Name, Kind: "launcher", Source: l.Source, Agent: cmp.Or(l.AgentType, l.Agent), Model: l.Model, builtinCompanion: l.BuiltinCompanion}
+	v := ModelProvider{ID: "launcher." + l.Name, Kind: "launcher", Source: l.Source, Agent: cmp.Or(l.AgentType, l.Agent), Model: l.Model, builtinCompanion: l.BuiltinCompanion, modelRun: l.ModelRun && !l.RemoteAgent}
 	for _, managed := range stored {
 		if managed.Name == l.Name {
 			v.Kind, v.API = managed.Kind, managed.API

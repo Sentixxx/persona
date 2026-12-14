@@ -161,20 +161,20 @@ func modelRunAgentSupported(agent string) bool {
 	return agent == "" || agent == "claude" || agent == "codex" || agent == "agy"
 }
 
-// modelRunSourceSupported reports whether a launcher with the given source, agent, and built-in companion provenance
+// modelRunSourceSupported reports whether a launcher with the given source, agent, and verified local provenance
 // can answer API-kind background purposes via model.run. Shell/PATH/built-in/Persona CLIs are permitted for supported
-// agents; among runtime-backed launchers, only the verified built-in Antigravity companion is permitted.
-func modelRunSourceSupported(source, agent string, builtinCompanion bool) bool {
+// agents; among runtime-backed launchers, only Antigravity on the node's verified local sign-in is permitted.
+func modelRunSourceSupported(source, agent string, localCompanion bool) bool {
 	if !modelRunAgentSupported(agent) {
 		return false
 	}
 	if runtimeSource(source) {
-		return builtinCompanion && compat.Source(source) == "agy" && agent == "agy"
+		return localCompanion && compat.Source(source) == "agy" && agent == "agy"
 	}
 	return true
 }
 
-// modelRunViewSupported reports whether launcher name is known to the manager and backed by a CLI or verified built-in
+// modelRunViewSupported reports whether launcher name is known to the manager and backed by a CLI or verified local
 // Antigravity companion that model.run can execute (on machine when one is set, or on any machine otherwise).
 func (s *Service) modelRunViewSupported(ctx context.Context, name, machine string) bool {
 	for _, v := range s.launcherViews(ctx) {
@@ -376,7 +376,7 @@ func (s *Service) apiConfig(ctx context.Context, b ModelBinding) (ai.Config, err
 		}
 		if !found { // plain claude, a computer's own launcher, a managed one without a Messages gateway
 			// Claude Code, Codex, and Antigravity launchers (an empty agent is Claude Code) known to the manager and
-			// backed by a CLI or the verified built-in Antigravity companion: a deleted or unsupported launcher/runtime
+			// backed by a CLI or a verified local Antigravity companion: a deleted or unsupported launcher/runtime
 			// is an error (#12027).
 			viaMachine := s.settings(ctx).MachineID
 			if name != "claude" && !s.modelRunViewSupported(ctx, name, viaMachine) {
