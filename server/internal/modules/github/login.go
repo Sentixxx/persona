@@ -116,9 +116,14 @@ func (c *Connector) saveDevice(ctx context.Context, change func(*deviceLogin)) e
 	return s.Save(ctx, raw)
 }
 
-func (p devicePending) prompt(err string) connectorwire.Prompt {
+func (p devicePending) prompt(l i18n.Lang, err string) connectorwire.Prompt {
 	return connectorwire.Prompt{Step: "device", Kind: connectorwire.PromptDeviceCode, URL: p.uri, UserCode: p.userCode, Interval: p.interval, Error: err,
-		Hint: "在 GitHub 的验证页输入这个验证码并授权（授权页上显示的是「GitHub CLI」）；授权后这里会自动继续。"}
+		Hint: i18n.T(l, "connector-github.device_hint")}
+}
+
+// chooseDevicePrompt answers a device step taken while another sign-in source is chosen.
+func chooseDevicePrompt(l i18n.Lang) connectorwire.Prompt {
+	return connectorwire.Prompt{Step: "device", Error: i18n.T(l, "connector-github.choose_device")}
 }
 
 // LoginStep signs in with the device flow: the code, then waiting for the user.
@@ -133,10 +138,6 @@ func (c *Connector) LoginStep(ctx context.Context, step string, _ map[string]str
 }
 
 var errDeviceLoginStale = errors.New("device login superseded")
-
-func selectDevicePrompt() connectorwire.Prompt {
-	return connectorwire.Prompt{Step: "device", Error: "先选「设备码登录」"}
-}
 
 // fetchDeviceCode asks GitHub for a fresh device code without installing it yet.
 func (c *Connector) fetchDeviceCode(ctx context.Context) (devicePending, error) {
@@ -156,7 +157,7 @@ func (c *Connector) fetchDeviceCode(ctx context.Context) (devicePending, error) 
 		if why == "" {
 			why = "no device code"
 		}
-		return devicePending{}, fmt.Errorf("GitHub 没给验证码（%s）", why)
+		return devicePending{}, i18n.Err("connector-github.no_device_code", i18n.Args{"reason": i18n.Verbatim(why)})
 	}
 	return devicePending{code: r.DeviceCode, userCode: r.UserCode, uri: r.VerificationURI, interval: max(r.Interval, 5),
 		expires: time.Now().Add(time.Duration(r.ExpiresIn) * time.Second)}, nil
@@ -171,11 +172,12 @@ func (c *Connector) startDevice(ctx context.Context) (connectorwire.Prompt, erro
 	if err != nil {
 		return connectorwire.Prompt{}, err
 	}
-	prompt := p.prompt("")
+	l := i18n.From(ctx)
+	prompt := p.prompt(l, "")
 	c.mu.Lock()
 	if wasDevice && c.source != SourceDevice {
 		c.mu.Unlock()
-		return selectDevicePrompt(), nil
+		return chooseDevicePrompt(l), nil
 	}
 	c.pending = &p
 	c.mu.Unlock()
@@ -184,25 +186,26 @@ func (c *Connector) startDevice(ctx context.Context) (connectorwire.Prompt, erro
 
 // pendingPromptLocked reports whether p is still the active device login under c.mu, returning either its prompt or a
 // non-completing prompt reflecting the current state.
-func (c *Connector) pendingPromptLocked(p *devicePending) (connectorwire.Prompt, bool) {
+func (c *Connector) pendingPromptLocked(l i18n.Lang, p *devicePending) (connectorwire.Prompt, bool) {
 	if c.source != SourceDevice {
-		return selectDevicePrompt(), false
+		return chooseDevicePrompt(l), false
 	}
 	if c.pending != p {
 		if c.pending != nil {
-			return c.pending.prompt(""), false
+			return c.pending.prompt(l, ""), false
 		}
 		return connectorwire.Prompt{Step: "device", Error: notSignedIn}, false
 	}
-	return p.prompt(""), true
+	return p.prompt(l, ""), true
 }
 
 // pollDevice asks GitHub once whether the user has entered the code; the same step while not yet.
 func (c *Connector) pollDevice(ctx context.Context) (connectorwire.Prompt, error) {
+	l := i18n.From(ctx)
 	c.mu.Lock()
 	if c.source != SourceDevice {
 		c.mu.Unlock()
-		return selectDevicePrompt(), nil
+		return chooseDevicePrompt(l), nil
 	}
 	p := c.pending
 	c.mu.Unlock()
@@ -210,7 +213,7 @@ func (c *Connector) pollDevice(ctx context.Context) (connectorwire.Prompt, error
 		return c.startDevice(ctx)
 	}
 	if time.Now().After(p.expires) {
-		return c.restartPending(ctx, p, "验证码过期了，换了一个新的")
+		return c.restartPending(ctx, p, i18n.T(l, "connector-github.code_expired"))
 	}
 	var r struct {
 		AccessToken string `json:"access_token"`
@@ -229,20 +232,20 @@ func (c *Connector) pollDevice(ctx context.Context) (connectorwire.Prompt, error
 		if r.Error == "slow_down" && c.source == SourceDevice && c.pending == p {
 			p.interval = max(r.Interval, p.interval+5)
 		}
-		prompt, _ := c.pendingPromptLocked(p)
+		prompt, _ := c.pendingPromptLocked(l, p)
 		c.mu.Unlock()
 		return prompt, nil
 	case r.Error == "expired_token":
-		return c.restartPending(ctx, p, "验证码过期了，换了一个新的")
+		return c.restartPending(ctx, p, i18n.T(l, "connector-github.code_expired"))
 	case r.Error == "access_denied":
-		return c.restartPending(ctx, p, "在 GitHub 上取消了授权")
+		return c.restartPending(ctx, p, i18n.T(l, "connector-github.access_denied"))
 	default:
-		return c.restartPending(ctx, p, "GitHub 没有授权（"+r.Error+"）")
+		return c.restartPending(ctx, p, i18n.T(l, "connector-github.not_authorized", i18n.Args{"reason": i18n.Verbatim(r.Error)}))
 	}
 	cred, err := c.savePendingToken(ctx, p, r.AccessToken)
 	if errors.Is(err, errDeviceLoginStale) {
 		c.mu.Lock()
-		prompt, _ := c.pendingPromptLocked(p)
+		prompt, _ := c.pendingPromptLocked(l, p)
 		c.mu.Unlock()
 		return prompt, nil
 	}
@@ -254,7 +257,7 @@ func (c *Connector) pollDevice(ctx context.Context) (connectorwire.Prompt, error
 	c.mu.Lock()
 	if c.source != SourceDevice {
 		c.mu.Unlock()
-		return selectDevicePrompt(), nil
+		return chooseDevicePrompt(l), nil
 	}
 	if c.acct.cred != cred {
 		c.mu.Unlock()
@@ -320,8 +323,9 @@ func (c *Connector) savePendingToken(ctx context.Context, pending *devicePending
 }
 
 func (c *Connector) restartPending(ctx context.Context, p *devicePending, why string) (connectorwire.Prompt, error) {
+	l := i18n.From(ctx)
 	c.mu.Lock()
-	if prompt, active := c.pendingPromptLocked(p); !active {
+	if prompt, active := c.pendingPromptLocked(l, p); !active {
 		c.mu.Unlock()
 		return prompt, nil
 	}
@@ -331,12 +335,12 @@ func (c *Connector) restartPending(ctx context.Context, p *devicePending, why st
 		return connectorwire.Prompt{}, err
 	}
 	c.mu.Lock()
-	if prompt, active := c.pendingPromptLocked(p); !active {
+	if prompt, active := c.pendingPromptLocked(l, p); !active {
 		c.mu.Unlock()
 		return prompt, nil
 	}
 	c.pending = &next
-	prompt := next.prompt(why)
+	prompt := next.prompt(l, why)
 	c.mu.Unlock()
 	return prompt, nil
 }
