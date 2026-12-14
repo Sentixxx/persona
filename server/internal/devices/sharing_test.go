@@ -108,6 +108,9 @@ func TestSharePreparedHTTPContract(t *testing.T) {
 		t.Fatal("idempotency mutation accepted")
 	}
 	anonymous := devicewire.Caller{Kind: "anonymous"}
+	if status, metadata, _ := call(anonymous, "GET", "/api/public/agent-shares/"+token+"?meta=1", nil); status != 200 || len(metadata) != 0 {
+		t.Fatalf("availability probe returned content or failed: %d", status)
+	}
 	code, out, public := call(anonymous, "GET", "/api/public/agent-shares/"+token, nil)
 	if code != 200 || strings.Contains(public, "execution") || strings.Contains(public, "native-tool") || strings.Contains(public, "selection-one") {
 		t.Fatalf("public whitelist: %d", code)
@@ -131,6 +134,9 @@ func TestSharePreparedHTTPContract(t *testing.T) {
 	messages := out["messages"].([]any)
 	editorID := messages[0].(map[string]any)["message_id"].(string)
 	delete(d.cfg.ShareAuthorities, owner.Machine)
+	if status, _, _ := call(anonymous, "GET", "/api/public/agent-shares/"+token+"?meta=1", nil); status != 404 {
+		t.Fatal("availability probe ignored lost authority")
+	}
 	code, _, _ = call(anonymous, "GET", "/api/public/agent-shares/"+token, nil)
 	if code != 404 {
 		t.Fatal("lost authority served sealed content")
@@ -151,6 +157,9 @@ func TestSharePreparedHTTPContract(t *testing.T) {
 	code, _, _ = call(anonymous, "GET", "/api/public/agent-shares/"+token+"?cursor=invalid", nil)
 	if code != 404 {
 		t.Fatal("revoked cursor exposed details")
+	}
+	if status, _, _ := call(anonymous, "GET", "/api/public/agent-shares/"+token+"?meta=1", nil); status != 404 {
+		t.Fatal("availability probe accepted a revoked link")
 	}
 	// A second share selects only the assistant turn with tools on: execution is
 	// public, native tool identity is not, and the user message stays private.

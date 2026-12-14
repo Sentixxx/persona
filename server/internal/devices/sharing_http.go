@@ -654,6 +654,11 @@ func (d *Devices) shareReadPublic(w http.ResponseWriter, r *http.Request) error 
 		if _, err = d.requireAuthority(r.Context(), s.Owner); err != nil {
 			return shareMissing()
 		}
+		if r.URL.Query().Get("meta") == "1" {
+			body = struct{}{}
+			shareReport(w, s.Authority)
+			return nil
+		}
 		page, next, err := sharePage(t, r, "public:"+row.Hash, s.Meta.ID, shareVersion(s), sharePublic(s.Messages, s.Meta.Tools, "public:"+s.Meta.ID))
 		if err != nil {
 			return err

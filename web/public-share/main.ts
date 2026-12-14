@@ -1,16 +1,13 @@
 import "virtual:public-share-palette";
 import "../src/ui/share-tokens.css";
 import "./style.css";
-import en from "../src/i18n/locales/en/public-share.json";
-import zh from "../src/i18n/locales/zh-Hans/public-share.json";
-import ja from "../src/i18n/locales/ja/public-share.json";
+import { createTranslator } from "./i18n";
 import { Viewer, type ViewerState } from "./viewer";
 import { element, messageView } from "./render";
 
 const primary = navigator.language.split("-")[0];
 const lang = primary === "zh" ? "zh-Hans" : primary === "ja" ? "ja" : "en";
-const strings = lang === "zh-Hans" ? zh : lang === "ja" ? ja : en;
-const t = (key: `public-share.${keyof typeof en}`) => strings[key.slice("public-share.".length) as keyof typeof en];
+const t = createTranslator(lang);
 document.documentElement.lang = lang;
 const scheme = matchMedia("(prefers-color-scheme: dark)");
 const applyScheme = () => document.documentElement.classList.toggle("dark", scheme.matches);
@@ -30,6 +27,8 @@ function render(state: ViewerState) {
     root.querySelectorAll<HTMLElement>("article[data-message-id]").forEach((article) => { if (article.querySelector("details")?.open && article.dataset.messageId) openedWork.add(article.dataset.messageId); });
   }
   lastPage = state.page; lastPhase = state.phase;
+  const unavailable = state.phase === "unavailable" || state.phase === "error";
+  document.title = unavailable ? `${t(`public-share.${state.phase === "error" ? "error" : "unavailable"}_title`)} — ${t("public-share.brand")}` : t("public-share.title");
   const masthead = element("header", undefined, "public-masthead");
   masthead.append(element("div", t("public-share.readonly"), "public-eyebrow"), element("h1", t("public-share.title")), element("p", t("public-share.intro")));
   if (state.phase === "ready") {
@@ -55,7 +54,7 @@ function render(state: ViewerState) {
     if (state.phase === "error") { const retry = element("button", t("public-share.retry"), "public-button"); retry.type = "button"; retry.disabled = state.busy; retry.addEventListener("click", () => viewer.retry()); box.append(retry); }
     content.append(box);
   }
-  root.replaceChildren(masthead, content, element("footer", t("public-share.note"), "public-footer"));
+  root.replaceChildren(...(unavailable ? [] : [masthead]), content, element("footer", t(unavailable ? "public-share.brand" : "public-share.note"), "public-footer"));
 }
 const match = /^\/share\/([A-Za-z0-9_-]{64})$/.exec(location.pathname);
 const viewer = new Viewer(match?.[1] ?? "", render);

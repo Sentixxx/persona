@@ -10,6 +10,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -31,6 +33,13 @@ func TestShareTrustedRelayAndAnonymousCenterDispatch(t *testing.T) {
 	h.store = store
 	h.cfg.PublicURL = "http://app.example.test:18660"
 	h.cfg.Sharing = &SharingConfig{PublicOrigin: "http://share.example.test:18661"}
+	viewerDir := filepath.Join(h.cfg.dir, "web", "public-share")
+	if err := os.MkdirAll(viewerDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(viewerDir, "index.html"), []byte("Synthetic viewer"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := h.initHubID(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -146,6 +155,16 @@ func TestShareTrustedRelayAndAnonymousCenterDispatch(t *testing.T) {
 	if req.Caller == nil || req.Caller.Kind != "anonymous" || req.Caller.OwnerSubject != "" || strings.Contains(req.Query, "token") || strings.Contains(req.Query, "manager") {
 		t.Fatal("public inherited credential/selector")
 	}
+	w = request("GET", "http://share.example.test:18661/share/"+token+"?manager=forged", "", true)
+	if w.Code != 200 || w.Body.String() != "Synthetic viewer" {
+		t.Fatalf("active share viewer: %d", w.Code)
+	}
+	mu.Lock()
+	req = captured[len(captured)-1]
+	mu.Unlock()
+	if req.Caller == nil || req.Caller.Kind != "anonymous" || req.Query != "meta=1" || req.Header["Authorization"] != nil || req.Header["Cookie"] != nil {
+		t.Fatal("share viewer probe inherited credentials or selectors")
+	}
 	// The same exact exemption is composed into the center dispatcher, rather than auth's full-role default.
 	w = httptest.NewRecorder()
 	r := httptest.NewRequest("GET", "http://share.example.test:18661/api/public/agent-shares/"+token, nil)
@@ -180,6 +199,12 @@ func TestShareTrustedRelayAndAnonymousCenterDispatch(t *testing.T) {
 	}
 	if err = store.RetireShareMachine(ctx, issuer, machine); err != nil {
 		t.Fatal(err)
+	}
+	w = request("GET", "http://share.example.test:18661/share/"+token, "", false)
+	if w.Code != http.StatusNotFound || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/html") ||
+		!strings.Contains(w.Body.String(), "<title>Link unavailable — Persona</title>") ||
+		strings.Contains(w.Body.String(), token) || strings.Contains(w.Body.String(), "Synthetic viewer") {
+		t.Fatalf("retired share did not return a safe unavailable page: %d", w.Code)
 	}
 	w = request("GET", "http://share.example.test:18661/api/public/agent-shares/"+token, "", false)
 	if w.Code != 404 {

@@ -1,9 +1,38 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import { messageView } from "./render";
+import { createTranslator } from "./i18n";
 
 const t = (key: string) => key;
 describe("public message rendering", () => {
+  it("keeps tool output collapsed and shows the action, redactions and failure", () => {
+    const view = messageView({
+      message_id: "m-fail", role: "assistant", text: "Command failed.",
+      execution: [{
+        kind: "tool", tool_id: "t-err", name: "Bash",
+        arguments: JSON.stringify({ command: "curl -H 'Authorization: Bearer [REDACTED]' https://example.com" }),
+        results: [{ text: "Error: permission denied\nexit status 1" }],
+      }],
+    }, createTranslator("en"), true);
+    expect(view.querySelector("h3")?.textContent).toContain("Ran");
+    expect(view.querySelector(".share-tool-target")?.textContent).toContain("[REDACTED]");
+    expect(view.querySelector("strong")?.textContent).toBe("Failed");
+    expect(view.querySelector("p.share-warning")?.textContent).toContain("permission denied");
+    const output = view.querySelector<HTMLDetailsElement>("details details")!;
+    expect(output.open).toBe(false);
+    expect(output.querySelector("summary")?.textContent).toBe("Show output");
+    expect(output.querySelector("pre")?.textContent).toContain("exit status 1");
+  });
+
+  it("isolates wide pipe tables without turning their contents into HTML", () => {
+    const table = `| Date | Notes |\n| --- | :---: |\n| Monday | ${"long text ".repeat(20)}<img src=x> |`;
+    const view = messageView({ message_id: "m-table", role: "assistant", text: `Before\n${table}\nAfter` }, t);
+    expect(view.querySelector("pre.share-table")?.textContent).toBe(table);
+    expect(view.querySelector(".share-text")?.firstChild?.textContent).toBe("Before");
+    expect(view.querySelector(".share-text")?.lastChild?.textContent).toBe("After");
+    expect(view.querySelector("img,[style]")).toBeNull();
+  });
+
   it("distinguishes missing results from completed tools without text", () => {
     const tool = { kind: "tool" as const, tool_id: "work-1", name: "Read", arguments: "{}" };
     const message = { message_id: "msg-1", role: "assistant" as const, text: "Still here" };

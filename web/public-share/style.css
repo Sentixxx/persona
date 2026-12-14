@@ -15,6 +15,10 @@ p { color: var(--ink-2); margin-block: var(--share-space-s); }
 .public-role { font-size: var(--share-caption); color: var(--ink-2); padding-top: var(--share-space-xs); }
 .public-assistant .public-role { color: var(--ai); }
 .public-message > .share-work { grid-column: var(--share-work-column); }
+.public-message > *, .share-work .share-box { min-width: 0; overflow-wrap: anywhere; }
+.share-text pre.share-table { max-width: 100%; overflow-x: auto; white-space: pre; font: var(--share-code)/var(--share-leading) var(--share-mono); }
+.share-table:focus-visible { outline: var(--share-focus) solid var(--accent-ink); }
+.share-tool-target { font: var(--share-code)/var(--share-leading) var(--share-mono); white-space: pre-wrap; }
 .public-state { padding: var(--share-space-xl); }
 .public-footer { color: var(--ink-3); font-size: var(--share-caption); border-top: var(--share-line) solid var(--line); margin-top: var(--share-space-xxl); padding-top: var(--share-space-xl); }
 .public-button { width: fit-content; min-height: var(--share-tap); border: var(--share-line) solid var(--line-strong); border-radius: var(--share-control-radius); padding: var(--share-space-s) var(--share-space-l); background: var(--surface); color: var(--ink); font: inherit; white-space: nowrap; cursor: pointer; }
