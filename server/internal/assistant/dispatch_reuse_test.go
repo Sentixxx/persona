@@ -1,6 +1,8 @@
 package assistant
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -94,6 +96,45 @@ func TestDispatchReuseAllowsSeparateWorkAndKeepsReason(t *testing.T) {
 		}
 	}
 	t.Fatalf("separate reason was not retained: %s", got)
+}
+
+func TestDispatchReuseDistinctFromDoesNotBypassReadonlyGate(t *testing.T) {
+	s, _, _ := briefService(t, "")
+	old, err := s.createTodo(t.Context(), "Read-only investigation", "", "conv1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.reports.mu.Lock()
+	s.reports.loaded = true
+	s.reports.stages = map[string]todoStage{old.ID: {Readonly: true}}
+	s.reports.mu.Unlock()
+
+	task := PlanTask{Title: "Implement the fix", Readonly: false,
+		DistinctFrom: []TaskDistinctFrom{{TodoID: old.ID, Reason: "read-only vs code changes"}}}
+
+	// Planning keeps the #18725 contract: a distinct declaration may draw the writable follow-up plan.
+	if err := s.checkDispatchReuse(t.Context(), "conv1", task, nil); err != nil {
+		t.Fatalf("planning should allow a distinct_from separation: %v", err)
+	}
+
+	// Execution/Start: the declaration is covered, but the stronger readonly gate still refuses.
+	err = s.checkDispatchReuseForStart(t.Context(), "conv1", task, nil)
+	var overlap dispatchOverlap
+	if !errors.As(err, &overlap) || overlap.todoID != old.ID {
+		t.Fatalf("bare distinct_from bypassed the readonly gate at start: %v", err)
+	}
+
+	task.DistinctFrom[0].Reason = "Owner confirmed separate start"
+	ownerCtx := context.WithValue(t.Context(), ownerStartKey{}, true)
+	if err := s.checkDispatchReuseForStart(ownerCtx, "conv1", task, nil); !errors.As(err, &overlap) || overlap.todoID != old.ID {
+		t.Fatalf("a quoted reason changed the read-only scope: %v", err)
+	}
+
+	// A writable task that stays read-only does not hit the mismatch gate.
+	task.Readonly = true
+	if err := s.checkDispatchReuseForStart(t.Context(), "conv1", task, nil); err != nil {
+		t.Fatalf("same read-only scope should not refuse: %v", err)
+	}
 }
 
 func TestDispatchReuseLeavesWeakMatchesAdvisory(t *testing.T) {

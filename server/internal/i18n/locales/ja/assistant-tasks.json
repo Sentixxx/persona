@@ -62,6 +62,7 @@
   "retry_model_without_launcher": "モデルはランチャーと一緒に指定してください。",
   "retry_launcher_not_started": "{launcher} では何も起動していません：このタスクはすでに開始し直しているか、開始済みです。それも開始できなかったら、もう一度ランチャーを選んでください。",
   "start_answer_read_only": "このデバイスからは、コンピューターのターミナルの質問に答えられません。",
+  "readonly_overlap": "タスク {todo} は読み取り専用です。元のタスクで変更の承認をオーナーに求めるか、読み取り専用で作業を続けてください。エージェントは起動していません。",
   "start_answer_need_choice": "回答を1つ選んでください。",
   "start_answer_node_outdated": "ここから答えるには、{machine} の Persona を更新してください。何も入力していません。",
   "launcher_kind_missing": "{machine} の {engine} には {launcher} も他の {kind} のプロバイダーもないため、何も起動せず、別の種類のエージェントでも実行しません。そこにあるプロバイダー：{launchers}",

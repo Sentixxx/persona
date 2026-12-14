@@ -914,14 +914,14 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		}
 		a.Pool = strings.TrimSpace(a.Pool)
 		origin := s.callerOrigin(ctx, self)
-		intent := PlanTask{Prompt: a.Prompt, DistinctFrom: a.DistinctFrom}
+		intent := PlanTask{Prompt: a.Prompt, DistinctFrom: a.DistinctFrom, Readonly: a.PermissionMode == "plan"}
 		if err := s.ensureTodosLoaded(ctx); err != nil {
 			return "", err
 		}
 		if _, err := s.checkPlanRepositoryDuplicatesForPolicy(ctx, []PlanTask{intent}, s.modelLedOrchestration(ctx)); err != nil {
 			return "", err
 		}
-		if err := s.checkDispatchReuse(ctx, self, intent, origin.Request); err != nil {
+		if err := s.checkDispatchReuseForStart(ctx, self, intent, origin.Request); err != nil {
 			return "", err
 		}
 		tmp := PlanTask{
@@ -1232,7 +1232,8 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		} else if len(repoDupWarnings) > 0 {
 			note = " " + strings.Join(repoDupWarnings, " ") + note
 		}
-		if err := s.checkDispatchReuse(sctx, self, intent, origin.Request); err != nil {
+		intent.Readonly = params["permission_mode"] == "plan"
+		if err := s.checkDispatchReuseForStart(sctx, self, intent, origin.Request); err != nil {
 			return "", err
 		}
 		if branch != "" { // the machine's engine makes the worktree (herdr's or Orca's own), the agent starts in it

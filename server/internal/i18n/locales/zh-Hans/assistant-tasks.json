@@ -62,6 +62,7 @@
   "retry_model_without_launcher": "模型要和启动器一起给：请同时指定启动器。",
   "retry_launcher_not_started": "没有改用 {launcher} 启动：这个任务已经在重新开始，或者已经开始了。如果那次也没开起来，再选一次启动器。",
   "start_answer_read_only": "这台设备不能回答电脑终端里的提问。",
+  "readonly_overlap": "待办 {todo} 仅限只读。请在原待办上征求主人对修改的同意，或继续只读工作。未启动 Agent。",
   "start_answer_need_choice": "请选一个回答。",
   "start_answer_node_outdated": "先更新 {machine} 上的 Persona，才能在这里回答它终端里的提问。什么都没有输入。",
   "launcher_kind_missing": "{machine} 的 {engine} 里没有 {launcher}，也没有别的 {kind} provider，没有启动，也不会改用别类 Agent。它在那里的 provider：{launchers}",

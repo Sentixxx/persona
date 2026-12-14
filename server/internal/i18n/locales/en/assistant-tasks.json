@@ -62,6 +62,7 @@
   "retry_model_without_launcher": "A model goes with a launcher: name the launcher too.",
   "retry_launcher_not_started": "Nothing was started on {launcher}: this task is already starting again, or it started since. If that start fails too, choose the launcher again.",
   "start_answer_read_only": "This device can’t answer a question in a computer’s terminal.",
+  "readonly_overlap": "To-do {todo} is read-only. Ask the owner to approve changes on the original to-do or keep the work read-only. No Agent was started.",
   "start_answer_need_choice": "Choose one of the answers.",
   "start_answer_node_outdated": "Update Persona on {machine} to answer its terminal’s question from here. Nothing was typed.",
   "launcher_kind_missing": "{engine} on {machine} has no {launcher} and no other {kind} provider, so nothing was started and no other kind of agent runs in its place. Its providers there: {launchers}",

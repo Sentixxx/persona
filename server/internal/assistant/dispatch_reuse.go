@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -24,6 +25,14 @@ func (e dispatchOverlap) Unwrap() error { return e.error }
 
 // checkDispatchReuse requires a choice for an exact match or a high-confidence overlap before dispatch.
 func (s *Service) checkDispatchReuse(ctx context.Context, self string, task PlanTask, request *BriefRequest) error {
+	return s.checkDispatchReuseAt(ctx, self, task, request, false)
+}
+
+func (s *Service) checkDispatchReuseForStart(ctx context.Context, self string, task PlanTask, request *BriefRequest) error {
+	return s.checkDispatchReuseAt(ctx, self, task, request, true)
+}
+
+func (s *Service) checkDispatchReuseAt(ctx context.Context, self string, task PlanTask, request *BriefRequest, starting bool) error {
 	if task.ReuseTodo != "" || strings.TrimSpace(task.Continues) != "" || self == "" {
 		return nil
 	}
@@ -66,7 +75,7 @@ func (s *Service) checkDispatchReuse(ctx context.Context, self string, task Plan
 			remaining = append(remaining, todo)
 			continue
 		}
-		if err := s.checkMatchedDispatchReuse(ctx, task, todo, false); err != nil {
+		if err := s.checkMatchedDispatchReuse(ctx, task, todo, false, starting); err != nil {
 			return err
 		}
 	}
@@ -122,10 +131,23 @@ func (s *Service) checkDispatchReuse(ctx context.Context, self string, task Plan
 		}
 		similar = true
 	}
-	return s.checkMatchedDispatchReuse(ctx, task, todo, similar)
+	return s.checkMatchedDispatchReuse(ctx, task, todo, similar, starting)
 }
 
-func (s *Service) checkMatchedDispatchReuse(ctx context.Context, task PlanTask, todo Todo, similar bool) error {
+func (s *Service) checkMatchedDispatchReuse(ctx context.Context, task PlanTask, todo Todo, similar, starting bool) error {
+	if starting && !task.Readonly {
+		s.reports.mu.Lock()
+		loaded := s.loadStagesLocked(ctx)
+		readonly := s.reports.stages[todo.ID].Readonly
+		s.reports.mu.Unlock()
+		if !loaded {
+			return fmt.Errorf("cannot verify the scope of existing to-do %s, nothing was dispatched", todo.ID)
+		}
+		if readonly {
+			return dispatchOverlap{error: i18n.Err("assistant-tasks.readonly_overlap", i18n.Args{"todo": todo.ID}),
+				todoID: todo.ID, todoTitle: todo.Title}
+		}
+	}
 	for _, reason := range task.DistinctFrom {
 		if strings.TrimSpace(reason.TodoID) == todo.ID && strings.TrimSpace(reason.Reason) != "" {
 			if !s.reusableDispatchAgent(ctx, todo) || s.dispatchSeparation(ctx, task, todo, reason.Reason) {

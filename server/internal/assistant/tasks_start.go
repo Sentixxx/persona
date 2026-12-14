@@ -100,7 +100,7 @@ func (s *Service) startPlanWithRelease(ctx context.Context, id string, edits []P
 		if task.Brief != nil {
 			request = task.Brief.Request
 		}
-		if err := s.checkDispatchReuse(ctx, p.Conversation, *task, request); err != nil {
+		if err := s.checkDispatchReuseForStart(ctx, p.Conversation, *task, request); err != nil {
 			return nil, planInvalid{err}
 		}
 		task.CloseTabOnAccept = ownerStarts(ctx) && i < len(edits) && edits[i].CloseTabOnAccept
