@@ -501,6 +501,7 @@ async function handlePermissionRequest(acp, params) {
       });
     }
     if (isPlan && res && !res.dismiss) res = { ...res, allow: res.approve === true || res.allow === true };
+    if (res?.unavailable) throw new Error(res.error_code === "runtime_conflict" ? "Persona is updating the Antigravity runtime and could not complete the approval request. Try the command again shortly." : "Persona's node or hub connection was interrupted before the approval request completed. Try the command again after it reconnects.");
     if (!res || res.dismiss || typeof res.allow != "boolean") return { outcome: { outcome: "cancelled" } };
     if (stopped || acp.proc !== proc || turn?.cancelled || detached() || cancelling.has(rawId) || archived.has(rawId)) return { outcome: { outcome: "cancelled" } };
     if (isPlan && res.allow && allowOnceOpt && res.mode !== "plan" && VALID_MODES.has(res.mode)) {
