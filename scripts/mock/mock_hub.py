@@ -387,6 +387,7 @@ def mock_workspaces():
 # GET /api/v1/machines/{mid}/doctor and POST …/doctor/fix: the report `personad node doctor` prints, as the hub relays it.
 #   MOCK_TOKENS=none (a hub without per-machine token usage: no card tokens, the usage route 404s) | empty (nothing ran)
 #               | lopsided (the server ran nearly everything, the others a thousandth as much)
+#               | older-ranges (usage/projects' ranges without their machines and agents: a hub before #29451)
 #   MOCK_DOCTOR=healthy (default) | stale (hooks and MCP files out of date, "Repair" puts them right) | broken (node.sock gone)
 #                | mixed (stale files, the user's own PermissionRequest hook, no runtime.sock) | old (the node has no such method)
 #                | error (the check fails) | slow (the check takes MOCK_DOCTOR_SECONDS, default 3)
@@ -818,7 +819,15 @@ def usage_projects():
                      "tokens": per[key]}
                     for key, kind, group, name, host, _, machines in MOCK_PROJECTS if mock_tokens_total(per[key]) > 0]
         projects.sort(key=lambda x: -mock_tokens_total(x["tokens"]))
-        ranges.append({"days": n, "total": total, "projects": projects, "not_split": not_split})
+        # the same range by machine and by agent (#29451), the hours' shares, largest first
+        weights = {m["id"]: USAGE_SCALE[m["id"]] for m in MACHINES if m["id"] in USAGE_SCALE}
+        all_w = sum(weights.values()) or 1
+        machines = sorted(({"key": m["id"], "name": m["name"], "tokens": mock_scaled(total, weights[m["id"]] / all_w)}
+                           for m in MACHINES if m["id"] in weights), key=lambda x: -mock_tokens_total(x["tokens"]))
+        agents = [{"key": a, "tokens": mock_scaled(total, f)}
+                  for a, f in (("claude", 0.62), ("codex", 0.21), ("opencode", 0.08), ("pi", 0.05), ("", 0.04))]
+        ranges.append({"days": n, "total": total, "projects": projects, "not_split": not_split,
+                       **({} if MOCK_TOKENS == "older-ranges" else {"machines": machines, "agents": agents})})
     out = {"zone": time.strftime("%Z") or "UTC", "ranges": ranges, "stored": True}
     if MOCK_USAGE_MODELS != "none":
         usage_models(out, days)

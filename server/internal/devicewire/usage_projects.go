@@ -56,13 +56,17 @@ type UsageProject struct {
 
 // UsageProjectRange is one range of GET /api/v1/usage/projects: its total (the calendar's for the same days), each
 // project's part, largest first, and what is not split: usage stored before the manager kept directories, or from an
-// older node. Models is the same total by model (#23284), largest first; an older manager sends none.
+// older node. Models is the same total by model (#23284), largest first; an older manager sends none. Machines and
+// Agents (#29451) are the same total by machine (its id and name) and by agent, largest first; an older manager sends
+// neither, and a client then has the machines' and agents' sums of the last 7 days alone (GET /api/v1/usage/hours).
 type UsageProjectRange struct {
 	Days     int            `json:"days"`
 	Total    UsageTokens    `json:"total"`
 	Projects []UsageProject `json:"projects"`
 	NotSplit UsageTokens    `json:"not_split"`
 	Models   []UsageModel   `json:"models"`
+	Machines []UsagePart    `json:"machines,omitempty"`
+	Agents   []UsagePart    `json:"agents,omitempty"`
 }
 
 // UsageModelSlots is how many models have a color of their own (UsageModel.Slot 1 to UsageModelSlots); the others
