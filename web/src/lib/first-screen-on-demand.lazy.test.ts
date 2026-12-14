@@ -10,6 +10,15 @@ const read = (file: string) => readFileSync(new URL(file, import.meta.url), "utf
 const valueImport = (module: string) => new RegExp(`^import\\s+(?!type\\b)[^;]*from\\s+["'][./]*(?:lib/|views/|ui/)?${module}["']`, "m");
 
 describe("first-screen code loaded on demand", () => {
+  it("loads the paged list and its virtualizer only when a sidebar list needs them", () => {
+    const loader = "../views/agents/LazyPagedSessionList.tsx";
+    for (const file of ["../views/Sidebar.tsx", "../views/SidebarRows.tsx", loader]) {
+      expect(read(file), file).not.toMatch(valueImport("(?:agents/)?PagedSessionList"));
+      expect(read(file), file).not.toMatch(valueImport("@tanstack/react-virtual"));
+    }
+    expect(read(loader)).toContain('import("./PagedSessionList")');
+  });
+
   it("keeps the approval rules out of the Overview's and the chat's imports", () => {
     for (const file of ["../views/Home.tsx", "./quick-answers.ts", "../views/chat/Interactions.tsx", "./approval-impact-load.ts"]) {
       expect(read(file), file).not.toMatch(valueImport("approval-impact"));

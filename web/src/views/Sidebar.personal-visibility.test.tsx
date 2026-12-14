@@ -53,6 +53,18 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("keeps the personal section visible while its first paged list loads", async () => {
+  getState().features = [SESSIONS_LIST_FEATURE];
+  setAgentListMode(true);
+  await refreshAgentSessions();
+  act(() => root.render(<PersonalAgents reg={() => () => {}} hover={() => {}} activeKey="" go={() => () => {}} />));
+  shown();
+  expect(host.querySelector('[role="status"]')?.textContent).toContain(t("common.loading"));
+  await act(async () => vi.dynamicImportSettled());
+  expect(host.querySelector('[role="status"]')).toBeNull();
+  expect(host.querySelector("[data-paged-sessions=personal]")?.getAttribute("data-loaded-sessions")).toBe("1");
+});
+
 for (const bounded of [false, true]) describe(`${bounded ? "bounded" : "legacy"} Personal agents visibility`, () => {
   const mount = async () => {
     getState().features = bounded ? [SESSIONS_LIST_FEATURE] : [];
@@ -99,8 +111,10 @@ for (const bounded of [false, true]) describe(`${bounded ? "bounded" : "legacy"}
     await act(async () => { answer(response({ sources })); await pull; });
     await flush();
     shown();
-    if (bounded) expect(host.querySelector("[data-paged-sessions=personal]")?.getAttribute("data-loaded-sessions")).toBe("1");
-    else expect(host.textContent).toContain(example.title);
+    if (bounded) {
+      await act(async () => vi.dynamicImportSettled());
+      expect(host.querySelector("[data-paged-sessions=personal]")?.getAttribute("data-loaded-sessions")).toBe("1");
+    } else expect(host.textContent).toContain(example.title);
   });
 
   it("waits for sessions when setup arrives first", async () => {
