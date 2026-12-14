@@ -131,7 +131,7 @@ func TestAgyUsagePollsMultipleWrappersAndBacksOff(t *testing.T) {
 		t.Fatalf("expected distinct wrapper accounts, got %+v", snap.Accounts)
 	}
 	for _, a := range snap.Accounts {
-		if a.SourceKey != agyUsagePrefix+codexUsageKey(a.Name)[:16] || len(a.Windows) != 2 {
+		if a.SourceKey != agyUsagePrefix+codexUsageKey(a.AccountLabel)[:16] || len(a.Windows) != 2 {
 			t.Errorf("wrong wrapper sample %+v", a)
 		}
 	}
@@ -407,11 +407,11 @@ while IFS= read -r request; do :; done
 				t.Fatal("probe did not return")
 			}
 			if strings.HasPrefix(mode, "success") || mode == "status failure" {
-				wantName, wantPlan, wantKey := "ACCOUNT-A@Example.COM", "Pro", codexUsageKey("agy:account-a@example.com")
+				wantName, wantLabel, wantPlan, wantKey := "Pro", "ACCOUNT-A@Example.COM", "Pro", codexUsageKey("agy:account-a@example.com")
 				if mode == "status failure" {
-					wantName, wantPlan, wantKey = "Antigravity", "", ""
+					wantName, wantLabel, wantPlan, wantKey = "Antigravity", "", "", ""
 				}
-				if account.Provider != "agy" || account.Name != wantName || account.Plan != wantPlan ||
+				if account.Provider != "agy" || account.Name != wantName || account.AccountLabel != wantLabel || account.Plan != wantPlan ||
 					account.AccountKey != wantKey || len(statusRequested) != 1 ||
 					len(account.Windows) != 2 || account.Windows[0].UsedPercent != 25 || account.Windows[1].UsedPercent != 50 {
 					t.Fatalf("unexpected account %+v", account)
@@ -511,7 +511,7 @@ func TestAgyUsageTimedResetCollisionRechecksViaACP(t *testing.T) {
 			t.Fatalf("calls = %v, want one CLI pass followed by one ACP recheck", calls)
 		}
 		snap := n.usageSnapshot()
-		if len(snap.Accounts) != 1 || snap.Accounts[0].Name != idB.name || snap.Accounts[0].AccountKey != idB.accountKey {
+		if len(snap.Accounts) != 1 || snap.Accounts[0].AccountLabel != idB.name || snap.Accounts[0].Name != idB.plan || snap.Accounts[0].AccountKey != idB.accountKey {
 			t.Fatalf("expected deduplicated b@example.com after ACP recheck, got %+v", snap.Accounts)
 		}
 	})
@@ -561,7 +561,7 @@ func TestAgyUsageTimedResetCollisionRechecksViaACP(t *testing.T) {
 			t.Fatalf("calls = %v, want [cli acp]", calls)
 		}
 		snap := n.usageSnapshot()
-		if len(snap.Accounts) != 1 || snap.Accounts[0].Name != idB.name {
+		if len(snap.Accounts) != 1 || snap.Accounts[0].AccountLabel != idB.name || snap.Accounts[0].Name != idB.plan {
 			t.Fatalf("expected deduplicated runtime/wrapper account, got %+v", snap.Accounts)
 		}
 	})

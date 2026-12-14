@@ -580,7 +580,7 @@ func TestRuntimeUsageWindowsPreservesAccountKeyAndEnrichesLegacyAgy(t *testing.T
 	payload := fmt.Sprintf(`{"provider":"agy","name":"alice@example.com","plan":"Google AI Ultra","account_key":"acct-digest-alice","sampled_at":%q,"windows":[{"label":"5h","window_minutes":300,"used_percent":12.5,"resets_at":%q,"model":"Gemini Models"}]}`, now.Format(time.RFC3339), reset)
 	n.runtimeUsageWindows(conn, json.RawMessage(payload), now)
 	snap := n.usageSnapshot()
-	if len(snap.Accounts) != 1 || snap.Accounts[0].AccountKey != "acct-digest-alice" || snap.Accounts[0].Name != "alice@example.com" {
+	if len(snap.Accounts) != 1 || snap.Accounts[0].AccountKey != "acct-digest-alice" || snap.Accounts[0].AccountLabel != "alice@example.com" || snap.Accounts[0].Name != "Google AI Ultra" {
 		t.Fatalf("expected runtime account_key in snapshot, got %+v", snap)
 	}
 
@@ -603,7 +603,7 @@ func TestRuntimeUsageWindowsPreservesAccountKeyAndEnrichesLegacyAgy(t *testing.T
 	legacy := fmt.Sprintf(`{"provider":"agy","name":"Antigravity","sampled_at":%q,"windows":[{"label":"5h","window_minutes":300,"used_percent":20,"resets_at":%q,"model":"Gemini Models"}]}`, now.Add(time.Minute).Format(time.RFC3339), reset)
 	n.runtimeUsageWindows(conn, json.RawMessage(legacy), now.Add(time.Minute))
 	snap = n.usageSnapshot()
-	if len(snap.Accounts) != 1 || snap.Accounts[0].Name != "bob@example.com" || snap.Accounts[0].Plan != "Google AI Ultra" || snap.Accounts[0].AccountKey != parsed.accountKey {
+	if len(snap.Accounts) != 1 || snap.Accounts[0].AccountLabel != "bob@example.com" || snap.Accounts[0].Name != "Google AI Ultra" || snap.Accounts[0].Plan != "Google AI Ultra" || snap.Accounts[0].AccountKey != parsed.accountKey {
 		t.Fatalf("expected legacy agy sample to be enriched with local identity, got %+v", snap)
 	}
 
@@ -640,7 +640,7 @@ func TestRuntimeUsageWindowsKeysLegacyAgyEmail(t *testing.T) {
 		t.Fatalf("expected two runtime accounts after deduplicating the wrapper, got %+v", got)
 	}
 	for _, a := range got {
-		key := map[string]string{"Alice@Example.COM": aliceKey, "bob@example.com": bobKey}[a.Name]
+		key := map[string]string{"Alice@Example.COM": aliceKey, "bob@example.com": bobKey}[a.AccountLabel]
 		if key == "" || a.AccountKey != key || a.SourceKey != "runtime:agy:"+key || a.Plan != "Pro" {
 			t.Fatalf("expected a keyed companion account, got %+v", a)
 		}

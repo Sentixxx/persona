@@ -356,7 +356,7 @@ func dedupeAgyUsage(accounts map[string]proto.UsageNodeAccount) {
 		if !isAgySample(source, account) || account.AccountKey == "" {
 			continue
 		}
-		if email := agyUsageEmail(account.Name); email != "" {
+		if email := agyUsageEmail(agyUsageLabel(account.UsageAccount)); email != "" {
 			if key, seen := emailKeys[email]; seen && key != account.AccountKey {
 				emailKeys[email] = "" // The email cannot identify a unique keyed account.
 			} else {
@@ -372,7 +372,7 @@ func dedupeAgyUsage(accounts map[string]proto.UsageNodeAccount) {
 		}
 		group := "key:" + account.AccountKey
 		if account.AccountKey == "" {
-			email := agyUsageEmail(account.Name)
+			email := agyUsageEmail(agyUsageLabel(account.UsageAccount))
 			key, seen := emailKeys[email]
 			if email == "" || seen && key == "" {
 				continue
@@ -476,7 +476,8 @@ func withAgyWrapperIdentity(account proto.UsageNodeAccount, id agyUserIdentity) 
 	if len(account.Windows) == 0 {
 		return account
 	}
-	account.Name = cmp.Or(id.name, "Antigravity")
+	account.Name = cmp.Or(id.plan, "Antigravity")
+	account.AccountLabel = id.name
 	account.Plan = id.plan
 	account.AccountKey = id.accountKey
 	return account
@@ -764,7 +765,7 @@ func probeAgyWrapperUsageACP(ctx context.Context, launcher agyUsageLauncher) (pr
 	}
 	return proto.UsageNodeAccount{
 		UsageAccount: proto.UsageAccount{
-			Provider: agyAgent, Name: cmp.Or(id.name, "Antigravity"), Plan: id.plan,
+			Provider: agyAgent, Name: cmp.Or(id.plan, "Antigravity"), Plan: id.plan, AccountLabel: id.name,
 			SampledAt: sampledAt, Windows: windows,
 		},
 		AccountKey: id.accountKey,
@@ -1007,11 +1008,11 @@ func enrichLegacyAgyUsage(a *proto.UsageAccount, accountKey *string, now time.Ti
 	if !isAgyUsageProvider(a.Provider) || *accountKey != "" {
 		return false
 	}
-	if email := agyUsageEmail(a.Name); email != "" {
+	if email := agyUsageEmail(agyUsageLabel(*a)); email != "" {
 		*accountKey = agyAccountKey(email)
 		return false
 	}
-	if !strings.EqualFold(strings.TrimSpace(a.Name), "Antigravity") {
+	if agyUsageLabel(*a) != "" {
 		return false
 	}
 	id, ok := cachedAgyUserStatus(now)
@@ -1019,13 +1020,31 @@ func enrichLegacyAgyUsage(a *proto.UsageAccount, accountKey *string, now time.Ti
 		return false
 	}
 	if id.name != "" {
-		a.Name = id.name
+		a.AccountLabel = id.name
 	}
 	if a.Plan == "" && id.plan != "" {
 		a.Plan = id.plan
 	}
 	*accountKey = id.accountKey
 	return id.accountKey != ""
+}
+
+func normalizeAgyUsageTitle(account *proto.UsageAccount) {
+	if !isAgyUsageProvider(account.Provider) {
+		return
+	}
+	account.AccountLabel = cleanAgyText(agyUsageLabel(*account), 128)
+	account.Name = cmp.Or(account.Plan, "Antigravity")
+}
+
+func agyUsageLabel(account proto.UsageAccount) string {
+	if account.AccountLabel != "" {
+		return account.AccountLabel
+	}
+	if account.Name == account.Plan || strings.EqualFold(strings.TrimSpace(account.Name), "Antigravity") {
+		return ""
+	}
+	return account.Name
 }
 
 func cachedAgyUserStatus(now time.Time) (agyUserIdentity, bool) {

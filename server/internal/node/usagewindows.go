@@ -207,7 +207,9 @@ func formatUsageSnapshot(view map[string]proto.UsageNodeAccount, at time.Time) p
 	sort.Strings(keys)
 	out := proto.UsageSnapshot{Enabled: true, CollectedAt: at, Accounts: []proto.UsageNodeAccount{}}
 	for _, k := range keys {
-		out.Accounts = append(out.Accounts, view[k])
+		account := view[k]
+		normalizeAgyUsageTitle(&account.UsageAccount)
+		out.Accounts = append(out.Accounts, account)
 	}
 	return out
 }
@@ -233,6 +235,7 @@ func mergeUsage(kept, found map[string]proto.UsageNodeAccount, now time.Time) ma
 				continue
 			}
 			a.Name, a.Plan, a.AccountKey = previous.Name, previous.Plan, previous.AccountKey
+			a.AccountLabel = previous.AccountLabel
 		}
 		out[k] = a
 	}
@@ -263,6 +266,7 @@ func (n *Node) runtimeUsageWindows(h *runtimeConn, params json.RawMessage, now t
 	a.Provider = strings.TrimSpace(a.Provider)
 	a.Name = strings.TrimSpace(a.Name)
 	a.Plan = strings.TrimSpace(a.Plan)
+	a.AccountLabel = cleanAgyText(a.AccountLabel, 128)
 	if a.Provider == "" || len(a.Provider) > 64 || a.Name == "" || len(a.Name) > 128 || len(a.Plan) > 128 || len(accountKey) > 128 ||
 		!validUsageSampleTime(a.SampledAt, now) ||
 		a.Windows == nil || len(a.Windows) > 32 {

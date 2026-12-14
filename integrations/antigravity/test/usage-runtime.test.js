@@ -95,7 +95,8 @@ test('recent terminal activity samples quota on demand and the quota-only worker
   assert.equal(list.sessions[0].session_id, `agy-${NATIVE_ID}`)
   const report = await until('quota from terminal activity', () => node.last('usage.windows'))
   assert.equal(report.windows[0].used_percent, 25)
-  assert.equal(report.name, 'me@example.com')
+  assert.equal(report.name, 'Google AI Pro')
+  assert.equal(report.account_label, 'me@example.com')
   assert.equal(report.plan, 'Google AI Pro')
   const [pid] = starts()
   assert.deepEqual(calls(), [
@@ -210,7 +211,7 @@ test('agy enriches usage windows with signed-in account name and plan from GetUs
   const { session } = await node.peer.call('session.start', { cwd: home })
   const first = await until('session open publishes account name and plan', () => {
     const report = node.last('usage.windows')
-    return report?.name === 'alice@example.com' ? report : undefined
+    return report?.name === 'Google AI Ultra' && report.account_label === 'alice@example.com' ? report : undefined
   })
   assert.equal(first.provider, 'agy')
   assert.equal(first.plan, 'Google AI Ultra')
@@ -248,7 +249,8 @@ test('agy enriches usage windows with signed-in account name and plan from GetUs
     const report = node.last('usage.windows')
     return report?.windows?.[0]?.used_percent === 70 ? report : undefined
   })
-  assert.equal(switched.name, 'b'.repeat(128))
+  assert.equal(switched.name, 'Google AI Pro')
+  assert.equal(switched.account_label, 'b'.repeat(128))
   assert.equal(switched.plan, 'Google AI Pro')
 
   await until('worker still retires after idle window with GetUserStatus enabled', () => {
@@ -319,7 +321,8 @@ async function knownAccount(t, extraOptions = {}) {
   writeNativeTranscript(f.home)
   await refreshOnHubReconnect(f.node)
   const first = await until('quota and account from the ACP worker', () => f.node.last('usage.windows'))
-  assert.equal(first.name, 'me@example.com')
+  assert.equal(first.name, 'Google AI Ultra')
+  assert.equal(first.account_label, 'me@example.com')
   assert.equal(first.windows[0].used_percent, 25)
   const [pid] = f.starts()
   await waitForWorkerExit(pid)
@@ -338,7 +341,8 @@ test('with the account known, agy usage --json replaces a cold ACP worker for qu
   clock.advanceMs = 16 * 60_000
   await refreshOnHubReconnect(node)
   const report = await until('quota from agy usage --json', () => node.last('usage.windows')?.windows?.[0]?.used_percent === 60 && node.last('usage.windows'))
-  assert.equal(report.name, 'me@example.com')
+  assert.equal(report.name, 'Google AI Ultra')
+  assert.equal(report.account_label, 'me@example.com')
   assert.equal(report.plan, 'Google AI Ultra')
   assert.equal(report.account_key, first.account_key)
   assert.deepEqual(report.windows, [
@@ -359,7 +363,7 @@ test('a changed sign-in or a stale account reads through ACP, never an anonymous
   writeFileSync(join(home, 'user-status.json'), JSON.stringify({ userStatus: { email: 'other@example.com' } }))
   clock.advanceMs = 16 * 60_000
   await refreshOnHubReconnect(node)
-  await until('quota from a new ACP worker', () => node.last('usage.windows')?.name === 'other@example.com')
+  await until('quota from a new ACP worker', () => node.last('usage.windows')?.account_label === 'other@example.com')
   assert.equal(starts().length, 2)
   assert.deepEqual(cliCalls(), [])
   await waitForWorkerExit(starts()[1])
@@ -441,7 +445,7 @@ test('account switch invalidates cached usage windows within 30s for both live a
   writeFileSync(join(home, 'user-status.json'), JSON.stringify({ userStatus: { email: 'a@example.com' } }))
 
   await sampleAccount()
-  assert.equal(node.last('usage.windows')?.name, 'a@example.com')
+  assert.equal(node.last('usage.windows')?.account_label, 'a@example.com')
   assert.equal(node.last('usage.windows')?.windows?.[0]?.used_percent, 75)
 
   // Switch accounts while worker A is still live and immediately refresh quota within 30s.
@@ -452,7 +456,7 @@ test('account switch invalidates cached usage windows within 30s for both live a
   writeFileSync(join(home, 'user-status.json'), JSON.stringify({ userStatus: { email: 'b@example.com' } }))
 
   await sampleAccount()
-  assert.equal(node.last('usage.windows')?.name, 'b@example.com')
+  assert.equal(node.last('usage.windows')?.account_label, 'b@example.com')
   assert.equal(node.last('usage.windows')?.windows?.[0]?.used_percent, 25)
 
   // Let worker B exit idle, switch to Account C on disk, and immediately refresh quota within 30s.
@@ -465,7 +469,7 @@ test('account switch invalidates cached usage windows within 30s for both live a
   writeFileSync(join(home, 'user-status.json'), JSON.stringify({ userStatus: { email: 'c@example.com' } }))
 
   await sampleAccount()
-  assert.equal(node.last('usage.windows')?.name, 'c@example.com')
+  assert.equal(node.last('usage.windows')?.account_label, 'c@example.com')
   assert.equal(node.last('usage.windows')?.windows?.[0]?.used_percent, 50)
 
   // Rapidly switch back to retired Account A within reversionGuardMs after worker C exits idle.
@@ -478,7 +482,7 @@ test('account switch invalidates cached usage windows within 30s for both live a
   writeFileSync(join(home, 'user-status.json'), JSON.stringify({ userStatus: { email: 'a@example.com' } }))
 
   await sampleAccount()
-  assert.equal(node.last('usage.windows')?.name, 'a@example.com')
+  assert.equal(node.last('usage.windows')?.account_label, 'a@example.com')
   assert.equal(node.last('usage.windows')?.windows?.[0]?.used_percent, 75)
 })
 
@@ -520,7 +524,7 @@ test('in-flight usage window response from a retired account is discarded after 
   writeFileSync(join(home, 'user-status.json'), JSON.stringify({ userStatus: { email: 'b@example.com' } }))
   await node.peer.call('session.start', { cwd: home })
   await until('account B quota', () => node.last('usage.windows'))
-  assert.equal(node.last('usage.windows')?.name, 'b@example.com')
+  assert.equal(node.last('usage.windows')?.account_label, 'b@example.com')
   assert.equal(node.last('usage.windows')?.windows?.[0]?.used_percent, 25)
 })
 
