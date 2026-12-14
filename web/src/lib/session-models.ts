@@ -377,10 +377,17 @@ export function sessionSwitches(s: Session): { model: boolean; effort: boolean }
   return { model: canSwitchModel(s), effort: live && (hasModes(s) || hasEffortOnly(s)) };
 }
 
-/** The row of `models` the session runs: the one its model names (an alias or what an alias stands for; the default entry
- *  only when no other row names it); with no model reported yet, the default entry, which is what runs then. An exact
- *  match (any case) is preferred; a gateway's routed echo or other 1M spelling folds to its row only when nothing exact
- *  does (isCurrentModel). */
+/** The model to display before the transcript reports one. `requested_model` is authoritative when the node sends it:
+ *  "" means the launcher default, while undefined means an older node / not observed yet and lets this browser's
+ *  optimistic launch value fill in. Never substitutes the catalog default for a value that is simply unknown. */
+export function sessionDisplayModel(s: Pick<Session, "model" | "requested_model">, displayModel?: string): string | undefined {
+  if (s.model) return s.model;
+  return s.requested_model !== undefined ? s.requested_model : displayModel;
+}
+
+/** The row of `models` a setup names (an alias or what an alias stands for; the default entry only when no other row
+ *  names it); an empty id or no id at all selects the default entry. An exact match (any case) is preferred; a gateway's
+ *  routed echo or other 1M spelling folds to its row only when nothing exact does (isCurrentModel). */
 export function currentModelRow(models: AgentModel[], model: string | undefined): AgentModel | undefined {
   if (!model) return defaultModel(models);
   const c = model.toLowerCase();
@@ -463,7 +470,7 @@ export function pendingView(s: Session, listOf: (launcher: string) => ModelList)
 }
 
 export function pillView(s: Session, e: ModelList, displayModel?: string): PillView {
-  const active = s.model || displayModel;
+  const active = sessionDisplayModel(s, displayModel);
   const row = currentModelRow(e.list?.models ?? [], active);
   const out: PillView = { ...pillModel(row, active), engine: sessionEngine(s), provider: sessionLauncher(s), loading: e.list === undefined && Boolean(e.loading), failed: e.list === undefined && Boolean(e.error) };
   if (s.agent_label) out.engineLabel = s.agent_label;

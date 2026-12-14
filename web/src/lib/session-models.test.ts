@@ -231,6 +231,29 @@ describe("what the pill says", () => {
     expect(currentModelRow(list.models, "gemini-4-neon-low")?.id).toBe("gemini-4-neon");
   });
 
+  it("shows the requested model until the transcript reports the running model", () => {
+    const requested = session({ model: undefined, requested_model: "relay/ark/kuka-t[1m]" });
+    expect(pillView(requested, { list: claudeList }, "stale-local-model")).toMatchObject({ model: "relay/ark/kuka-t[1m]" });
+    expect(pillView(requested, {}).model).toBe("relay/ark/kuka-t[1m]");
+    expect(pillView(session({ model: "relay/ark/kuka-t", requested_model: "relay/ark/kuka-t[1m]" }), {})).toMatchObject({ model: "relay/ark/kuka-t" });
+    expect(pillView(session({ model: "claude-haiku-5-5", requested_model: "relay/ark/kuka-t[1m]" }), { list: claudeList }, "stale-model").model).toBe("Haiku 5.5");
+    const panel = sessionPanel(requested, [], lists({ gateway: { list: claudeList } }));
+    expect(panel.state.current).toMatchObject({ provider: "gateway", model: "relay/ark/kuka-t[1m]" });
+    expect(panel.providers[0].models!.at(-1)).toMatchObject({ id: "relay/ark/kuka-t[1m]", name: "relay/ark/kuka-t[1m]" });
+    expect(pickPlan(requested, { provider: "gateway", model: "relay/ark/kuka-t[1m]", effort: "high" }, () => claudeList)).toEqual([]);
+  });
+
+  it("uses a local launch only when the requested model is absent", () => {
+    const absent = session({ model: undefined, requested_model: undefined });
+    expect(pillView(absent, { list: claudeList }, "relay/ark/kuka-t[1m]").model).toBe("relay/ark/kuka-t[1m]");
+    expect(sessionPanel(absent, [], lists({ gateway: { list: claudeList } }), { displayModel: "relay/ark/kuka-t[1m]" }).state.current?.model).toBe("relay/ark/kuka-t[1m]");
+    const explicitDefault = session({ model: undefined, requested_model: "" });
+    expect(pillView(explicitDefault, {}).model).toBeUndefined();
+    expect(pillView(explicitDefault, { list: claudeList }, "stale-model").model).toBe("Default (recommended)");
+    expect(sessionPanel(explicitDefault, [], lists({ gateway: { list: claudeList } }), { displayModel: "stale-model" }).state.current?.model).toBe("default");
+    expect(sessionPanel(explicitDefault, [], lists({}), { displayModel: "stale-model" }).state.current).toBeNull();
+  });
+
   it("loading or failed only while there is no list; no model before one is known, the default entry's name once read", () => {
     expect(pillView(session({ model: undefined }), { loading: true })).toMatchObject({ loading: true, failed: false });
     expect(pillView(session({ model: undefined }), { loading: true }).model).toBeUndefined();

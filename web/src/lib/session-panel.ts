@@ -17,7 +17,7 @@ import { validModelId } from "./model-id";
 import { cleanSetup, type PanelConfig, type PanelModel, type PanelProvider, type PanelState } from "./model-panel";
 import { canSwitchModel, isCurrentModel, modelBusy, sessionLauncher, stoppedClaudeModes } from "./model-switch";
 import { launcherTitle } from "./provider-names";
-import { currentModelRow, engineSwitchable, modelLabel, pendingEngine, sessionEngine, sessionSwitches, type ModelList } from "./session-models";
+import { currentModelRow, engineSwitchable, modelLabel, pendingEngine, sessionDisplayModel, sessionEngine, sessionSwitches, type ModelList } from "./session-models";
 import { speedId, speedOptions, speedTier } from "./session-speed";
 import type { Launcher, Session } from "./types";
 
@@ -106,7 +106,7 @@ export function sessionPanel(s: Session, launchers: Launcher[] | undefined, list
   const all = launchers ?? [];
   const names = all.some((l) => l.name === own) ? all.map((l) => l.name) : [own, ...all.map((l) => l.name)];
   const ownList = listOf(own).list;
-  const shownModel = s.model || o.displayModel;
+  const shownModel = sessionDisplayModel(s, o.displayModel);
   const row = currentModelRow(ownList?.models ?? [], shownModel);
 
   const providers = names.map((name): PanelProvider => {
@@ -184,8 +184,9 @@ export function pickPlan(s: Session, config: PanelConfig, listOf: (launcher: str
   if (config.provider !== own) return switchPlan(s, config, listOf(config.provider), o);
   const models = listOf(own)?.models ?? [];
   const row = models.find((m) => m.id === config.model);
-  const current = currentModelRow(models, s.model);
-  const same = row ? row === current || isCurrentModel(row, s.model) : config.model === s.model;
+  const selected = sessionDisplayModel(s);
+  const current = currentModelRow(models, selected);
+  const same = row ? row === current || isCurrentModel(row, selected) : config.model === selected;
   if (!same && (!canSwitchModel(s) || (!row && !validModelId(config.model)))) return null;
   const steps: ModeStep[] = [];
   if (s.pending_switch?.launcher && s.pending_switch.launcher !== own) steps.push({ launcher: own, from: own });
