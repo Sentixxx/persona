@@ -287,15 +287,17 @@ func (n *Node) agentResumeArgv(spec agentLaunch, id string) (argv []string, ok b
 		launcher := spec.Launcher
 		resumeID := id
 		model := spec.Model
+		quote := shellQuote
 		if kind == agyAgent {
+			quote = dquote
 			launcher = n.agyPaneLauncherQ(launcher, dquote)
 			resumeID = spec.AgyConversation
-			model = agyEffortModel(model, spec.Effort)
+			model = n.agyPaneEffortModel(spec.Launcher, model, spec.Effort)
 			if proto.IsOrchestratorModelID(model) {
 				spec.Effort = ""
 			}
 		}
-		cmd = withHerdrAgent(resumeHerdrAgent(kind), workAgentResume(kind, workAgentCommand(launcher, program, model, spec.Effort, spec.Mode), resumeID))
+		cmd = withHerdrAgent(resumeHerdrAgent(kind), workAgentResume(kind, workAgentCommandQ(launcher, program, model, spec.Effort, spec.Mode, "", quote), resumeID))
 	} else {
 		cmd = withHerdrAgent(resumeHerdrAgent(kind), n.launcherCommandQ(spec.Launcher, dquote)+codexTaskFlags(spec.TaskInstructions)+" resume "+id)
 	}

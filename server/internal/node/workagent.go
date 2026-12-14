@@ -137,18 +137,22 @@ func workAgentCommand(launcher, program, model, effort, mode string) string {
 }
 
 func workAgentCommandWithSettings(launcher, program, model, effort, mode, settingsJSON string) string {
+	return workAgentCommandQ(launcher, program, model, effort, mode, settingsJSON, shellQuote)
+}
+
+func workAgentCommandQ(launcher, program, model, effort, mode, settingsJSON string, quote func(string) string) string {
 	cmd := launcher
 	if launcher == "" || launcher == program || workAgentKind(launcher, "") == launcher {
 		cmd = program
 	}
 	if model != "" {
-		cmd += " --model " + shellQuote(model)
+		cmd += " --model " + quote(model)
 	}
 	if program == agyAgent && effort != "" && !proto.IsOrchestratorModelID(model) {
-		cmd += " --effort " + shellQuote(effort)
+		cmd += " --effort " + quote(effort)
 	}
 	if program == agyAgent && settingsJSON != "" {
-		cmd += " --settings " + shellQuote(settingsJSON)
+		cmd += " --settings " + quote(settingsJSON)
 	}
 	if program == agyAgent {
 		cmd += agyModeFlags(mode)
@@ -162,35 +166,84 @@ func workAgentCommandWithSettings(launcher, program, model, effort, mode, settin
 // A suffixed model is a concrete native variant. Select the sibling variant
 // for an explicit effort so the two CLI options agree, including on restore.
 func agyEffortModel(model, effort string) string {
-	if effort == "" || proto.IsOrchestratorModelID(model) {
+	model = strings.TrimSpace(model)
+	effort = strings.ToLower(strings.TrimSpace(effort))
+	if !slices.Contains(proto.EffortLevels, effort) || proto.IsOrchestratorModelID(model) {
 		return model
 	}
-	for _, level := range proto.EffortLevels {
-		if base, ok := strings.CutSuffix(model, "-"+level); ok {
-			return base + "-" + effort
-		}
+	if base := trimAgyEffortSuffix(model); base != "" {
+		return base + "-" + effort + model[len(proto.TrimModelWindow(model)):]
 	}
 	return model
 }
 
 func (n *Node) agyPaneStartModel(ctx context.Context, launcher, model, effort string) (string, error) {
+	model = strings.TrimSpace(model)
+	effort = strings.TrimSpace(effort)
 	if model == "" && effort != "" && !shellLauncherNames()[launcher] {
 		if managed, ok := n.managedLauncher(launcher); ok {
-			model = managed.Model
+			model = strings.TrimSpace(managed.Model)
 		}
 	}
-	variant := agyEffortModel(model, effort)
-	if variant == model {
+	if model == "" || effort == "" || strings.EqualFold(effort, "auto") || proto.IsOrchestratorModelID(model) {
 		return model, nil
 	}
-	catalog, err := n.launcherModels(ctx, launcher, agyAgent, false)
-	if err != nil {
-		return "", fmt.Errorf("verify Antigravity model %q at effort %q: %w", model, effort, err)
+	eff := strings.ToLower(effort)
+	if !slices.Contains(proto.EffortLevels, eff) {
+		return model, nil
 	}
-	if !slices.ContainsFunc(catalog.Models, func(m proto.AgentModel) bool { return m.ID == variant }) {
-		return "", fmt.Errorf("Antigravity model %q does not offer effort %q (model %q is unavailable)", model, effort, variant)
+	modelCore := proto.TrimModelWindow(model)
+	window := model[len(modelCore):]
+	base := trimAgyEffortSuffix(modelCore)
+	hasSuffix := base != ""
+	resolvedSuffix := agyEffortModel(model, eff)
+	if hasSuffix && strings.EqualFold(resolvedSuffix, model) {
+		return model, nil
 	}
-	return variant, nil
+	if !hasSuffix {
+		base = modelCore
+	}
+	var models []proto.AgentModel
+	if hasSuffix {
+		catalog, err := n.launcherModels(ctx, launcher, agyAgent, false)
+		if err != nil {
+			return "", fmt.Errorf("verify Antigravity model %q at effort %q: %w", model, effort, err)
+		}
+		models = catalog.Models
+	} else {
+		models = n.agyCatalogModels(launcher)
+		if len(models) == 0 {
+			if catalog, err := n.launcherModels(ctx, launcher, agyAgent, false); err == nil {
+				models = catalog.Models
+			}
+		}
+	}
+	variants := agyCatalogVariantGroup(models, base)
+	isVariantGroup := len(variants) > 1 || (!hasSuffix && len(variants) >= 1)
+	if !isVariantGroup {
+		if hasSuffix {
+			if target, ok := variants[eff]; ok {
+				return appendAgyModelWindow(target, window), nil
+			}
+			if agyCatalogHasModel(models, modelCore) {
+				return model, nil
+			}
+			return "", fmt.Errorf("Antigravity model %q does not offer effort %q (model %q is unavailable)", model, effort, resolvedSuffix)
+		}
+		return model, nil
+	}
+	target, ok := variants[eff]
+	if !ok {
+		if !hasSuffix && agyCatalogHasModel(models, modelCore) {
+			return model, nil
+		}
+		want := resolvedSuffix
+		if !hasSuffix {
+			want = base + "-" + eff + window
+		}
+		return "", fmt.Errorf("Antigravity model %q does not offer effort %q (model %q is unavailable)", model, effort, want)
+	}
+	return appendAgyModelWindow(target, window), nil
 }
 
 // agyStartMode is the permission mode an agy start runs in: the one it names, else Allow all, as Persona starts Claude
