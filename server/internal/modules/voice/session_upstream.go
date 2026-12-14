@@ -662,6 +662,9 @@ func (c *conversation) handleLocked(gen int, e event) []byte {
 		}
 		return e.audio
 	case evUser:
+		if c.tts != nil && strings.TrimSpace(e.text) != "" {
+			c.confirmCutIn(time.Now(), "their caption") // before the drop of the cut reply's text ends below
+		}
 		c.dropAudio, c.cutAt = false, time.Time{}
 		if c.tts != nil && !c.turnsEnd {
 			c.ttsDropText = false
@@ -681,6 +684,9 @@ func (c *conversation) handleLocked(gen int, e event) []byte {
 			c.feedTTSLocked(e)
 		}
 	case evReply:
+		if c.tts != nil {
+			c.confirmCutIn(time.Now(), "the model's next reply") // the speech before it, before this reply is under way
+		}
 		c.signals, c.turnsEnd = true, true
 		c.reply, c.replyVoiced = e.id, false
 		c.replying = true
