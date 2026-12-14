@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -357,5 +359,38 @@ func leaveOwnerlessRunnerNames(t *testing.T, dir, id string) {
 		}
 		ln.(*net.UnixListener).SetUnlinkOnClose(false)
 		ln.Close()
+	}
+}
+
+func TestRunnerStartHandlesADataFolderTooLongForItsSockets(t *testing.T) {
+	n, _ := testNode(t)
+	long := filepath.Join(t.TempDir(), strings.Repeat("d", 90))
+	n.dir = long
+	id := newUUID()
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	t.Setenv("HOME", long)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(long, ".cache"))
+	t.Setenv("LOCALAPPDATA", long)
+	if runtime.GOOS != "windows" {
+		gate, err := noderunner.GatePath(long, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		root, err := os.ReadFile(filepath.Join(long, "run", "runner-root"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(string(root)) })
+		if filepath.Dir(string(root)) != "/tmp" || gate != filepath.Join(string(root), id+".gate") {
+			t.Fatalf("root=%q gate=%q", root, gate)
+		}
+		return
+	}
+	_, err := n.prepareRunnerProcess(context.Background(), id, id, runnerproto.Resources{}, true)
+	if !errors.Is(err, noderunner.ErrSocketPathTooLong) || !strings.Contains(err.Error(), long) {
+		t.Fatalf("error = %v, want socket length error naming %q", err, long)
+	}
+	if _, err := os.Stat(filepath.Join(long, "run")); !os.IsNotExist(err) {
+		t.Fatalf("something was made for the runner before the refusal: %v", err)
 	}
 }

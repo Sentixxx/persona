@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +16,10 @@ import (
 func TestRunnerRootKeepsConventionalLayout(t *testing.T) {
 	dir := filepath.Join(string(filepath.Separator), "p", "d")
 	wantRoot := filepath.Join(dir, "run", "runners")
-	root := runnerRoot(dir, "conv-1234")
+	root, err := runnerRoot(dir, "conv-1234")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if root != wantRoot {
 		t.Fatalf("runnerRoot = %q, want conventional %q", root, wantRoot)
 	}
@@ -35,21 +39,25 @@ func TestRunnerRootKeepsConventionalLayout(t *testing.T) {
 func TestRunnerRootFallsBackWhenBootSocketExceedsSafeLen(t *testing.T) {
 	// Pin a short XDG runtime root so the preference path and the length assertion are stable regardless of the
 	// test process's HOME or the gate environment.
-	t.Setenv("XDG_RUNTIME_DIR", "/run/user/1000")
+	base := socketTempDir(t)
+	t.Setenv("XDG_RUNTIME_DIR", base)
 	conv := "c" // single-char id keeps the length arithmetic exact
 	// For conv "c": <dataDir>/run/runners/c.sock has len(dataDir)+19; set it to exactly 100 -> dataDir is 81 chars.
-	dataDir := strings.Repeat("d", 81)
+	dataDir := filepath.Join(base, strings.Repeat("d", 80-len(base)))
 	control := filepath.Join(conventionalRoot(dataDir), conv+".sock")
 	boot := control + ".boot"
 	if len(control) != unixSocketSafeLen || len(boot) != unixSocketSafeLen+5 {
 		t.Fatalf("boundary setup lengths: control=%d boot=%d, want %d and %d", len(control), len(boot), unixSocketSafeLen, unixSocketSafeLen+5)
 	}
 
-	root := runnerRoot(dataDir, conv)
+	root, err := runnerRoot(dataDir, conv)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if root == conventionalRoot(dataDir) {
 		t.Fatal("expected the short mirror root when the .sock.boot path exceeds the safe limit")
 	}
-	if !strings.HasPrefix(root, "/run/user/1000/") {
+	if !strings.HasPrefix(root, base+string(filepath.Separator)) {
 		t.Fatalf("mirror root %q should prefer the pinned XDG_RUNTIME_DIR", root)
 	}
 	socket, _, err := paths(dataDir, conv)
@@ -144,5 +152,54 @@ func TestLongDataDirSocketFallbackBindsReconnectsAndReclaims(t *testing.T) {
 	}
 	if _, err := os.Lstat(socket); !os.IsNotExist(err) {
 		t.Fatalf("short socket name still present after Reclaim: stat err=%v", err)
+	}
+}
+
+func socketTempDir(t *testing.T) string {
+	t.Helper()
+	base := os.TempDir()
+	if runtime.GOOS != "windows" {
+		base = "/tmp"
+	}
+	dir, err := os.MkdirTemp(base, "nr-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+func TestSocketRootAtSystemLimit(t *testing.T) {
+	conv := "c"
+	root := "/" + strings.Repeat("d", maxSocketPath()-len("/c.sock.boot")-1)
+	if got, err := checkedSocketRoot(root, conv); err != nil || got != root {
+		t.Fatalf("exact system limit: %q %v", got, err)
+	}
+	if _, err := checkedSocketRoot(root+"d", conv); !errors.Is(err, ErrSocketPathTooLong) {
+		t.Fatalf("over system limit: %v", err)
+	}
+}
+
+func TestCheckSocketPathsByTheSystemLimit(t *testing.T) {
+	conv := "47000000-0000-4000-8000-0000000000a7"
+	if err := CheckSocketPaths(filepath.Join(string(filepath.Separator), "p", "d"), conv); err != nil {
+		t.Fatal(err)
+	}
+	long := filepath.Join(t.TempDir(), strings.Repeat("d", 90))
+	base := socketTempDir(t)
+	t.Setenv("XDG_RUNTIME_DIR", base)
+	if err := CheckSocketPaths(long, conv); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckSocketPaths(long, "../x"); err == nil || errors.Is(err, ErrSocketPathTooLong) {
+		t.Fatalf("invalid id: %v", err)
+	}
+	// A recorded mirror is independent of the environment used by the next node.
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	t.Setenv("HOME", long)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(long, ".cache"))
+	t.Setenv("LOCALAPPDATA", long)
+	if err := CheckSocketPaths(long, conv); err != nil {
+		t.Fatalf("recorded mirror: %v", err)
 	}
 }

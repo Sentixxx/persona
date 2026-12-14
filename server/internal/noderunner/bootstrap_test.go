@@ -23,6 +23,12 @@ func TestMain(m *testing.M) {
 		runBootstrapTestHelper(os.Args[2:])
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "runner" && os.Getenv("PERSONA_TEST_REAL_RUNNER") == "1" {
+		if err := Command(context.Background(), os.Args[2:], "test"); err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	os.Exit(m.Run())
 }
 

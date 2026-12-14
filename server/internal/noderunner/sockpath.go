@@ -3,8 +3,13 @@ package noderunner
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+
+	"github.com/nwverse/persona/server/internal/managerconf"
 )
 
 // unixSocketSafeLen is the conservative maximum length of an AF_UNIX socket path we bind. Linux's sun_path holds
@@ -38,39 +43,148 @@ func mirrorBases() []string {
 	return bases
 }
 
-// runnerRoot returns the directory all of conv's runner names (control socket, metadata, spill directory, exit
-// evidence, gate and bootstrap sockets) live in. The conventional layout is kept whenever the longest socket name we
-// bind for the conversation — the bootstrap rendezvous <conv>.sock.boot, five bytes longer than the control
-// <conv>.sock — fits the AF_UNIX safe limit. When it does not (long temp data directories in tests, or an unusually
-// long custom home), the whole name set is placed under a deterministic short mirror root under one of mirrorBases,
-// chosen so the longest socket name still fits. The mapping is a pure function of the path/environment, so the node,
-// the runner process, adoption, reconnect and cleanup all resolve the same root; the directory itself is created by
-// the write/bind call sites (Prepare, the runner host, runnerGateSocket), never by a read-only scan.
-func runnerRoot(dataDir, conv string) string {
+// runnerRoot keeps the conventional layout when it fits; otherwise every process uses the recorded private root.
+func runnerRoot(dataDir, conv string) (string, error) {
 	conventional := conventionalRoot(dataDir)
-	if len(filepath.Join(conventional, conv+".sock.boot")) <= unixSocketSafeLen {
-		return conventional
+	if socketFits(conventional, conv) {
+		return conventional, nil
+	}
+	return recordedRunnerRoot(dataDir, conv, mirrorBases(), runnerTempBase())
+}
+
+func socketFits(root, conv string) bool {
+	return len(filepath.Join(root, conv+".sock.boot")) <= unixSocketSafeLen
+}
+
+func rootRecord(dataDir string) string { return filepath.Join(dataDir, "run", "runner-root") }
+
+func recordedRoot(dataDir, conv string) string {
+	path := rootRecord(dataDir)
+	st, err := os.Lstat(path)
+	if err != nil || !st.Mode().IsRegular() || st.Size() > int64(unixSocketSafeLen) {
+		return ""
+	}
+	b, err := os.ReadFile(path)
+	root := string(b)
+	if err != nil || !filepath.IsAbs(root) || filepath.Clean(root) != root || !socketFits(root, conv) || !privateRoot(root) {
+		return ""
+	}
+	return root
+}
+
+func recordedRunnerRoot(dataDir, conv string, bases []string, tempBase string) (string, error) {
+	if root := recordedRoot(dataDir, conv); root != "" {
+		return root, nil
+	}
+	if tempBase == "" {
+		fits := false
+		for _, base := range bases {
+			fits = fits || socketFits(filepath.Join(base, mirrorName(conventionalRoot(dataDir))), conv)
+		}
+		if !fits {
+			return checkedSocketRoot(conventionalRoot(dataDir), conv)
+		}
+	}
+	run := filepath.Dir(rootRecord(dataDir))
+	if err := os.MkdirAll(run, 0700); err != nil {
+		return "", err
+	}
+	unlock, err := managerconf.LockDir(run)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	// Another process may have published a root while this one waited for the lock.
+	if root := recordedRoot(dataDir, conv); root != "" {
+		return root, nil
+	}
+	var root string
+	for _, base := range bases {
+		candidate := filepath.Join(base, mirrorName(conventionalRoot(dataDir)))
+		if !filepath.IsAbs(candidate) || !socketFits(candidate, conv) {
+			continue
+		}
+		if err := os.MkdirAll(base, 0700); err != nil {
+			continue
+		}
+		if err := os.Mkdir(candidate, 0700); err == nil {
+			if err := privatePath(candidate, true); err != nil {
+				_ = os.Remove(candidate)
+				return "", err
+			}
+		}
+		if privateRoot(candidate) {
+			root = candidate
+			break
+		}
+	}
+	if root == "" && tempBase != "" {
+		root, err = os.MkdirTemp(tempBase, "pr-")
+		if err != nil {
+			return "", err
+		}
+		if !socketFits(root, conv) || !privateRoot(root) {
+			_ = os.Remove(root)
+			root = ""
+		} else {
+			// A failed publication must not leave an unrecorded private directory behind.
+			defer func() {
+				if err != nil {
+					_ = os.Remove(root)
+				}
+			}()
+		}
+	}
+	if root == "" {
+		return checkedSocketRoot(conventionalRoot(dataDir), conv)
+	}
+	err = writePrivate(rootRecord(dataDir), []byte(root))
+	return root, err
+}
+
+// Scans include the recorded root without creating anything, plus the pre-record layout for rolling upgrades.
+func runnerRoots(dataDir string) []string {
+	conventional := conventionalRoot(dataDir)
+	roots := []string{conventional}
+	if root := recordedRoot(dataDir, ""); root != "" {
+		roots = append(roots, root)
 	}
 	name := mirrorName(conventional)
 	for _, base := range mirrorBases() {
 		root := filepath.Join(base, name)
-		if len(filepath.Join(root, conv+".sock.boot")) <= unixSocketSafeLen {
-			return root
+		if privateRoot(root) {
+			roots = append(roots, root)
 		}
 	}
-	// No short private base fits (an unusual environment): keep the conventional root so the bind surfaces the
-	// length error as before rather than writing somewhere unexpected.
-	return conventional
+	return roots
 }
 
-// runnerRoots is every root a scan for runner names must enumerate: the conventional root and the deterministic
-// mirror under each candidate base (which may not exist yet; callers tolerate os.ErrNotExist).
-func runnerRoots(dataDir string) []string {
-	conventional := conventionalRoot(dataDir)
-	roots := []string{conventional}
-	name := mirrorName(conventional)
-	for _, base := range mirrorBases() {
-		roots = append(roots, filepath.Join(base, name))
+// ErrSocketPathTooLong: no directory a data directory can use holds a conversation's runner socket names within the
+// system's limit: neither the conventional root nor an available private fallback fits. Binding one would
+// only fail with a bare "invalid argument".
+var ErrSocketPathTooLong = errors.New("runner socket path too long")
+
+// maxSocketPath is the longest AF_UNIX path this system binds: sun_path less its terminating NUL, 108 bytes on Linux and
+// Windows, 104 on macOS and the BSDs.
+func maxSocketPath() int {
+	switch runtime.GOOS {
+	case "linux", "android", "windows":
+		return 107
+	default:
+		return 103
 	}
-	return roots
+}
+
+// CheckSocketPaths resolves a usable root before anything binds, including the node's gate socket.
+func CheckSocketPaths(dataDir, conv string) error {
+	_, _, err := paths(dataDir, conv)
+	return err
+}
+
+func checkedSocketRoot(root, conv string) (string, error) {
+	longest := filepath.Join(root, conv+".sock.boot")
+	if len(longest) > maxSocketPath() {
+		return "", fmt.Errorf("%w: %s is %d bytes, at most %d", ErrSocketPathTooLong, longest, len(longest), maxSocketPath())
+	}
+	return root, nil
 }
