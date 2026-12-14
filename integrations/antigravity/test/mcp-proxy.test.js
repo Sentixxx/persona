@@ -535,6 +535,32 @@ describe('MCP proxy assistant alwaysLoad filtering', { timeout: 15_000 }, () => 
     assert.ok(declared.slice(0, -1).every((tool) => toolBytes(tool) > toolBytes(declared.at(-1))))
   })
 
+  it('protects planning and review in oversized non-leader assistant catalogs', async (t) => {
+    for (const [scene, extra] of [['main', 'agent_send'], ['ordinary', 'todo_list'], ['space', 'space_state_update']]) {
+      await t.test(scene, async (t) => {
+        const { call } = proxied(t, [
+          bigTool(extra, 'x'.repeat(420)), bigTool('ask_user', 'Ask the user.'),
+          bigTool('kb_search', 'x'.repeat(300)), bigTool('task_review', 'x'.repeat(160)),
+          bigTool('task_plan', 'x'.repeat(160)),
+        ])
+        const declared = (await call('tools/list', {})).result.tools
+        assert.deepEqual(declared.map((tool) => tool.name), ['ask_user', 'task_review', 'task_plan', 'persona_call'])
+        assert.ok(declared.reduce((sum, tool) => sum + toolBytes(tool) + 256, 0) <= 26_000)
+        assert.ok(declared.slice(0, -1).every((tool) => toolBytes(tool) > toolBytes(declared.at(-1))))
+      })
+    }
+  })
+
+  it('keeps task tools out of a guest catalog that omits them', async (t) => {
+    const { call } = proxied(t, [bigTool('ask_user', 'Ask the user.')])
+    const declared = (await call('tools/list', {})).result.tools
+    assert.deepEqual(declared.map((tool) => tool.name), ['ask_user', 'persona_call'])
+    for (const name of ['task_plan', 'task_review']) {
+      const via = await call('tools/call', { name: 'persona_call', arguments: { name, arguments: {} } })
+      assert.match(via.error.message, new RegExp(`unknown tool ${name}`))
+    }
+  })
+
   it('reserves leader supervision tools after command gates and keeps overflow callable', async (t) => {
     const eager = (name, bytes) => ({ name, description: 'x'.repeat(bytes), inputSchema: { type: 'object' }, _meta: { 'anthropic/alwaysLoad': true } })
     const catalog = [

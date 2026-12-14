@@ -324,10 +324,8 @@ createInterface({ input: child.stdout, crlfDelay: 1 / 0 }).on("line", (line) => 
           const hasAlways = tools.some(alwaysLoaded);
           const mixed = hasAlways && !tools.every(alwaysLoaded);
           const cap = mixed ? ASST_BUDGET : AGENT_BUDGET;
-          const isLeader = mixed
-            ? all.some((tool) => tool.name === "leader_progress" && alwaysLoaded(tool))
-            : all.some((tool) => /^(task_review|leader_progress)$/.test(tool.name));
-          const priority = isLeader ? LEADER_PRIORITY : mixed ? [] : ["task_plan"];
+          const isLeader = all.some((tool) => tool.name === "leader_progress" && (!mixed || alwaysLoaded(tool)));
+          const priority = isLeader ? LEADER_PRIORITY : mixed ? [] : ["task_plan", "task_review"];
           const gate = [];
           const preferred = [];
           const core = [];
