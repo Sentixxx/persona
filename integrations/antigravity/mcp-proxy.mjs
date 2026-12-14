@@ -63,6 +63,7 @@ const ASST_CORE = /^(?:ask_user|notify_user|agents_list)$/;
 const ASST_HOT = /^(?:agent_read|todo_list|todo_get|kb_search|kb_get|conversations_list|conversation_read|interaction_answer)$/;
 const ASST_HELPER = /^(?:conversation_read|interaction_answer)$/;
 const ASST_BUDGET = 16e3;
+const LEADER_PRIORITY = ["supervision_finish", "agent_read", "todo_create", "agent_send", "task_plan", "task_review", "leader_progress", "todo_update"];
 
 const receipt = process.argv[2] === "--receipt" ? process.argv[3] : undefined;
 const offset = receipt ? 4 : 2;
@@ -129,16 +130,84 @@ function parameterHint(schema) {
   return hint;
 }
 
+function trimSummary(text, max) {
+  const clean = String(text || "").trim().replace(/\s+/g, " ");
+  if (Buffer.byteLength(clean) <= max) return clean;
+  let head = "";
+  for (const char of clean) {
+    if (Buffer.byteLength(head + char) > max - 3) break;
+    head += char;
+  }
+  const dot = head.indexOf(". ");
+  if (dot >= 40) return head.slice(0, dot + 1);
+  const space = head.lastIndexOf(" ");
+  return (space >= head.length / 2 ? head.slice(0, space) : head) + "...";
+}
+
+function schemaShape(schema) {
+  const shape = {};
+  if (typeof schema?.type === "string") shape.type = schema.type;
+  if (Array.isArray(schema?.required)) shape.required = schema.required;
+  return shape;
+}
+
+function compactSchema(schema) {
+  if (!isObject(schema?.properties)) return schema ?? {};
+  const compact = schemaShape(schema);
+  if (schema.additionalProperties === false) compact.additionalProperties = false;
+  compact.properties = Object.fromEntries(Object.entries(schema.properties).map(([name, prop]) => {
+    const shape = schemaShape(prop);
+    if (Array.isArray(prop?.enum) && prop.enum.length <= 8 && Buffer.byteLength(JSON.stringify(prop.enum)) <= 120) shape.enum = prop.enum;
+    if (isObject(prop?.items)) shape.items = schemaShape(prop.items);
+    if (prop?.description) shape.description = trimSummary(prop.description, 80);
+    return [name, shape];
+  }));
+  return Buffer.byteLength(JSON.stringify(compact)) < Buffer.byteLength(JSON.stringify(schema)) ? compact : schema;
+}
+
+const catalogFits = (text) => Buffer.byteLength(JSON.stringify(text)) <= CATALOG_MAX_BYTES;
+const toolDetail = (tool) => `- ${tool.name}: ${tool.description || ""} Arguments: ${JSON.stringify(tool.inputSchema ?? {})}`;
+
+function searchCatalog(query) {
+  const words = query.split(/\s+/);
+  const matches = [];
+  for (const tool of hidden.values()) {
+    const name = tool.name.toLowerCase();
+    const description = (tool.description || "").toLowerCase();
+    if (name === query) {
+      const full = `Matching deferred Persona tools:\n${toolDetail(tool)}`;
+      if (catalogFits(full)) return full;
+      matches.length = 0;
+      matches.push({ tool, rank: 0 });
+      break;
+    } else if (name.startsWith(query)) matches.push({ tool, rank: 1 });
+    else if (words.every((word) => name.includes(word))) matches.push({ tool, rank: 2 });
+    else if (words.some((word) => description.includes(word))) matches.push({ tool, rank: 3 });
+  }
+  if (!matches.length) return "No deferred tools match that query.";
+  matches.sort((left, right) => left.rank - right.rank || left.tool.name.localeCompare(right.tool.name));
+  const intro = "Matching deferred Persona tools. Use query with an exact name for full arguments:";
+  let text = intro;
+  const more = "\nMore tools match. Narrow the query to see them.";
+  for (const { tool } of matches) {
+    let detail = toolDetail({ name: tool.name, description: trimSummary(tool.description, 160), inputSchema: compactSchema(tool.inputSchema) });
+    if (!catalogFits(`${intro}\n${detail}${more}`)) {
+      detail = `- ${tool.name}: ${parameterHint(tool.inputSchema) || "no named parameters"}`;
+    }
+    if (!catalogFits(`${text}\n${detail}${more}`)) return text + more;
+    text += "\n" + detail;
+  }
+  return text;
+}
+
 function dispatchCatalog(query) {
   const filter = typeof query === "string" ? query.trim().toLowerCase() : "";
-  const exact = hidden.get(filter);
-  const matches = exact ? [exact] : [...hidden.values()].filter((tool) =>
-    tool.name.toLowerCase().includes(filter) || (tool.description || "").toLowerCase().includes(filter));
-  if (filter && !matches.length) return "No deferred tools match that query.";
-  const intro = filter ? "Matching deferred Persona tools:" : `The Persona tools: ${(names || []).join(", ")}.`;
-  const details = matches.map((t) => `- ${t.name}: ${t.description || ""} Arguments: ${JSON.stringify(t.inputSchema ?? {})}`);
+  if (filter) return searchCatalog(filter);
+  const matches = [...hidden.values()];
+  const intro = `The Persona tools: ${(names || []).join(", ")}.`;
+  const details = matches.map(toolDetail);
   const full = details.length ? `${intro}\n\nNot in your tool list (call them through ${DISPATCH}):\n${details.join("\n")}` : intro;
-  if (Buffer.byteLength(JSON.stringify(full)) <= CATALOG_MAX_BYTES) return full;
+  if (catalogFits(full)) return full;
 
   let text = 'Deferred Persona tools. Use query with a tool name or keyword to narrow the list and see arguments. * marks required parameters.';
   const groups = Map.groupBy(matches, (tool) => tool.name.split("_", 1)[0]);
@@ -146,8 +215,8 @@ function dispatchCatalog(query) {
   for (const [group, tools] of groups) {
     let separator = `\n${group}: `;
     for (const tool of tools) {
-      const name = tool.name + (exact ? ` (${parameterHint(tool.inputSchema) || "no named parameters"})` : "");
-      if (Buffer.byteLength(JSON.stringify(text + separator + name + more)) > CATALOG_MAX_BYTES) return text + more;
+      const name = tool.name;
+      if (!catalogFits(text + separator + name + more)) return text + more;
       text += separator + name;
       separator = ", ";
     }
@@ -180,8 +249,18 @@ createInterface({ input: process.stdin, crlfDelay: 1 / 0 }).on("line", (line) =>
       send({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text }] } });
       return;
     }
-    if (Object.hasOwn(msg, "id") && hidden.has(name)) {
-      pendingDispatch.set(msg.id, hidden.get(name).inputSchema);
+    if (hidden.has(name)) {
+      const extra = Object.keys(msg.params.arguments).filter((key) => !["name", "arguments", "query"].includes(key)).sort();
+      const schema = hidden.get(name).inputSchema;
+      if (extra.length) {
+        if (Object.hasOwn(msg, "id")) {
+          const hint = parameterHint(schema);
+          const message = `${DISPATCH}: unexpected top-level keys ${JSON.stringify(extra.slice(0, 8))}. Nest tool parameters inside "arguments".` + (hint ? `\n${hint}` : "");
+          send({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message } });
+        }
+        return;
+      }
+      if (Object.hasOwn(msg, "id")) pendingDispatch.set(msg.id, schema);
     }
     line = JSON.stringify({ ...msg, params: { ...msg.params, name, arguments: input || {} } });
   }
@@ -243,20 +322,27 @@ createInterface({ input: child.stdout, crlfDelay: 1 / 0 }).on("line", (line) => 
         } else {
           const alwaysLoaded = (t) => t._meta?.["anthropic/alwaysLoad"] === true;
           const hasAlways = tools.some(alwaysLoaded);
-          const cap = hasAlways && !tools.every(alwaysLoaded) ? ASST_BUDGET : AGENT_BUDGET;
+          const mixed = hasAlways && !tools.every(alwaysLoaded);
+          const cap = mixed ? ASST_BUDGET : AGENT_BUDGET;
+          const isLeader = mixed
+            ? all.some((tool) => tool.name === "leader_progress" && alwaysLoaded(tool))
+            : !all.some((tool) => ASST_CORE.test(tool.name)) && all.some((tool) => /^(task_plan|task_review|leader_progress)$/.test(tool.name));
           const gate = [];
+          const leader = [];
           const core = [];
           const hot = [];
           const rest = [];
           let budget = DISPATCH_SIZE + 256;
           all.forEach((t, i) => {
             if (size(t) > DISPATCH_SIZE && (!hasAlways || alwaysLoaded(t))) {
-              (ASST_GATE.test(t.name) ? gate : ASST_CORE.test(t.name) ? core : ASST_HOT.test(t.name) ? hot : rest).push(i);
+              if (isLeader && LEADER_PRIORITY.includes(t.name)) leader.push(i);
+              else (ASST_GATE.test(t.name) ? gate : ASST_CORE.test(t.name) ? core : ASST_HOT.test(t.name) ? hot : rest).push(i);
             }
           });
           // Reserve essential tools before optional helpers, even when a smaller dispatcher admits more helpers.
           hot.sort((x, y) => Number(ASST_HELPER.test(all[x].name)) - Number(ASST_HELPER.test(all[y].name)) || size(all[x]) - size(all[y]));
-          for (const i of [...gate, ...core, ...hot, ...rest]) {
+          leader.sort((left, right) => LEADER_PRIORITY.indexOf(all[left].name) - LEADER_PRIORITY.indexOf(all[right].name));
+          for (const i of [...gate, ...leader, ...core, ...hot, ...rest]) {
             const w = size(all[i]) + 256;
             if (budget + w <= cap) {
               kept.add(i);

@@ -144,6 +144,61 @@ describe('MCP proxy (#7333)', { timeout: 15_000 }, () => {
     assert.doesNotMatch(text, /extension_tool_/)
   })
 
+  it('ranks deferred names ahead of descriptions and bounds compact schemas by encoded bytes', async (t) => {
+    const schema = {
+      type: 'object', required: ['tasks'], additionalProperties: false,
+      properties: {
+        tasks: { type: 'array', items: { type: 'object', required: ['id'] }, description: '📝'.repeat(3000) },
+        mode: { type: 'string', enum: ['now', 'later'] },
+      },
+    }
+    const { call } = proxied(t, [
+      { name: 'ask_user', description: 'Ask before running.'.repeat(40), _meta: { 'anthropic/alwaysLoad': true } },
+      ...Array.from({ length: 300 }, (_, index) => ({ name: `other_${index}`, description: 'Find tasks for review.' })),
+      { name: 'bulk_task_review', description: 'Review tasks.', inputSchema: schema },
+      { name: 'task_review', description: '📋'.repeat(3000), inputSchema: schema },
+    ])
+    await call('tools/list', {})
+    const search = async (query) => (await call('tools/call', { name: 'persona_call', arguments: { query } })).result.content[0].text
+    const [results, multi, exact] = await Promise.all([search('TASK'), search('review task'), search('task_review')])
+    for (const text of [results, multi, exact]) {
+      assert.ok(Buffer.byteLength(JSON.stringify(text)) <= 8000)
+      assert.doesNotMatch(text, /�|\\ud[89ab][a-f0-9]{2}/i)
+      const line = text.split('\n').find((entry) => entry.startsWith('- task_review:'))
+      const compact = JSON.parse(line.split('Arguments: ')[1])
+      assert.deepEqual(compact.required, ['tasks'])
+      assert.deepEqual(compact.properties.tasks.items, schema.properties.tasks.items)
+      assert.deepEqual(compact.properties.mode.enum, ['now', 'later'])
+      assert.equal(compact.additionalProperties, false)
+      assert.ok(Buffer.byteLength(compact.properties.tasks.description) <= 80)
+    }
+    assert.match(results, /More tools match/)
+    assert.match(multi, /More tools match/)
+    assert.doesNotMatch(exact, /- (bulk_|other_)/)
+    assert.match(results, /\n- task_review:.*\n- bulk_task_review:.*\n- other_/)
+    assert.match(multi, /\n- bulk_task_review:.*\n- task_review:.*\n- other_/)
+    assert.match(exact, /\n- task_review:/)
+  })
+
+  it('rejects misplaced arguments independently of parallel searches and valid calls', async (t) => {
+    const { call } = proxied(t, [{ name: 'ask_user', inputSchema: { required: ['question'] } }])
+    await call('tools/list', {})
+    const dispatch = (input) => call('tools/call', { name: 'persona_call', arguments: input })
+    const [bad, good, lookup, direct, unknown] = await Promise.all([
+      dispatch({ name: 'ask_user', question: 'Misplaced' }),
+      dispatch({ name: 'ask_user', arguments: { question: 'Nested' } }),
+      dispatch({ query: 'ask_user' }),
+      call('tools/call', { name: 'ask_user', arguments: { question: 'Direct' } }),
+      dispatch({ name: 'unknown' }),
+    ])
+    assert.equal(bad.error.code, -32602)
+    assert.match(bad.error.message, /unexpected top-level keys \["question"\].*inside "arguments".*\nparams: question\*/)
+    assert.deepEqual(JSON.parse(good.result.content[0].text), { name: 'ask_user', args: { question: 'Nested' } })
+    assert.match(lookup.result.content[0].text, /- ask_user:/)
+    assert.deepEqual(JSON.parse(direct.result.content[0].text), { name: 'ask_user', args: { question: 'Direct' } })
+    assert.match(unknown.error.message, /unknown tool unknown/)
+  })
+
   it('adds a schema signature to deferred tool errors and leaves direct calls alone', async (t) => {
     const { call } = proxied(t, [{
       name: 'agent_send', inputSchema: {
@@ -467,6 +522,21 @@ describe('MCP proxy assistant alwaysLoad filtering', { timeout: 15_000 }, () => 
 
     const via = await call('tools/call', { name: 'persona_call', arguments: { name: 'kb_get', arguments: {} } })
     assert.deepEqual(JSON.parse(via.result.content[0].text), { name: 'kb_get', args: {} })
+  })
+
+  it('reserves leader supervision tools after command gates and keeps overflow callable', async (t) => {
+    const eager = (name, bytes) => ({ name, description: 'x'.repeat(bytes), inputSchema: { type: 'object' }, _meta: { 'anthropic/alwaysLoad': true } })
+    const catalog = [
+      eager('task_review', 12000), eager('task_plan', 13000), eager('kb_search', 9500),
+      eager('leader_progress', 700), eager('todo_create', 1100), eager('agent_read', 1700),
+      eager('supervision_finish', 2300), eager('chat_api', 1000), bigTool('mail_search', 'Search mail.'),
+    ]
+    const { call } = proxied(t, catalog)
+    const declared = (await call('tools/list', {})).result.tools
+    assert.deepEqual(declared.map((tool) => tool.name), ['leader_progress', 'todo_create', 'agent_read', 'supervision_finish', 'chat_api', 'persona_call'])
+    assert.ok(declared.reduce((sum, tool) => sum + toolBytes(tool) + 256, 0) <= 16000)
+    const result = await call('tools/call', { name: 'persona_call', arguments: { name: 'task_plan', arguments: { tasks: [] } } })
+    assert.deepEqual(JSON.parse(result.result.content[0].text), { name: 'task_plan', args: { tasks: [] } })
   })
 
   it('prioritizes essential assistant tools when a smaller dispatcher admits optional helpers', async (t) => {
