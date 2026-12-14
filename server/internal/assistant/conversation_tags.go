@@ -104,6 +104,18 @@ func normalizeConversationTags(in []string) ([]string, error) {
 	return normalizeTagList(in, conversationTagsMax, errTagTooMany)
 }
 
+func (s *Service) stageConversationDefaultTagsLocked(ctx context.Context, machine, id string, tags []string) (map[string]*conversationTags, error) {
+	if !s.tagsLocked(ctx) {
+		return nil, errors.New("conversation tags could not be read")
+	}
+	if s.tags.m[id] != nil {
+		return nil, nil
+	}
+	next := maps.Clone(s.tags.m)
+	next[id] = &conversationTags{MachineID: machine, Tags: slices.Clone(tags), At: time.Now().UTC(), By: titleByAssistant}
+	return next, nil
+}
+
 // normalizeTagList is the shared normalization for a conversation's tags and the user's filter entries.
 func normalizeTagList(in []string, max int, tooMany error) ([]string, error) {
 	out := make([]string, 0, len(in))

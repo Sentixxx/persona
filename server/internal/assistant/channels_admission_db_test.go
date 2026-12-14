@@ -24,7 +24,7 @@ func TestPluginChannelRecoversCommittedAdmission(t *testing.T) {
 	firstStore := openChannelDB(t, dsn)
 	before, _, _ := admissionChannelService(t, true, firstStore)
 	accepted, err := before.admitChannelMessage(t.Context(), "examplechat", channel.Message{
-		ID: "queued", Thread: "topic", Text: "Recover this message.",
+		ID: "queued", Thread: "topic", Text: "Recover this message.", DefaultTags: []string{"recovered"}, MachineID: "worker",
 	}, "")
 	if err != nil || accepted == nil {
 		t.Fatalf("admission failed: %v", err)
@@ -33,12 +33,15 @@ func TestPluginChannelRecoversCommittedAdmission(t *testing.T) {
 
 	store := openChannelDB(t, dsn)
 	after, f, node := admissionChannelService(t, true, store)
+	f.setSessions("worker")
 	close(node.release)
 	after.channelsReconnected(t.Context())
 	waitAdmissionDrained(t, after)
-	if row := channelReceipt(t, store, accepted.seq); row.State != assistantwire.ChannelDelivered || f.sent() != 1 || boundThread(after, "topic") == "" {
+	if row := channelReceipt(t, store, accepted.seq); row.State != assistantwire.ChannelDelivered || f.sent() != 1 ||
+		boundThread(after, "topic") == "" || len(f.sessions["worker"]) != 1 {
 		t.Fatalf("recovered receipt state %q, sent %d", row.State, f.sent())
 	}
+	requireChannelTags(t, after, boundThread(after, "topic"), "recovered")
 }
 
 func TestPluginChannelCrashReplaysTopicInOrder(t *testing.T) {

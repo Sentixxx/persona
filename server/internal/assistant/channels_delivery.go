@@ -224,6 +224,9 @@ func (s *Service) finishChannelAdmission(ctx context.Context, binding threadBind
 	}
 	if run != nil {
 		s.followChannelRun(run, folded, gone)
+		if turn := d.checkpoint.Turn; turn != nil && turn.Start != nil && len(turn.Start.DefaultTags) > 0 {
+			s.publish(ctx)
+		}
 	}
 	if d.result.notice != "" {
 		// A failed outbound notice remains retriable with the same provider ref.
@@ -280,11 +283,30 @@ func (s *Service) commitChannelAdmission(ctx context.Context, binding threadBind
 			settings[channelsKey] = prefs
 		}
 	}
+	var tags map[string]*conversationTags
+	if run != nil && turn != nil && turn.Start != nil && !turn.Start.Main && len(turn.Start.DefaultTags) > 0 {
+		s.tags.mu.Lock()
+		defer s.tags.mu.Unlock()
+		var err error
+		tags, err = s.stageConversationDefaultTagsLocked(ctx, run.MachineID, run.SessionID, turn.Start.DefaultTags)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if tags != nil {
+			settings[conversationTagsKey] = tags
+		}
+	}
 	write, cancel := context.WithTimeout(ctx, 10*time.Second)
 	err := writeChannelAdmission(write, d, next, settings)
 	cancel()
 	if err != nil {
+		if tags != nil {
+			s.tags.loaded = false
+		}
 		return nil, nil, nil, err
+	}
+	if tags != nil {
+		s.tags.m = tags
 	}
 	var gone map[string]*chanLive
 	if run != nil {
@@ -304,11 +326,16 @@ type preparedChannelTurn struct {
 }
 
 type channelFirstTurn struct {
-	Text    string        `json:"text"`
-	Images  []proto.Image `json:"images,omitempty"`
-	Main    bool          `json:"main,omitempty"`
-	Public  bool          `json:"public,omitempty"`
-	Purpose string        `json:"purpose,omitempty"`
+	Text           string         `json:"text"`
+	Images         []proto.Image  `json:"images,omitempty"`
+	Main           bool           `json:"main,omitempty"`
+	Public         bool           `json:"public,omitempty"`
+	Purpose        string         `json:"purpose,omitempty"`
+	DefaultTags    []string       `json:"default_tags,omitempty"`
+	Placement      bool           `json:"placement,omitempty"`
+	Pool           string         `json:"pool,omitempty"`
+	Pick           *TierCandidate `json:"pick,omitempty"`
+	permissionMode string
 	// Epoch is the connected node's receipt lifetime. An older node can be
 	// called once, but its lost reply cannot authorize another start.
 	Epoch string                       `json:"epoch,omitempty"`
@@ -341,6 +368,44 @@ func (s *Service) prepareChannelFirstTurn(ctx context.Context, machine string, t
 	return nil
 }
 
+func (s *Service) startChannelConversation(ctx context.Context, id, machine string, start *channelFirstTurn) (proto.Session, error) {
+	params := StartParams{Text: start.Text, Images: start.Images, Main: start.Main, MachineID: machine,
+		Purpose: start.Purpose, Origin: OriginChannel, OriginRef: id, Public: start.Public}
+	if start.Main || !start.Placement {
+		return s.Start(ctx, params)
+	}
+	device, ok := s.device(ctx, machine)
+	if !ok {
+		return proto.Session{}, errChannelPlacement
+	}
+	pool, directory, err := s.channelStartPool(ctx, device)
+	if err != nil {
+		return proto.Session{}, err
+	}
+	if err := s.checkChannelPlacement(ctx, device, pool, directory, start, true); err != nil {
+		return proto.Session{}, err
+	}
+	if pick := start.Pick; pick != nil {
+		params.Launcher, params.Model, params.Effort = pick.Launcher, pick.Model, pick.Effort
+		params.Runtime, params.Channel, params.RequireLauncher = pick.Runtime, pick.Channel, true
+		if start.permissionMode != proto.ModeBypass {
+			params.PermissionMode = start.permissionMode
+		}
+	}
+	release, err := s.admitAgentStartInPool(ctx, machine, params.Launcher, start.Pool)
+	if err != nil {
+		return proto.Session{}, err
+	}
+	defer release()
+	session, err := s.Start(ctx, params)
+	if err == nil && start.Pick != nil && session.SessionID != "" {
+		if _, saved, readErr := s.readModelPick(ctx, machine, session.SessionID); !saved && readErr == nil {
+			s.keepStartPick(ctx, &session, params.Launcher, params.Model, params.Effort, params.Runtime, params.Channel, false)
+		}
+	}
+	return session, err
+}
+
 func (s *Service) dispatchChannelTurn(ctx context.Context, binding threadBindingRef, turn *preparedChannelTurn, replay bool) (*channel.Run, error) {
 	run := turn.Run
 	if !s.threadBindingCurrent(binding) {
@@ -353,8 +418,7 @@ func (s *Service) dispatchChannelTurn(ctx context.Context, binding threadBinding
 		if start.ID != "" {
 			ctx = context.WithValue(ctx, channelStartKey{}, channelStartAttempt{machine: run.MachineID, epoch: start.Epoch, id: start.ID})
 		}
-		sess, err := s.Start(ctx, StartParams{Text: start.Text, Images: start.Images, Main: start.Main, MachineID: run.MachineID,
-			Purpose: start.Purpose, Origin: OriginChannel, OriginRef: binding.channel, Public: start.Public})
+		sess, err := s.startChannelConversation(ctx, binding.channel, run.MachineID, start)
 		if err != nil {
 			if start.Epoch != "" && startResultUnknown(err) && time.Since(run.Started) < channel.QueuedMost {
 				return nil, channelDeliveryRetry{err}

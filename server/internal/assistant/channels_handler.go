@@ -35,6 +35,16 @@ func (s *Service) ChannelReceive(ctx context.Context, p ChannelReceive) error {
 	if m.Owner != nil && !*m.Owner {
 		return badRequest(errors.New(i18n.T(s.botLang(ctx), "assistant-channels_plugin.mention_owner_required")))
 	}
+	if len(m.CandidateMachines) > 32 {
+		return badRequest(errors.New("too many channel candidate machines"))
+	}
+	if len(m.DefaultTags) > 0 {
+		tags, err := normalizeConversationTags(m.DefaultTags)
+		if err != nil {
+			return badRequest(err)
+		}
+		m.DefaultTags = tags
+	}
 	admission, err := s.admitChannelMessage(ctx, p.Channel, m, p.Action)
 	if err != nil {
 		return &rpc.Error{Code: CodeTryAgain, Message: err.Error()} // the hub hands it over again

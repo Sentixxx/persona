@@ -372,13 +372,25 @@ func (s *Service) prepareChannelTurn(ctx context.Context, binding threadBindingR
 	if v.ID == "" {
 		return nil, fmt.Errorf("no channel %s", id)
 	}
-	if v.Kind == channel.KindMention && m.Owner == nil {
+	if m.Owner != nil && !*m.Owner || v.Kind == channel.KindMention && m.Owner == nil {
 		return nil, errors.New(i18n.T(s.botLang(ctx), "assistant-channels_plugin.mention_owner_required"))
 	}
 	caps := v.Capabilities.Normalized()
 	rt, err := s.channelRoute(ctx, binding, v)
 	if err != nil {
 		return nil, err
+	}
+	var start *channelFirstTurn
+	if rt.isNew {
+		start = &channelFirstTurn{Main: rt.main, Public: v.Kind == channel.KindMention}
+		if !rt.main {
+			start.DefaultTags = m.DefaultTags
+			if strings.TrimSpace(m.MachineID) != "" || len(m.CandidateMachines) != 0 || strings.TrimSpace(m.Tier) != "" {
+				if err := s.channelStartDefaults(ctx, &rt, start, m); err != nil {
+					return nil, err
+				}
+			}
+		}
 	}
 	hello := s.hello(ctx)
 	lang := i18n.Lang(hello.Locale)
@@ -429,8 +441,8 @@ func (s *Service) prepareChannelTurn(ctx context.Context, binding threadBindingR
 	}
 	run := channel.Run{ID: id + "_" + m.ID, Channel: id, ReplyTo: m.ID, MachineID: rt.machine, TargetKind: channel.TargetConversation, Label: rt.label, Ext: ext,
 		Started: time.Now().UTC(), Probe: channel.Probe(in.Text, append(slices.Clone(in.Files), in.Forward, in.Quote)...)}
-	if rt.isNew {
-		start := &channelFirstTurn{Text: text, Images: images, Main: rt.main, Public: v.Kind == channel.KindMention}
+	if start != nil {
+		start.Text, start.Images = text, images
 		if v.ID == "larkx" && !rt.main && s.larkAgentOverrideSaved(ctx) {
 			start.Purpose = purposeLarkAgent
 		}

@@ -676,6 +676,41 @@ type skippedPreset struct {
 	Reason string
 }
 
+func (s *Service) channelStartModel(ctx context.Context, machine, requested string) (*TierCandidate, error) {
+	tier := strings.TrimPrefix(strings.TrimSpace(requested), "@")
+	if tier == "" {
+		return nil, nil
+	}
+	profile, active, err := s.activeModelProfile(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if profile == nil && active == "" {
+		return nil, nil
+	}
+	if profile == nil {
+		return nil, errChannelPlacement
+	}
+	name, ok := profile.lookupTier(tier)
+	if !ok {
+		return nil, nil
+	}
+	pick, err := s.pickTierCandidateIn(ctx, profile, true, name, machine)
+	if err != nil {
+		return nil, err
+	}
+	candidate := pick.Tier.first()
+	if pick.Bypass || pick.quotaBlocked || proto.IsExternalLauncher(candidate.Launcher) ||
+		!candidate.Orchestrator.Empty() || proto.IsOrchestratorModelID(candidate.Model) {
+		return nil, errChannelPlacement
+	}
+	if _, ok := s.targetMachineLauncher(ctx, machine, candidate.Launcher); !ok && candidate.Launcher != "claude" {
+		return nil, nil
+	}
+	candidate.PermissionMode, candidate.Speed = "", ""
+	return &candidate, nil
+}
+
 // joinSkipped renders the skipped presets for a task's why: "name: reason", in the order they were passed over.
 func joinSkipped(skipped []skippedPreset) string {
 	parts := make([]string, 0, len(skipped))

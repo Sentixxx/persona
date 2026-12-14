@@ -60,7 +60,7 @@ var supervisedStarts = map[string]string{
 // Agent, the supervisor itself, or work some other part of the hub already follows.
 var startOptOuts = map[string]string{
 	"startBotRun":               "a Lark message (or the owner's /read in a group) opening a conversation: the user's own conversation",
-	"dispatchChannelTurn":       "a plugin channel's message opens the user's own conversation",
+	"startChannelConversation":  "a plugin channel's message opens the user's own conversation",
 	"request":                   "the hub bus's assistant.start: an app opening a conversation for the user",
 	"startRoutes":               "the apps' POST /api/v1/sessions: the user started it by hand (assistant.agent_tasks makes it a task when on)",
 	"startChatAgent":            "the Lark bot's start card: the user started the Agent by hand in the chat",

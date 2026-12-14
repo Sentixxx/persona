@@ -567,3 +567,224 @@ func TestChannelReceiveOldStartCannotBindNewGeneration(t *testing.T) {
 		})
 	}
 }
+
+func channelDefaultsService(t *testing.T) (*Service, *fakeHub, *threadAdmissionHub) {
+	t.Helper()
+	hub, node := newThreadAdmissionHub(true)
+	hub.ownModels = true
+	store := &memStore{}
+	service := withSettings(t, hub, New(Options{Hub: node, Store: func() Store { return store }, Logf: testLogf(t)}))
+	return service, hub, node
+}
+
+func TestChannelReceiveDefaultsRespectPoolAndProjectDenials(t *testing.T) {
+	service, hub, node := channelDefaultsService(t)
+	hub.setSessions("worker")
+	close(node.release)
+	savePoolForTest(t, service, "restricted", `{"member_mode":"explicit","machines":["server"],"launcher":"claude"}`)
+	ctx := t.Context()
+	if err := service.store().PutSetting(ctx, modelRecordKey(purposeMain), modelRecord{Pool: "restricted"}); err != nil {
+		t.Fatal(err)
+	}
+	send := func(id string) {
+		receiveDBAdmission(t, service, channel.Message{ID: id, Thread: "topic", Text: "request", Tier: "fast", MachineID: "worker", CandidateMachines: []string{"server"}})
+		waitAdmissionDrained(t, service)
+		if hub.sent() != 0 || node.starts.Load() != 0 || boundThread(service, "topic") != "" {
+			t.Fatalf("%s: a denied preference started a conversation", id)
+		}
+	}
+	send("pool")
+	if err := service.store().PutSetting(ctx, modelRecordKey(purposeMain), modelRecord{}); err != nil {
+		t.Fatal(err)
+	}
+	setModel(t, service, "assistant", ModelBinding{Provider: "launcher.claude"})
+	savePoolForTest(t, service, "separate", `{"member_mode":"explicit","machines":["worker"],"launcher":"claude"}`)
+	send("same-launcher-separate-pool")
+	if code, raw := launcherCall(t, service, "PUT", "/api/v1/execution/topology", `{"revision":0,"project_routes":[{"id":"restricted","name":"Restricted","match":"assistant","machines":["server"]}]}`); code != 200 {
+		t.Fatalf("save project route: %d %s", code, raw)
+	}
+	if _, _, err := service.channelStartPool(ctx, Device{ID: "worker", Reachable: true}); err == nil {
+		t.Fatal("project route allowed an excluded computer")
+	}
+	send("project")
+}
+
+func TestChannelReceiveDefaultsConcurrentFirstDelivery(t *testing.T) {
+	service, hub, node := channelDefaultsService(t)
+	hub.setSessions("worker")
+	var release sync.Once
+	defer release.Do(func() { close(node.release) })
+	receiveDBAdmission(t, service, channel.Message{ID: "first", Thread: "same", Text: "first", MachineID: "worker", DefaultTags: []string{"initial"}})
+	select {
+	case <-node.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first request never started")
+	}
+	receiveDBAdmission(t, service, channel.Message{ID: "second", Thread: "same", Text: "second", MachineID: "server", DefaultTags: []string{"replacement"}})
+	release.Do(func() { close(node.release) })
+	waitAdmissionDrained(t, service)
+	id := boundThread(service, "same")
+	if id == "" || node.starts.Load() != 1 || lastSendOnceSession(hub) != id {
+		t.Fatalf("starts = %d, bound = %q, continuation = %q", node.starts.Load(), id, lastSendOnceSession(hub))
+	}
+	requireChannelTags(t, service, id, "initial")
+}
+
+func TestChannelReceiveDefaultsRecheckPolicyBeforeStart(t *testing.T) {
+	service, hub, node := channelDefaultsService(t)
+	hub.setSessions("worker")
+	close(node.release)
+	ctx := t.Context()
+	setModel(t, service, "assistant", ModelBinding{Provider: "launcher.claude", PermissionMode: proto.ModePlan})
+	putTierProfiles(t, service, "economy", map[string]ModelTier{"focus": {Launcher: "claude", Model: "focus-model"}}, nil)
+	turn := &channelFirstTurn{Text: "request"}
+	target := resolvedTarget{machine: "server", isNew: true}
+	if err := service.channelStartDefaults(ctx, &target, turn, channel.Message{MachineID: "worker", Tier: "focus"}); err != nil {
+		t.Fatal(err)
+	}
+	if target.machine != "worker" || turn.permissionMode != proto.ModePlan {
+		t.Fatalf("unexpected target or permission: %q %q", target.machine, turn.permissionMode)
+	}
+	raw, err := json.Marshal(turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replay channelFirstTurn
+	if err := json.Unmarshal(raw, &replay); err != nil {
+		t.Fatal(err)
+	}
+	savePoolForTest(t, service, "restricted", `{"member_mode":"explicit","machines":["server"],"launcher":"claude"}`)
+	if err := service.store().PutSetting(ctx, modelRecordKey(purposeMain), modelRecord{Pool: "restricted"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.startChannelConversation(ctx, "examplechat", target.machine, &replay); err == nil || node.starts.Load() != 0 {
+		t.Fatalf("replay escaped the current pool: %v, starts = %d", err, node.starts.Load())
+	}
+}
+
+func TestChannelReceiveDefaultsOnlyApplyToNewConversation(t *testing.T) {
+	s, f, node := channelDefaultsService(t)
+	f.setSessions("worker")
+	close(node.release)
+	setModel(t, s, "assistant", ModelBinding{Provider: "launcher.claude", Model: "channel-default"})
+	putTierProfiles(t, s, "performance",
+		map[string]ModelTier{"focus": {Launcher: "claude", Model: "inactive-model"}},
+		map[string]ModelTier{
+			"focus": {Launcher: "claude", Model: "focus-model", Effort: "high", Aliases: []string{"focused"}},
+			"other": {Launcher: "claude", Model: "other-model"},
+		})
+
+	receiveDBAdmission(t, s, channel.Message{
+		ID: "first", Text: "start a focused conversation", Thread: "topic", MachineID: "worker", CandidateMachines: []string{"server"},
+		DefaultTags: []string{" work ", " ", "work", "focus"}, Tier: " @focused ",
+	})
+	waitAdmissionDrained(t, s)
+	id := boundThread(s, "topic")
+	if id == "" || id == "m1" {
+		t.Fatalf("new thread conversation = %q", id)
+	}
+	requireChannelTags(t, s, id, "work", "focus")
+	pick, ok, err := s.readModelPick(t.Context(), "worker", id)
+	if err != nil || !ok || pick.Model != "focus-model" || pick.Effort != "high" {
+		t.Fatalf("stored model pick = %+v, found = %t, err = %v", pick, ok, err)
+	}
+	if _, err := s.setConversationTags(t.Context(), "worker", id, []string{"manual"}, titleByUser); err != nil {
+		t.Fatal(err)
+	}
+	receiveDBAdmission(t, s, channel.Message{
+		ID: "second", Text: "continue the conversation", Thread: "topic", DefaultTags: []string{"replacement"}, Tier: "other", CandidateMachines: []string{"server"},
+	})
+	receiveDBAdmission(t, s, channel.Message{
+		ID: "main", Text: "message the main conversation", DefaultTags: []string{"replacement"}, Tier: "focus", MachineID: "worker",
+	})
+	waitAdmissionDrained(t, s)
+	requireChannelTags(t, s, id, "manual")
+	requireChannelTags(t, s, "m1")
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.sends) != 1 || f.sends[0]["model"] != "focus-model" || f.sends[0]["effort"] != "high" ||
+		!strings.Contains(fmt.Sprint(f.sends[0]["text"]), "start a focused conversation") {
+		t.Fatalf("new conversation starts = %+v", f.sends)
+	}
+	if len(f.sentOnce) != 2 {
+		t.Fatalf("expected two continuations, got %+v", f.sentOnce)
+	}
+	for _, send := range f.sentOnce {
+		if sid := send["session_id"]; sid != id && sid != "m1" || (sid == id) != (send["model"] == "focus-model") {
+			t.Fatalf("unexpected continuation model or destination: %+v", send)
+		}
+	}
+}
+
+func TestChannelReceiveFallbackDeliversFirstMessage(t *testing.T) {
+	cases := []struct {
+		name, tier, machine, want string
+		candidates                []string
+	}{
+		{"unknown tier and computers", "unknown", "missing", "server", []string{"missing", "offline"}},
+		{"launcher and explicit computer unavailable", "unavailable", "offline", "worker", []string{"offline", " worker "}},
+		{"all candidates unavailable", "", "", "server", []string{"offline", "missing"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, node := channelDefaultsService(t)
+			f.setSessions("worker")
+			f.setSessions("offline")
+			f.mu.Lock()
+			f.down = map[string]bool{"offline": true}
+			f.mu.Unlock()
+			close(node.release)
+			setModel(t, s, "assistant", ModelBinding{Provider: "launcher.claude", Model: "channel-default"})
+			putTierProfiles(t, s, "economy", map[string]ModelTier{
+				"unavailable": {Launcher: "absent-launcher", Model: "never-picked"},
+			}, nil)
+			receiveDBAdmission(t, s, channel.Message{
+				ID: "first", Text: "deliver the original request", Thread: "topic",
+				Tier: tc.tier, DefaultTags: []string{"keep"}, MachineID: tc.machine, CandidateMachines: tc.candidates,
+			})
+			waitAdmissionDrained(t, s)
+			id := boundThread(s, "topic")
+			requireChannelTags(t, s, id, "keep")
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if !slices.ContainsFunc(f.sessions[tc.want], func(sess proto.Session) bool { return sess.SessionID == id }) ||
+				len(f.sends) != 1 || f.sends[0]["model"] != "channel-default" ||
+				!strings.Contains(fmt.Sprint(f.sends[0]["text"]), "deliver the original request") {
+				t.Fatalf("expected one start on %s with the default model and original request: %+v", tc.want, f.sends)
+			}
+		})
+	}
+}
+
+func TestChannelReceiveDefaultsIgnoreFirstMainConversation(t *testing.T) {
+	s, f, node := channelDefaultsService(t)
+	f.setSessions("worker")
+	close(node.release)
+	setSettings(t, s, func(v *Settings) { v.Main = "" })
+	setModel(t, s, purposeMain, ModelBinding{Provider: "launcher.claude", Model: "main-default"})
+	putTierProfiles(t, s, "economy", map[string]ModelTier{
+		"focus": {Launcher: "claude", Model: "focus-model"},
+	}, nil)
+	receiveDBAdmission(t, s, channel.Message{
+		ID: "first", Text: "start the main conversation", DefaultTags: []string{"private"}, Tier: "focus", MachineID: "worker",
+	})
+	waitAdmissionDrained(t, s)
+	id := s.settings(t.Context()).Main
+	if id == "" || id == "m1" {
+		t.Fatalf("main conversation was not started: %q", id)
+	}
+	requireChannelTags(t, s, id)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.sessions["worker"]) != 0 || len(f.sends) != 1 || f.sends[0]["model"] != "main-default" {
+		t.Fatalf("new main conversation starts = %+v", f.sends)
+	}
+}
+
+func requireChannelTags(t *testing.T, s *Service, id string, want ...string) {
+	t.Helper()
+	var records map[string]conversationTags
+	if _, err := s.store().Setting(t.Context(), conversationTagsKey, &records); err != nil || !slices.Equal(records[id].Tags, want) {
+		t.Fatalf("stored tags for %s = %v, want %v, err = %v", id, records[id].Tags, want, err)
+	}
+}
