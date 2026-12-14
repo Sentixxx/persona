@@ -58,8 +58,7 @@ var submitRE = lazyre.New(`^\s*(❯)?\s*(Submit|Next)$`)
 // writeInFooterRE is Antigravity CLI's ask_question footer when its "Write-in..." input box ("Your answer:") is open.
 var writeInFooterRE = lazyre.New(`(?i)\benter\s+submit\b.*\besc\s+back\b`)
 
-// ParseDialog reads the dialog at the bottom of a plain screen, or nil when there is none.
-func ParseDialog(plain string) *Dialog {
+func dialogLines(plain string) []string {
 	lines := strings.Split(Plain(plain), "\n") // a colored read is the same dialog (#5538)
 	for i, l := range lines {
 		lines[i] = strings.TrimRight(strings.ReplaceAll(l, " ", " "), " ")
@@ -68,7 +67,15 @@ func ParseDialog(plain string) *Dialog {
 	// Code's Bypass Permissions confirmation on a start: 36 of them in a 50-row pane). The readers below look back
 	// from the last row a fixed number of rows (dialogTop, the cursor's search), so those rows pushed the dialog out
 	// and no card could offer its choices.
-	lines = withoutBlankTail(lines)
+	return withoutBlankTail(lines)
+}
+
+// ParseDialog reads the dialog at the bottom of a plain screen, or nil when there is none.
+func ParseDialog(plain string) *Dialog {
+	if d := CodexRateLimitPicker(plain); d != nil {
+		return d
+	}
+	lines := dialogLines(plain)
 	if d := numbered(lines); d != nil {
 		return d
 	}

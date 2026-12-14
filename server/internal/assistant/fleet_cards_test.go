@@ -20,6 +20,7 @@ import (
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/link"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -2060,7 +2061,54 @@ func TestScreenCardOffersTheBypassConfirmationsChoices(t *testing.T) {
 	if err != nil || !slices.Equal(p["keys"].([]string), []string{"down", "enter"}) {
 		t.Fatalf("answer %v %v", p, err)
 	}
-	if !strings.HasPrefix(ix.ID, "scr_mac_s1_") || ix.Dialog.Rev == "" {
+	if !strings.HasPrefix(ix.ID, "scr_mac_s1_") || ix.Dialog.Rev == "" || ix.DecisionClass != proto.DecisionInPerson {
 		t.Errorf("id %s rev %q", ix.ID, ix.Dialog.Rev)
+	}
+}
+
+func TestCodexRateLimitPickerIsOwnersChoice(t *testing.T) {
+	ft, node := newCardFleet(t, false)
+	node.setScreen(rateLimitScreen(t))
+	blockSession(ft, proto.Session{SessionID: "s1", Agent: "codex"})
+	if got, _ := waitCards(ft.s, 1, 5*time.Second); len(got) != 1 {
+		t.Fatalf("cards %v", got)
+	}
+	ix := ft.s.pendingInteractions()[0]
+	if ix.Kind != proto.IxScreen || ix.TerminalOnly || ix.Dialog == nil || len(ix.Dialog.Options) != 3 ||
+		ix.Dialog.Options[2].Detail == "" || !strings.HasPrefix(ix.ID, "scr_mac_s1_") || ix.Dialog.Rev == "" {
+		t.Fatalf("card %+v", ix)
+	}
+	if !strings.Contains(userScreen(ix), "only the user") || ix.DecisionClass != proto.DecisionInPerson {
+		t.Fatalf("supervisor could choose: %+v", ix)
+	}
+	for index, label := range []string{"Switch to example-mini", "Keep current model", "Keep current model (never show again)"} {
+		option := ix.Dialog.Options[index]
+		params, err := screenAnswer("s1", ix.Dialog, proto.Resolution{Option: option.Key})
+		if err != nil || option.Label != label || params["rev"] != ix.Dialog.Rev || params["option"] != option.Key ||
+			!slices.Equal(params["keys"].([]string), []string{option.Key}) {
+			t.Fatalf("option %+v: %v %v", option, params, err)
+		}
+	}
+	target := proto.Session{MachineID: "mac", SessionID: "s1", Agent: "codex", Status: proto.StatusBlocked}
+	ft.f.setSessions(target.MachineID, target)
+	ft.f.answerNode("session.screen", func(machine string, params json.RawMessage) (any, error) {
+		var request struct {
+			SessionID string `json:"session_id"`
+		}
+		if machine != target.MachineID || json.Unmarshal(params, &request) != nil || request.SessionID != target.SessionID {
+			return nil, fmt.Errorf("unexpected screen request for %s: %s", machine, params)
+		}
+		return map[string]any{"text": rateLimitScreen(t)}, nil
+	})
+	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		ft.f.setHello(func(hello *Hello) { hello.Locale = string(lang) })
+		err := ft.s.dialogRefusal(t.Context(), target, &rpc.Error{Code: "dialog_open", Message: "generic", Data: json.RawMessage(`{"delivered":"none"}`)})
+		var refusal *rpc.Error
+		var data map[string]any
+		want := i18n.T(lang, "rpc-errors.dialog_open_agent", i18n.Args{"agent": target.SessionID, "dialog": ix.Dialog.Question})
+		if !errors.As(err, &refusal) || refusal.Message != want || json.Unmarshal(refusal.Data, &data) != nil ||
+			data["delivered"] != "none" || data["machine_id"] != target.MachineID || data["session_id"] != target.SessionID {
+			t.Fatalf("%s: %v %v, want %q", lang, err, data, want)
+		}
 	}
 }

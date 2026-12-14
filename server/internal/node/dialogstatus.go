@@ -109,6 +109,8 @@ func (n *Node) readDialog(pane string, p *paneDialog, codex bool) {
 	if err == nil && codex {
 		if screen.CodexHooksReview(text) {
 			head = "Hooks need review"
+		} else if d := screen.CodexRateLimitPicker(text); d != nil {
+			head = d.Question
 		}
 	} else if err == nil {
 		n.seePluginAsk(p.session, pane, text)
@@ -205,10 +207,10 @@ func (n *Node) dialogShown(ctx context.Context, pane string) bool {
 	return err == nil && screen.DialogHead(text) != ""
 }
 
-// codexHooksShown reads the pane now to confirm the hook review is still on screen before a forced close.
+// codexHooksShown rechecks the recognized resting dialog before a forced close.
 func (n *Node) codexHooksShown(ctx context.Context, pane string) bool {
 	text, err := n.dialogScreen(ctx, pane)
-	return err == nil && screen.CodexHooksReview(text)
+	return err == nil && (screen.CodexHooksReview(text) || screen.CodexRateLimitPicker(text) != nil)
 }
 
 // lostFirstPromptDialog: the first message was kept out by a dialog, even when the host or a transcript in

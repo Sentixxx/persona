@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
@@ -18,24 +19,40 @@ import (
 // error is err as it was.
 func (s *Service) dialogRefusal(ctx context.Context, c proto.Session, err error) error {
 	var re *rpc.Error
-	if !errors.As(err, &re) || re.Code != screen.DialogOpen {
+	if c.SessionID == "" || !errors.As(err, &re) || re.Code != screen.DialogOpen {
 		return err
 	}
 	data := map[string]any{}
 	if len(re.Data) > 0 && json.Unmarshal(re.Data, &data) != nil {
 		return err
 	}
+	if data == nil {
+		data = map[string]any{}
+	}
+	if id, _ := data["session_id"].(string); id != "" && id != c.SessionID {
+		return err
+	}
+	if id, _ := data["machine_id"].(string); id != "" && id != c.MachineID {
+		return err
+	}
 	data["machine_id"], data["session_id"] = c.MachineID, c.SessionID
-	if head, _ := data["dialog"].(string); head == "" {
-		if head = s.dialogHead(ctx, c); head != "" {
-			data["dialog"] = head
+	head, _ := data["dialog"].(string)
+	if head == "" {
+		head = s.dialogHead(ctx, c)
+	}
+	message := re.Message
+	if head != "" {
+		data["dialog"] = clip(head, 120)
+		if data["delivered"] == nil || data["delivered"] == "none" {
+			data["delivered"] = "none"
+			message = i18n.T(s.lang(ctx), "rpc-errors.dialog_open_agent", i18n.Args{"agent": c.SessionID, "dialog": data["dialog"]})
 		}
 	}
 	raw, jerr := json.Marshal(data)
 	if jerr != nil {
 		return err
 	}
-	return &rpc.Error{Code: re.Code, Message: re.Message, Data: raw}
+	return &rpc.Error{Code: re.Code, Message: message, Data: raw}
 }
 
 // dialogHead reads the first line of the dialog on agent c's screen, "" when it cannot.
