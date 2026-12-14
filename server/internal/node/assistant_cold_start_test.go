@@ -351,9 +351,23 @@ func TestAssistantColdStartDormantSpareBudget(t *testing.T) {
 func TestAssistantColdStartCallerDeadlineKeepsCause(t *testing.T) {
 	f := cliTest(t)
 	controlFile(t, f, "control-hold", "")
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	_, err := f.n.assistantSend(ctx, "", t.TempDir(), "claude", "hello", nil, "acceptEdits", "high", cliExec())
+	// The caller's deadline ends while Claude holds the settings request, however long a loaded machine took to get
+	// there: a fixed second went on the launcher probe and the process start instead (#27938, the next test).
+	ctx, deadline := newManualDeadlineContext(context.Background())
+	done := make(chan error, 1)
+	cwd := t.TempDir()
+	go func() {
+		_, err := f.n.assistantSend(ctx, "", cwd, "claude", "hello", nil, "acceptEdits", "high", cliExec())
+		done <- err
+	}()
+	cliWait(t, "the held settings request", func() bool { return f.file("control-waiting") != "" })
+	deadline()
+	var err error
+	select {
+	case err = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the send did not end at its deadline")
+	}
 	var re *rpc.Error
 	if !errors.Is(err, context.DeadlineExceeded) || !errors.As(err, &re) {
 		t.Fatalf("deadline error = %v", err)
@@ -386,6 +400,35 @@ func TestAssistantColdStartDeadlineInPreparationNamesTheStage(t *testing.T) {
 	// The probe's shell goes on without the caller: let it finish before the home goes away.
 	if _, err := f.n.keptProbe(context.Background(), "slow"); err != nil {
 		t.Fatalf("probe: %v", err)
+	}
+}
+
+// A settings request asked when the caller's deadline has already passed names its stage and wait like one whose
+// deadline passes while it waits, not a bare context error (#27938). A cancellation stays the context's error.
+func TestAssistantControlPastDeadlineKeepsStage(t *testing.T) {
+	p := &assistantProc{stdin: discardControlWriter{}, exited: make(chan struct{}), ready: make(chan struct{})}
+	past, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	_, err := p.controlAnswer(past, map[string]any{"subtype": "set_permission_mode"})
+	var timeout *assistantControlTimeoutError
+	if !errors.Is(err, context.DeadlineExceeded) || !errors.As(err, &timeout) || timeout.stage != "control_write_timeout" {
+		t.Fatalf("past deadline = %#v", err)
+	}
+	if !strings.Contains(err.Error(), "已等") {
+		t.Fatalf("past deadline names no wait: %v", err)
+	}
+	// The send's settings requests after a preparation that used the deadline up name the preparation instead.
+	_, err = p.controlAnswer(preparationSpent(past, time.Now().Add(-1500*time.Millisecond)), map[string]any{"subtype": "set_permission_mode"})
+	if !errors.As(err, &timeout) || timeout.stage != "preparation_timeout" || timeout.wait < time.Second || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("past deadline after preparation = %#v", err)
+	}
+	if live := context.Background(); preparationSpent(live, time.Now()) != live {
+		t.Fatal("a live context was marked as spent in preparation")
+	}
+	cancelled, stop := context.WithCancel(context.Background())
+	stop()
+	if _, err := p.controlAnswer(cancelled, map[string]any{"subtype": "set_permission_mode"}); err != context.Canceled {
+		t.Fatalf("cancelled = %#v", err)
 	}
 }
 
