@@ -169,7 +169,7 @@ func antigravityPairs(accounts []proto.UsageAccount, now time.Time) antigravityP
 	}
 	local, external := antigravityPeers{}, antigravityPeers{}
 	for i, a := range accounts {
-		if a.Provider != antigravityUsageProvider || !a.Local || len(a.Sources) != 0 {
+		if a.Provider != antigravityUsageProvider || !a.Local || len(a.Sources) != 0 || isLocalFileUsage(a) {
 			continue
 		}
 		for _, w := range a.Windows {

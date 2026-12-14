@@ -36,6 +36,7 @@ func (n *Node) restoreUsageWindows(now time.Time) {
 			return
 		}
 		count := len(accounts)
+		boundLocalUsageFiles(accounts)
 		sanitized := false
 		var at time.Time
 		for source, a := range accounts {

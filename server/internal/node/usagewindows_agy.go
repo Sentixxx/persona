@@ -1139,7 +1139,7 @@ func enrichLegacyAgyUsage(a *proto.UsageAccount, accountKey *string, now time.Ti
 }
 
 func normalizeAgyUsageTitle(account *proto.UsageAccount) {
-	if !isAgyUsageProvider(account.Provider) {
+	if account.ReadingSource == proto.UsageReadingLocalFile || !isAgyUsageProvider(account.Provider) {
 		return
 	}
 	account.AccountLabel = cleanAgyText(agyUsageLabel(*account), 128)

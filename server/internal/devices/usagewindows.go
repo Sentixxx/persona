@@ -192,33 +192,44 @@ func (u *usageWindowsHub) refresh(ctx context.Context, sources []usageSource, no
 		}
 	}
 	var all []proto.UsageAccount
-	var displayOnly map[int]bool
-	hasDetails := false
 	for id, a := range u.byMachine {
 		name, ok := known[id]
 		if !ok || now.Sub(a.at) > usageHubMaxAge { // a machine taken out of hub.json, or one gone for days
 			delete(u.byMachine, id)
 			continue
 		}
-		for n, sample := range a.accounts { // legacy nodes answer in a fixed order, sorted by where they read the data
+		position, files := 0, 0
+		for _, sample := range a.accounts {
 			acct := sample.UsageAccount
 			// what a node says of where it came from is not taken: it is this machine, by the name it has now
 			acct.Local, acct.Machines, acct.MachineIDs, acct.Sources, acct.Problem, acct.Ref = true, []string{name}, []wireids.MachineID{wireids.MachineID(id)}, nil, "", ""
 			acct.MachineLaunchers = nil
+			if isLocalFileUsage(acct) {
+				if files >= proto.LocalFileUsageMaxSources || !validLocalFileUsageSource(sample.SourceKey) ||
+					acct.SampledAt.IsZero() || now.Sub(acct.SampledAt) > usageHubMaxAge || acct.SampledAt.After(now.Add(5*time.Minute)) {
+					continue
+				}
+				files++
+				acct.Origin = id + "/source/" + sample.SourceKey
+				acct.AccountLabel, acct.CodexAccountKey, acct.Details, acct.HasAccountDetails = "", "", nil, false
+				acct.Pass, acct.DisplayOnly = false, true
+				all = append(all, acct)
+				continue
+			}
+			if strings.HasPrefix(sample.SourceKey, proto.LocalFileUsageSourcePrefix) {
+				continue
+			}
 			if names := verifiedAgyLaunchers(sample); len(names) != 0 {
 				acct.MachineLaunchers = map[string][]string{id: names}
 			}
-			acct.Origin = id + "/" + strconv.Itoa(n)
+			acct.Origin = id + "/" + strconv.Itoa(position)
+			acct.DisplayOnly = sample.DisplayOnly && acct.Provider == "claude"
+			if !acct.DisplayOnly {
+				position++
+			}
 			acct.CodexAccountKey = sample.AccountKey
 			if acct.Provider == "claude" {
 				acct.Details = sample.Details
-				hasDetails = hasDetails || acct.Details != nil
-				if sample.DisplayOnly {
-					if displayOnly == nil {
-						displayOnly = make(map[int]bool)
-					}
-					displayOnly[len(all)] = true
-				}
 			}
 			if acct.Provider == "codex" && sample.SourceKey != "" {
 				acct.Origin = id + "/source/" + sample.SourceKey
@@ -234,10 +245,10 @@ func (u *usageWindowsHub) refresh(ctx context.Context, sources []usageSource, no
 	}
 	u.merged, u.at = mergeUsageAccounts(all, now), now
 	u.scheduling = nil
-	if hasDetails || len(displayOnly) != 0 {
+	if slices.ContainsFunc(all, func(account proto.UsageAccount) bool { return account.Details != nil || account.DisplayOnly }) {
 		input := all[:0]
-		for index, account := range all {
-			if displayOnly[index] {
+		for _, account := range all {
+			if account.DisplayOnly {
 				continue
 			}
 			account.Details = nil
@@ -264,6 +275,7 @@ func (u *usageWindowsHub) refresh(ctx context.Context, sources []usageSource, no
 // where they were seen and the gateway's name when available. The most used accounts come first, stale ones last.
 func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAccount {
 	var live, passed []proto.UsageAccount
+	fileAccounts := map[string]proto.UsageAccount{}
 	for _, a := range in {
 		if now.Sub(a.SampledAt) > usageHubMaxAge {
 			continue
@@ -290,13 +302,19 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 			}
 			wins = append(wins, w)
 		}
+		a.Windows = wins
+		if isLocalFileUsage(a) {
+			if previous, ok := fileAccounts[a.Origin]; !ok || a.SampledAt.After(previous.SampledAt) {
+				fileAccounts[a.Origin] = a
+			}
+			continue
+		}
 		// Keep an identified Codex snapshot for grouping even with no live windows. Its expiry must not revive an
 		// older snapshot of that account. A prepaid balance has no window at all: keep it unless it has also aged out
 		// above (a failed first read has no Balance but is still a balance sample, so its row can say so).
 		if len(wins) == 0 && (a.Provider != "codex" || a.CodexAccountKey == "") && !isBalanceSample(a) {
 			continue
 		}
-		a.Windows = wins
 		live = append(live, a)
 	}
 
@@ -494,7 +512,20 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 		groups[r] = append(groups[r], a)
 	}
 
-	out := []proto.UsageAccount{} // never nil: nil means "not asked yet" to poll
+	out := make([]proto.UsageAccount, 0, len(order)+len(fileAccounts)) // nil means "not asked yet" to poll
+	for _, account := range fileAccounts {
+		if len(account.Windows) == 0 && account.Balance == nil {
+			continue
+		}
+		account.ID = usageAccountID(account)
+		account.Provider = canonicalUsageProvider(account.Provider)
+		account.HasAccountDetails = account.Details != nil
+		if account.Windows == nil {
+			account.Windows = []proto.UsageWindow{}
+		}
+		setUsageAccountStaleness(&account, account, now)
+		out = append(out, account)
+	}
 	for _, r := range order {
 		members := groups[r]
 		sort.SliceStable(members, func(i, j int) bool {
@@ -600,15 +631,7 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 		// Row IDs predate provider aliases and are stored by clients that pin accounts.
 		acct.ID = usageAccountID(acct)
 		acct.Provider = canonicalUsageProvider(acct.Provider)
-		gateway := len(newest.Sources) > 0 && !newest.Local
-		after := usageHubStaleAfter
-		if gateway {
-			after = usageGatewayStaleAfter
-		}
-		// stale now (a gateway or a balance source may say so itself), and when it will be if nothing newer comes (#1905)
-		acct.Stale = now.Sub(acct.SampledAt) > after || (gateway || isBalanceSample(newest)) && (newest.Stale || newest.Problem != "")
-		staleAt := acct.SampledAt.Add(after)
-		acct.StaleAt = &staleAt
+		setUsageAccountStaleness(&acct, newest, now)
 		out = append(out, acct)
 	}
 
@@ -657,6 +680,18 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 	}
 	sortUsageAccounts(out)
 	return append(out, passed...) // an extension's rows last, in the order it gave them
+}
+
+func setUsageAccountStaleness(account *proto.UsageAccount, newest proto.UsageAccount, now time.Time) {
+	gateway := len(newest.Sources) > 0 && !newest.Local
+	after := usageHubStaleAfter
+	if gateway {
+		after = usageGatewayStaleAfter
+	}
+	// A gateway or balance source can also mark its own sample stale before the age threshold (#1905).
+	account.Stale = now.Sub(account.SampledAt) > after || (gateway || isBalanceSample(newest)) && (newest.Stale || newest.Problem != "")
+	staleAt := account.SampledAt.Add(after)
+	account.StaleAt = &staleAt
 }
 
 type passWindowRef struct {
@@ -822,7 +857,7 @@ func mergeLocalIntoPassed(out, passed []proto.UsageAccount, now time.Time) []pro
 	localIdx := make([]passWindowIndex, len(out))
 	passMatches := make(map[int][]int)
 	for li, a := range out {
-		if !a.Local || len(a.Sources) > 0 || isBalanceSample(a) || canonicalUsageProvider(a.Provider) == antigravityUsageProvider {
+		if !a.Local || len(a.Sources) > 0 || isLocalFileUsage(a) || isBalanceSample(a) || canonicalUsageProvider(a.Provider) == antigravityUsageProvider {
 			continue
 		}
 		if a.Details != nil && a.Details.Email == "" {
@@ -1280,9 +1315,22 @@ func firstOf(members []proto.UsageAccount, field func(proto.UsageAccount) string
 	return first
 }
 
-// usageAccountID gives Codex rows a key independent of quota windows. For other providers the longest plan window,
-// along with the gateway ref or the origin when needed, identifies the row (#1904).
+func validLocalFileUsageSource(key string) bool {
+	digest, ok := strings.CutPrefix(key, proto.LocalFileUsageSourcePrefix)
+	return ok && len(digest) == sha256.Size*2 && strings.Trim(digest, "0123456789abcdef") == ""
+}
+
+func isLocalFileUsage(account proto.UsageAccount) bool {
+	return account.Local && account.ReadingSource == proto.UsageReadingLocalFile
+}
+
+// usageAccountID gives Codex and local file rows keys independent of quota windows. For other providers the longest
+// plan window, along with the gateway ref or the origin when needed, identifies the row (#1904).
 func usageAccountID(a proto.UsageAccount) string {
+	if isLocalFileUsage(a) {
+		digest := sha256.Sum256([]byte(a.Origin))
+		return "local-file-" + hex.EncodeToString(digest[:])
+	}
 	if len(a.Windows) == 0 { // a balance-only row: the launcher, not a window, names it
 		return usageRowID(a.Provider, "balance|"+cmp.Or(a.Ref, a.Name))
 	}
@@ -1385,7 +1433,14 @@ func usageWindowsAnswer(accounts []proto.UsageAccount, hidden []string, now time
 	if accounts == nil {
 		accounts = []proto.UsageAccount{}
 	}
-	out := map[string]any{"accounts": reconcileAntigravityUsage(accounts, now), "checked_at": now.UTC()}
+	shown := slices.Clone(reconcileAntigravityUsage(accounts, now))
+	for index := range shown {
+		if isLocalFileUsage(shown[index]) {
+			shown[index].ReadingSource = ""
+			shown[index].DisplayOnly = true
+		}
+	}
+	out := map[string]any{"accounts": shown, "checked_at": now.UTC()}
 	if len(hidden) > 0 {
 		out["hidden_providers"] = hidden
 	}

@@ -15,7 +15,14 @@ import (
 // UsageReadingSource describes how a node obtained a usage reading, when known.
 type UsageReadingSource string
 
-const UsageReadingRollout UsageReadingSource = "rollout"
+const (
+	UsageReadingRollout   UsageReadingSource = "rollout"
+	UsageReadingLocalFile UsageReadingSource = "local_file"
+)
+
+// LocalFileUsageSourcePrefix precedes the digest of a registration's filename in its node-scoped SourceKey.
+const LocalFileUsageSourcePrefix = "local-file:"
+const LocalFileUsageMaxSources = 32
 
 // UsageWindow is one rate-limit window of one account.
 type UsageWindow struct {
@@ -69,8 +76,9 @@ type UsageAccount struct {
 	// account's SampledAt, Stale, StaleAt and Problem apply to it as they do to windows. A genuine zero is a Balance
 	// with amount "0.00"; a failed read is Problem with the previous Balance kept, or no Balance at all.
 	Balance *UsageBalance `json:"balance,omitempty"`
-	// ReadingSource is "rollout" when the node read a Codex rollout file. Omitted for other readings and by older nodes.
+	// ReadingSource distinguishes a rollout fallback and a user-registered local file. Older nodes may omit it.
 	ReadingSource UsageReadingSource `json:"reading_source,omitempty"`
+	DisplayOnly   bool               `json:"display_only,omitempty"`
 	// HasAccountDetails: a local collector reported this account's email or plan (Details).
 	HasAccountDetails bool `json:"has_account_details,omitempty"`
 	// SampledAt is when the source wrote the newest of these numbers (not when we read them).
@@ -144,8 +152,7 @@ type UsageNodeAccount struct {
 	Launchers []string `json:"launchers,omitempty"`
 	// Details is the persona_account object an opt-in local collector wrote next to the windows it dropped
 	// (docs/server/usage-windows.md "Account details"): the email and plan of the account those windows belong to.
-	Details     *UsageAccountDetails `json:"persona_account,omitempty"`
-	DisplayOnly bool                 `json:"display_only,omitempty"`
+	Details *UsageAccountDetails `json:"persona_account,omitempty"`
 }
 
 // UsageAccountDetails is what a local collector knows of the account it read. Either may be empty.

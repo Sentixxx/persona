@@ -48,19 +48,20 @@ const (
 )
 
 type usageWindowsState struct {
-	round        sync.Mutex // one refreshUsageWindows at a time: the schedule's and usage.windows.refresh's
-	restore      sync.Once
-	disk         sync.Mutex // orders saves and removal without holding mu during disk writes
-	mu           sync.Mutex
-	off          bool // the hub said usage_windows false
-	cancel       context.CancelFunc
-	at           time.Time
-	accounts     map[string]proto.UsageNodeAccount // by reporting source
-	dirty        bool                              // accounts need saving
-	scanRestored bool                              // still need to scan local files over the restored samples
-	scanGen      uint64                            // bumps on completed local/poll scans so concurrent snapshots keep runtime updates
-	claudeProbes map[string]claudeUsageProbe       // by realPath(configDir): last probe time and next reset
-	agyProbes    map[string]agyUsageProbe          // by launcher name
+	localFileScan sync.Mutex
+	round         sync.Mutex // one refreshUsageWindows at a time: the schedule's and usage.windows.refresh's
+	restore       sync.Once
+	disk          sync.Mutex // orders saves and removal without holding mu during disk writes
+	mu            sync.Mutex
+	off           bool // the hub said usage_windows false
+	cancel        context.CancelFunc
+	at            time.Time
+	accounts      map[string]proto.UsageNodeAccount // by reporting source
+	dirty         bool                              // accounts need saving
+	scanRestored  bool                              // still need to scan local files over the restored samples
+	scanGen       uint64                            // bumps on completed local/poll scans so concurrent snapshots keep runtime updates
+	claudeProbes  map[string]claudeUsageProbe       // by realPath(configDir): last probe time and next reset
+	agyProbes     map[string]agyUsageProbe          // by launcher name
 }
 
 // setUsageWindows is the hub's word (node.configure usage_windows): whether the node reads the windows at all. Off
@@ -125,6 +126,7 @@ func (n *Node) refreshUsageWindows(ctx context.Context) {
 	homes := n.usageWindowCodexHomes()
 	claudeDirs := n.usageWindowClaudeDirs()
 	found := n.collectUsageWindowsWithClaudeDirs(time.Now(), homes, claudeDirs)
+	maps.Copy(found, n.collectLocalUsageFiles(ctx, time.Now()))
 	collectCodexAppUsage(ctx, homes, found)
 	probeUpdates := n.collectClaudeCLIUsage(ctx, claudeDirs, prevClaudeProbes, found)
 	agyUpdates := n.collectAgyWrapperUsage(ctx, prevAgyProbes, prevAccounts, found)
@@ -210,6 +212,9 @@ func formatUsageSnapshot(view map[string]proto.UsageNodeAccount, at time.Time) p
 	out := proto.UsageSnapshot{Enabled: true, CollectedAt: at, Accounts: []proto.UsageNodeAccount{}}
 	for _, k := range keys {
 		account := view[k]
+		if account.ReadingSource == proto.UsageReadingLocalFile && len(account.Windows) == 0 && account.Balance == nil {
+			continue
+		}
 		normalizeAgyUsageTitle(&account.UsageAccount)
 		sanitizeClaudeDetailsAccount(&account)
 		out.Accounts = append(out.Accounts, account)
@@ -228,6 +233,9 @@ func mergeUsage(kept, found map[string]proto.UsageNodeAccount, now time.Time) ma
 	}
 	for k, a := range found {
 		previous, hadPrev := out[k]
+		if a.ReadingSource == proto.UsageReadingLocalFile && hadPrev && !a.SampledAt.After(previous.SampledAt) {
+			continue
+		}
 		if previous.AccountKey != "" && a.AccountKey == "" && !a.SampledAt.After(previous.SampledAt) {
 			continue
 		}
@@ -255,6 +263,7 @@ func mergeUsage(kept, found map[string]proto.UsageNodeAccount, now time.Time) ma
 		}
 		out[k] = a
 	}
+	boundLocalUsageFiles(out)
 	carryClaudeCLIPlansToStatus(out)
 	return out
 }
@@ -304,6 +313,7 @@ func (n *Node) runtimeUsageWindows(h *runtimeConn, params json.RawMessage, now t
 	}
 	a.ReadingSource = "" // A runtime event is independent of this node's rollout reader.
 	a.MachineLaunchers = nil
+	a.DisplayOnly = false
 	a.Windows = liveWindows(windows, now)
 	a.SampledAt = a.SampledAt.UTC()
 	inferredLocally := enrichLegacyAgyUsage(&a, &accountKey, now)

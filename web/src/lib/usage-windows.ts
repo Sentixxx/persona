@@ -46,6 +46,7 @@ export interface UsageAccount {
   local?: boolean;
   /** Present only for values read from a saved Codex session. Older hubs omit the field. */
   reading_source?: "rollout";
+  display_only?: boolean;
   sources?: string[];
   /** The computers (by name) that read it (#1907); an older hub only says `local`. */
   machines?: string[];

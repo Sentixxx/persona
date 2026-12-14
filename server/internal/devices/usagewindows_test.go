@@ -24,6 +24,157 @@ func uw(label string, minutes int, used float64, resets time.Time) proto.UsageWi
 	return proto.UsageWindow{Label: label, WindowMinutes: minutes, UsedPercent: used, ResetsAt: &resets}
 }
 
+func TestUsagePollRejectsInvalidRegisteredSources(t *testing.T) {
+	now := time.Now().UTC()
+	account := proto.UsageAccount{Provider: "codex", Name: "File", SampledAt: now, ReadingSource: proto.UsageReadingLocalFile,
+		Windows: []proto.UsageWindow{uw("5h", 300, 10, now.Add(time.Hour))}}
+	samples := []proto.UsageNodeAccount{
+		{UsageAccount: account, SourceKey: "runtime:agy"},
+		{UsageAccount: account, SourceKey: proto.LocalFileUsageSourcePrefix + strings.Repeat("g", 64)},
+		{UsageAccount: account, SourceKey: proto.LocalFileUsageSourcePrefix + strings.Repeat("0", 63)},
+	}
+	for index := range 37 {
+		samples = append(samples, proto.UsageNodeAccount{UsageAccount: account, SourceKey: fmt.Sprintf("%s%064x", proto.LocalFileUsageSourcePrefix, index)})
+	}
+	samples[3].SampledAt = now.Add(time.Hour)
+	samples[4].SampledAt = now.Add(-usageHubMaxAge - time.Hour)
+	samples[5].ReadingSource = ""
+	source := usageSource{id: "machine", online: true, ask: func(context.Context) (proto.UsageSnapshot, error) {
+		return proto.UsageSnapshot{Enabled: true, Accounts: samples}, nil
+	}}
+	devices := &Devices{}
+	rows := devices.usageWin.poll(t.Context(), []usageSource{source}, now)
+	if len(rows) != 32 {
+		t.Fatalf("got %d rows, want 32 valid file registrations", len(rows))
+	}
+	for _, row := range rows {
+		if !row.DisplayOnly || !isLocalFileUsage(row) || !row.SampledAt.Equal(now) || !strings.HasPrefix(row.ID, "local-file-") {
+			t.Fatalf("unexpected registered source: %+v", row)
+		}
+	}
+	if got := devices.UsageAccounts(t.Context()); len(got) != 0 {
+		t.Fatalf("invalid or registered sources reached scheduling: %+v", got)
+	}
+}
+
+func TestUsagePollKeepsLocalFileAccountsAcrossWindowReset(t *testing.T) {
+	now := time.Date(2026, time.February, 1, 6, 30, 0, 0, time.UTC)
+	reset := now.Add(time.Hour + 125*time.Millisecond)
+	window := uw("15d", 15*24*60, 16.46, reset)
+	makeSample := func(name, source string, windows ...proto.UsageWindow) proto.UsageNodeAccount {
+		return proto.UsageNodeAccount{
+			UsageAccount: proto.UsageAccount{Provider: "example", Name: name, Plan: "example-tier", SampledAt: now,
+				ReadingSource: proto.UsageReadingLocalFile, Windows: windows},
+			SourceKey: proto.LocalFileUsageSourcePrefix + strings.Repeat(source, 64),
+		}
+	}
+	primary := makeSample("Primary quota", "a", window, uw("15d", window.WindowMinutes, 8, reset.Add(time.Hour)))
+	primary.Balance = &proto.UsageBalance{Amount: "0.75", Currency: "USD"}
+	secondary := makeSample("Secondary quota", "b", window)
+	otherComputer := makeSample("Other computer quota", "a", window)
+	balance := makeSample("Prepaid credits", "c")
+	balance.Balance = &proto.UsageBalance{Amount: "12.50", Currency: "USD"}
+	mainAccounts := []proto.UsageNodeAccount{primary, secondary, balance}
+	sources := []usageSource{
+		{id: "machine-a", name: "Workstation A", online: true, ask: func(context.Context) (proto.UsageSnapshot, error) {
+			return proto.UsageSnapshot{Enabled: true, Accounts: mainAccounts}, nil
+		}},
+		{id: "machine-b", name: "Workstation B", online: true, ask: func(context.Context) (proto.UsageSnapshot, error) {
+			return proto.UsageSnapshot{Enabled: true, Accounts: []proto.UsageNodeAccount{otherComputer}}, nil
+		}},
+	}
+	var manager usageWindowsHub
+	first := manager.poll(t.Context(), sources, now)
+	if len(first) != 4 {
+		t.Fatalf("want three separate quotas and a balance, got %+v", first)
+	}
+	byName := map[string]proto.UsageAccount{}
+	ids := map[string]bool{}
+	for _, row := range first {
+		if row.ID == "" || ids[row.ID] || row.Stale || row.ReadingSource != proto.UsageReadingLocalFile || !row.Local {
+			t.Fatalf("want a distinct fresh file account, got %+v", row)
+		}
+		ids[row.ID], byName[row.Name] = true, row
+	}
+	if row := byName[primary.Name]; len(row.Windows) != 2 || row.Windows[0].UsedPercent != 16.46 ||
+		row.Windows[0].ResetsAt == nil || row.Windows[0].ResetsAt.Format(time.RFC3339Nano) != reset.Format(time.RFC3339Nano) ||
+		row.Plan != "example-tier" || row.Balance == nil || *row.Balance != *primary.Balance ||
+		!slices.Equal(row.Machines, []string{"Workstation A"}) ||
+		!slices.Equal(row.MachineIDs, []wireids.MachineID{"machine-a"}) {
+		t.Fatalf("file quota or machine attribution changed: %+v", row)
+	}
+	if row := byName[balance.Name]; row.Balance == nil || *row.Balance != *balance.Balance || row.Windows == nil || len(row.Windows) != 0 {
+		t.Fatalf("balance-only file account changed: %+v", row)
+	}
+	if row := byName[otherComputer.Name]; !slices.Equal(row.Machines, []string{"Workstation B"}) {
+		t.Fatalf("matching file names on different machines must stay separate: %+v", row)
+	}
+	answer := usageWindowsAnswer(first, nil, now)["accounts"].([]proto.UsageAccount)
+	for i, row := range answer {
+		if !row.DisplayOnly || row.ReadingSource != "" || first[i].ReadingSource != proto.UsageReadingLocalFile ||
+			!reflect.DeepEqual(row.Windows, first[i].Windows) || !reflect.DeepEqual(row.Balance, first[i].Balance) {
+			t.Fatalf("public answer should preserve usage without the node's source marker: %+v", row)
+		}
+	}
+
+	rollover := reset.Add(time.Minute)
+	primary.SampledAt = rollover
+	primary.Windows = []proto.UsageWindow{uw("15d", window.WindowMinutes, 2, rollover.Add(15*24*time.Hour))}
+	balance.SampledAt = rollover
+	balance.Balance = &proto.UsageBalance{Amount: "11.25", Currency: "USD"}
+	mainAccounts = []proto.UsageNodeAccount{balance, primary, secondary} // the order of the node's answer can change
+	second := manager.poll(t.Context(), sources, rollover)
+	if len(second) != 2 {
+		t.Fatalf("want the renewed quota and balance only after the reset, got %+v", second)
+	}
+	for _, row := range second {
+		if row.ID != byName[row.Name].ID || row.Stale || !row.SampledAt.Equal(rollover) {
+			t.Fatalf("new sample changed the file's identity or sample time: %+v", row)
+		}
+		if row.Name == primary.Name && !reflect.DeepEqual(row.Windows, primary.Windows) {
+			t.Fatalf("new quota window was not selected: %+v", row)
+		}
+		if row.Name == balance.Name && (row.Balance == nil || *row.Balance != *balance.Balance) {
+			t.Fatalf("new balance was not selected: %+v", row)
+		}
+	}
+	stale := manager.poll(t.Context(), sources, rollover.Add(usageHubStaleAfter+time.Minute))
+	if len(stale) != 2 {
+		t.Fatalf("want two retained stale accounts, got %+v", stale)
+	}
+	for _, row := range stale {
+		if row.ID != byName[row.Name].ID || !row.Stale || row.StaleAt == nil || !row.StaleAt.Equal(rollover.Add(usageHubStaleAfter)) {
+			t.Fatalf("expected stale time to follow the file's original sample: %+v", row)
+		}
+	}
+}
+
+func TestUsagePollKeepsLocalFileAccountsSeparateFromGateways(t *testing.T) {
+	now := time.Date(2026, time.February, 1, 6, 30, 0, 0, time.UTC)
+	for _, provider := range []string{"example", "agy"} {
+		t.Run(provider, func(t *testing.T) {
+			window := uw("5h", 300, 16, now.Add(time.Hour))
+			file := proto.UsageNodeAccount{
+				UsageAccount: proto.UsageAccount{Provider: provider, Name: "Local quota", SampledAt: now,
+					ReadingSource: proto.UsageReadingLocalFile, Windows: []proto.UsageWindow{window}},
+				SourceKey: proto.LocalFileUsageSourcePrefix + strings.Repeat("a", 64),
+			}
+			sources := []usageSource{{id: "machine", name: "Workstation", online: true, ask: func(context.Context) (proto.UsageSnapshot, error) {
+				return proto.UsageSnapshot{Enabled: true, Accounts: []proto.UsageNodeAccount{file}}, nil
+			}}}
+			manager := usageWindowsHub{gateways: func(time.Time) []proto.UsageAccount {
+				return []proto.UsageAccount{{Provider: canonicalUsageProvider(provider), Name: "Gateway quota", SampledAt: now.Add(-time.Minute),
+					Sources: []string{"Gateway"}, Pass: true, Origin: "gateway#0", Windows: []proto.UsageWindow{window}}}
+			}}
+			answer := usageWindowsAnswer(manager.poll(t.Context(), sources, now), nil, now)["accounts"].([]proto.UsageAccount)
+			if len(answer) != 2 || !answer[0].Local || answer[0].Name != "Local quota" ||
+				answer[0].Provider != canonicalUsageProvider(provider) || answer[1].Local || answer[1].Name != "Gateway quota" {
+				t.Fatalf("local file must stay separate from matching gateway usage: %+v", answer)
+			}
+		})
+	}
+}
+
 func TestMergeUsageAccountsStillDedupesClaudeByWindow(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	h5, d7 := now.Add(2*time.Hour), now.Add(3*24*time.Hour)

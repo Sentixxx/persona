@@ -39,6 +39,12 @@ describe("localSubscriptionQuota", () => {
     expect(localSubscriptionQuota([{ ...sample, stale: true }], "codex", "MacBook")).toBeUndefined();
   });
 
+  it("never treats a registered local file as a launcher binding", () => {
+    const file = { ...sample, display_only: true, machine_launchers: { box1: ["codex"] } };
+    expect(localSubscriptionQuota([file], "codex", "MacBook", { machineId: "box1", launcherName: "codex" })).toBeUndefined();
+    expect(localSubscriptionQuota([file, sample], "codex", "MacBook")?.quota?.gateway_name).toBe(sample.name);
+  });
+
   it("matches Antigravity accounts across agy/antigravity aliases and selects the healthiest per-model pool", () => {
     const agyGroupsOnly: UsageAccount = {
       ...sample,

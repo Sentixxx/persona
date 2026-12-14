@@ -1,7 +1,11 @@
 package devices
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -79,6 +83,45 @@ func TestCachedUsageReadsKeepOneSnapshotWithoutPolling(t *testing.T) {
 	}
 	if got := asked(); !slices.Equal(got, []string{"usage.windows"}) {
 		t.Fatalf("node calls: %v, want only the ordinary usage read", got)
+	}
+}
+
+func TestRegisteredFileUsageIsVisibleWithoutInfluencingScheduler(t *testing.T) {
+	d := newTestDevices(t)
+	reset := time.Now().UTC().Add(time.Hour)
+	launcher := proto.UsageNodeAccount{UsageAccount: localAccount("codex", "Launcher", false, uw("5h", 300, 100, reset)),
+		AccountKey: "verified-account"}
+	makeRegistration := func(provider, name, digestChar string) proto.UsageNodeAccount {
+		account := localAccount(provider, name, false, uw("5h", 300, 10, reset))
+		account.ReadingSource = proto.UsageReadingLocalFile
+		return proto.UsageNodeAccount{UsageAccount: account, SourceKey: proto.LocalFileUsageSourcePrefix + strings.Repeat(digestChar, 64)}
+	}
+	asked := usageMac(t, d, "computer", proto.UsageSnapshot{Enabled: true, Accounts: []proto.UsageNodeAccount{
+		launcher, makeRegistration("codex", "Local quota", "a"), makeRegistration("example", "Example quota", "b"),
+	}})
+	if accounts := d.UsageAccounts(t.Context()); len(accounts) != 1 || accounts[0].Name != "Launcher" {
+		t.Fatalf("scheduler quota should contain only the launcher account: %+v", accounts)
+	}
+	ctx := WithCachedUsage(t.Context())
+	if accounts := d.UsageAccounts(ctx); len(accounts) != 1 || accounts[0].CodexAccountKey != launcher.AccountKey {
+		t.Fatalf("cached scheduler quota should preserve the keyed launcher: %+v", accounts)
+	}
+	capacity := d.CapacitySnapshot(ctx)
+	if slot, ok := capacity.Provider("codex"); !ok || len(capacity.Providers) != 1 || slot.Accounts != 1 || !slot.Saturated() {
+		t.Fatalf("display-only accounts should neither add capacity nor mask an exhausted launcher: %+v", capacity)
+	}
+
+	mux := http.NewServeMux()
+	d.usageWindowRoutes(mux)
+	recorder := httptest.NewRecorder()
+	mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/usage/windows", nil))
+	var public struct{ Accounts []proto.UsageAccount }
+	if err := json.Unmarshal(recorder.Body.Bytes(), &public); err != nil || recorder.Code != http.StatusOK || len(public.Accounts) != 3 {
+		t.Fatalf("public usage should still include both registered file accounts: status %d, accounts %+v, error %v",
+			recorder.Code, public.Accounts, err)
+	}
+	if calls := asked(); !slices.Equal(calls, []string{"usage.windows"}) {
+		t.Fatalf("scheduler and public reads should use one shared poll, got %v", calls)
 	}
 }
 

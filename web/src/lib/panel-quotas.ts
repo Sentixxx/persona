@@ -79,7 +79,7 @@ export function localSubscriptionQuota(
 ): LauncherQuotaAnswer | undefined {
   const canonical = canonicalLocalProvider(provider);
   if (canonical !== "codex" && canonical !== "claude" && canonical !== "antigravity") return undefined;
-  const live = accounts.filter((a) => a.local && !a.stale && canonicalUsageProvider(a.provider) === canonical);
+  const live = accounts.filter((a) => a.local && !a.display_only && !a.stale && canonicalUsageProvider(a.provider) === canonical);
   const machineId = options?.machineId?.trim();
   const launcherName = options?.launcherName?.trim();
   const bound = machineId && launcherName
