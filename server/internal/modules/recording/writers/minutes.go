@@ -197,9 +197,9 @@ func (e *engine) WriteMinutes(ctx context.Context, max int) int {
 		switch {
 		case timedOut(ctx, err):
 			// Slow, not wrong: tried again at a later round with more time, the others first meanwhile.
-			e.minutesTimedOut(string(r.ID), r.Revision, time.Now())
+			e.minutesTimedOut(ctx, string(r.ID), r.Revision, time.Now())
 		case unusableAnswer(err):
-			e.minutesFailed(string(r.ID), r.Revision)
+			e.minutesFailed(ctx, string(r.ID), r.Revision, err)
 		default:
 			return n // the model is paused or unreachable: the others would fail alike; still pending next round
 		}
@@ -216,9 +216,32 @@ func unusableAnswer(err error) bool {
 		errors.Is(err, ai.ErrRefused) || errors.As(err, &syntax) || errors.As(err, &typ)
 }
 
+// minutesFailReasonFor maps a terminal unusable minutes error to a structured failure reason.
+func minutesFailReasonFor(err error) MinutesFailReason {
+	switch {
+	case errors.Is(err, ai.ErrTruncated):
+		return MinutesFailTruncated
+	case errors.Is(err, ai.ErrRefused):
+		return MinutesFailRefused
+	default:
+		return MinutesFailUnusable
+	}
+}
+
+// jsonMaxNoThinking disables extended thinking when the underlying model supports it, falling back to JSONMax for test fakes.
+func jsonMaxNoThinking(ctx context.Context, m Model, system, user string, maxTokens int, out any) error {
+	type noThinkingModel interface {
+		JSONMaxNoThinking(ctx context.Context, system, user string, maxTokens int, out any) error
+	}
+	if nt, ok := m.(noThinkingModel); ok {
+		return nt.JSONMaxNoThinking(ctx, system, user, maxTokens, out)
+	}
+	return m.JSONMax(ctx, system, user, maxTokens, out)
+}
+
 // minutesFailed counts an unusable answer for revision rev of recording id. Minutes that end failed from a final
-// transcript take the hub's audio with them.
-func (e *engine) minutesFailed(id string, rev int64) {
+// transcript take the hub's audio with them, record the structured reason, and tell MinutesFailed once.
+func (e *engine) minutesFailed(ctx context.Context, id string, rev int64, cause error) {
 	st := e.Store
 	st.recMu.Lock()
 	r, ok := st.Recording(id)
@@ -226,13 +249,25 @@ func (e *engine) minutesFailed(id string, rev int64) {
 		st.recMu.Unlock()
 		return
 	}
+	wasFailed := r.MinutesState == MinutesFailed
 	minutesFailuresFor(r, rev)
 	r.MinutesFails++
 	planMinutes(r)
+	if r.MinutesState == MinutesFailed {
+		r.MinutesFailReason = minutesFailReasonFor(cause)
+	}
+	becameFailed := !wasFailed && r.MinutesState == MinutesFailed
 	drop := r.MinutesState == MinutesFailed && transcriptionDone(r)
-	_ = st.putEntity(KindRecording, string(r.ID), r, &r.Tagging, false)
+	err := st.putEntity(KindRecording, string(r.ID), r, &r.Tagging, false)
+	if err == nil && becameFailed {
+		st.notify(KindRecording, string(r.ID), "metadata")
+	}
+	snap := *r
 	st.recMu.Unlock()
 	e.dropAudioAfterMinutes(id, drop)
+	if err == nil && becameFailed && e.MinutesFailed != nil {
+		e.MinutesFailed(ctx, snap)
+	}
 }
 
 // dropAudioAfterMinutes deletes recording id's hub-mode audio when drop (the minutes from its final transcript are
@@ -542,7 +577,7 @@ func (e *engine) writeMinutes(ctx context.Context, id string) error {
 	callMax := func(system, user string, maxTokens int, out *minutesAnswer) error {
 		cctx, cancel := context.WithTimeout(ctx, callTime)
 		defer cancel()
-		return model.JSONMax(cctx, system, user, maxTokens, out)
+		return jsonMaxNoThinking(cctx, model, system, user, maxTokens, out)
 	}
 	call := func(system, user string, out *minutesAnswer) error { return callMax(system, user, minutesTokens, out) }
 	lang := e.outputLang(&r)

@@ -153,7 +153,7 @@ func (s *Service) memoryDream(ctx context.Context) {
 	var result struct {
 		Body string `json:"body"`
 	}
-	if err := s.purposeModel("kb").JSONMax(ctx, prompts.RenderMemoryDream(), string(input), 1800, &result); err != nil {
+	if err := s.purposeModel("kb").JSONMaxNoThinking(ctx, prompts.RenderMemoryDream(), string(input), 1800, &result); err != nil {
 		if ctx.Err() == nil && !ai.IsPaused(err) {
 			s.logf("memory dreaming: model request failed")
 		}

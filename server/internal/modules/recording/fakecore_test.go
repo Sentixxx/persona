@@ -64,6 +64,7 @@ type Service struct {
 	mux *http.ServeMux
 
 	mu                 sync.Mutex
+	channelsPushedCnt  int
 	set                Settings
 	st                 *memStore             // the settings rows (Host.Setting)
 	titles             map[string]string     // TitleFixed's kinds, by session id
@@ -357,9 +358,13 @@ func (s *Service) NoteCard(_ context.Context, source string, _ assistantwire.Not
 	s.cards = append(s.cards, source)
 	s.mu.Unlock()
 }
-func (s *Service) Answered(error) bool                                 { return false }
-func (s *Service) PushRefused(error) bool                              { return false }
-func (s *Service) ChannelsPushed(machine, session, title, body string) {}
+func (s *Service) Answered(error) bool    { return false }
+func (s *Service) PushRefused(error) bool { return false }
+func (s *Service) ChannelsPushed(machine, session, title, body string) {
+	s.mu.Lock()
+	s.channelsPushedCnt++
+	s.mu.Unlock()
+}
 func (s *Service) FeishuPushKeyed(context.Context, string, string, string, string, string) error {
 	return nil
 }

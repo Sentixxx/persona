@@ -12,10 +12,16 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // chatCompletions sends an ordinary system message, which is supported by local servers as well as hosted APIs.
 func (c *Client) chatCompletions(ctx context.Context, hc *http.Client, key string, r Request) (Reply, bool, error) {
+	reply, _, answered, err := c.chatCompletionsWithBreakdown(ctx, hc, key, r)
+	return reply, answered, err
+}
+
+func (c *Client) chatCompletionsWithBreakdown(ctx context.Context, hc *http.Client, key string, r Request) (Reply, outputBreakdown, bool, error) {
 	turns := make([]Message, 0, len(r.Messages)+1)
 	if r.System != "" {
 		turns = append(turns, Message{Role: "system", Content: r.System})
@@ -38,7 +44,7 @@ func (c *Client) chatCompletions(ctx context.Context, hc *http.Client, key strin
 		encoded, _ := json.Marshal(body)
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiEndpoint(c.cfg.BaseURL, "chat/completions"), bytes.NewReader(encoded))
 		if err != nil {
-			return Reply{}, false, err
+			return Reply{}, outputBreakdown{}, false, err
 		}
 		c.setCustomHeaders(req)
 		req.Header.Set("content-type", "application/json")
@@ -47,7 +53,7 @@ func (c *Client) chatCompletions(ctx context.Context, hc *http.Client, key strin
 		c.setGatewayHeaders(ctx, req, r)
 		resp, err := hc.Do(req)
 		if err != nil {
-			return Reply{}, false, fmt.Errorf("ai: %w", err)
+			return Reply{}, outputBreakdown{}, false, fmt.Errorf("ai: %w", err)
 		}
 		if resp.StatusCode != http.StatusOK {
 			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
@@ -55,7 +61,7 @@ func (c *Client) chatCompletions(ctx context.Context, hc *http.Client, key strin
 			// Recognized machine codes always win over compatibility wording: a limit or a model/context/endpoint
 			// failure must never trigger a modified request, even when its message names a rejected field.
 			if HasRecognizedErrorCode(raw) {
-				return Reply{}, false, c.newHTTPError(resp, raw, key)
+				return Reply{}, outputBreakdown{}, false, c.newHTTPError(resp, raw, key)
 			}
 			// Some models reject max_tokens and explicitly ask for the newer name, and strict compatible servers
 			// reject stream_options or reasoning_effort. Each such response leads to a modified request, not a replay
@@ -81,12 +87,12 @@ func (c *Client) chatCompletions(ctx context.Context, hc *http.Client, key strin
 				delete(body, "stream_options")
 				continue
 			}
-			return Reply{}, false, c.newHTTPError(resp, raw, key)
+			return Reply{}, outputBreakdown{}, false, c.newHTTPError(resp, raw, key)
 		}
-		reply, err := readCompletions(resp.Body)
+		reply, bd, err := readCompletionsWithBreakdown(resp.Body)
 		resp.Body.Close()
 		var limit *streamLimit
-		return reply, !errors.As(err, &limit), err
+		return reply, bd, !errors.As(err, &limit), err
 	}
 }
 
@@ -381,7 +387,13 @@ func ChatRejectsStreamOptions(raw []byte) bool {
 
 // readCompletions consumes SSE events, including usage-only events after the finish reason.
 func readCompletions(body io.Reader) (Reply, error) {
+	reply, _, err := readCompletionsWithBreakdown(body)
+	return reply, err
+}
+
+func readCompletionsWithBreakdown(body io.Reader) (Reply, outputBreakdown, error) {
 	var reply Reply
+	var bd outputBreakdown
 	var text strings.Builder
 	var data []string
 	finished, done := false, false
@@ -403,17 +415,23 @@ func readCompletions(body io.Reader) (Reply, error) {
 			Choices []struct {
 				Index int `json:"index"`
 				Delta struct {
-					Content string `json:"content"`
-					Refusal string `json:"refusal"`
+					Content          string `json:"content"`
+					ReasoningContent string `json:"reasoning_content"`
+					Reasoning        string `json:"reasoning"`
+					Refusal          string `json:"refusal"`
 				} `json:"delta"`
 				FinishReason string `json:"finish_reason"`
 			} `json:"choices"`
 			Usage *struct {
 				PromptTokens     int `json:"prompt_tokens"`
 				CompletionTokens int `json:"completion_tokens"`
+				ReasoningTokens  int `json:"reasoning_tokens"`
 				PromptDetails    struct {
 					CachedTokens int `json:"cached_tokens"`
 				} `json:"prompt_tokens_details"`
+				CompletionDetails struct {
+					ReasoningTokens int `json:"reasoning_tokens"`
+				} `json:"completion_tokens_details"`
 			} `json:"usage"`
 		}
 		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
@@ -431,12 +449,19 @@ func readCompletions(body io.Reader) (Reply, error) {
 		if u := chunk.Usage; u != nil {
 			cached := max(0, min(u.PromptTokens, u.PromptDetails.CachedTokens))
 			reply.Usage = Usage{InputTokens: u.PromptTokens - cached, OutputTokens: u.CompletionTokens, CacheReadInputTokens: cached}
+			if rt := u.CompletionDetails.ReasoningTokens; rt > 0 {
+				bd.reportedThinking = rt
+			} else if u.ReasoningTokens > 0 {
+				bd.reportedThinking = u.ReasoningTokens
+			}
 		}
 		for _, choice := range chunk.Choices {
 			if choice.Index != 0 {
 				continue
 			}
 			text.WriteString(choice.Delta.Content)
+			bd.answerRunes += utf8.RuneCountInString(choice.Delta.Content)
+			bd.thinkingRunes += utf8.RuneCountInString(choice.Delta.ReasoningContent) + utf8.RuneCountInString(choice.Delta.Reasoning)
 			if choice.FinishReason == "content_filter" {
 				refusal = "content_filter"
 			} else if choice.Delta.Refusal != "" && refusal == "" {
@@ -455,7 +480,7 @@ func readCompletions(body io.Reader) (Reply, error) {
 		line := scanner.Text()
 		if line == "" {
 			if err := consume(); err != nil {
-				return Reply{}, err
+				return Reply{}, bd, err
 			}
 			if done {
 				break
@@ -467,20 +492,20 @@ func readCompletions(body io.Reader) (Reply, error) {
 	if err := scanner.Err(); err != nil {
 		// reply already carries any usage/model chunks read before the cut: keep them for the usage hook rather than
 		// reporting the failed call as zero tokens. Its Text is still empty (assembled only after the scan).
-		return reply, fmt.Errorf("ai: read stream: %w", err)
+		return reply, bd, fmt.Errorf("ai: read stream: %w", err)
 	}
 	if err := consume(); err != nil {
-		return Reply{}, err
+		return Reply{}, bd, err
 	}
 	if !done && !finished {
-		return Reply{}, fmt.Errorf("ai: stream ended without a completed reply: %w", io.ErrUnexpectedEOF)
+		return Reply{}, bd, fmt.Errorf("ai: stream ended without a completed reply: %w", io.ErrUnexpectedEOF)
 	}
 	if refusal != "" {
-		return reply, &RefusalError{StopReason: refusal}
+		return reply, bd, &RefusalError{StopReason: refusal}
 	}
 	reply.Text = text.String()
 	if strings.TrimSpace(reply.Text) == "" && !reply.Truncated {
-		return Reply{}, errors.New("ai: stream ended without a reply")
+		return Reply{}, bd, errors.New("ai: stream ended without a reply")
 	}
-	return reply, nil
+	return reply, bd, nil
 }
