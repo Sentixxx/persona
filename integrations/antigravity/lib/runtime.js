@@ -824,6 +824,41 @@ function readTurnCompletion(rawId, evidence) {
   function acpBackgroundFloor(acp, rawId) {
     return Math.max(acp.startedAt || 0, acp.loadedSessions.get(rawId)?.loadedAt || 0) - 2e3;
   }
+  const SWARM_MEMBERS_MAX = 64 << 10, SWARM_PROGRESS_WINDOW_MS = 8 * 60_000;
+  function swarmWorkerIds(rawId) {
+    const path = join(brainDirOf(rawId), ".system_generated", "swarm", "members.json");
+    let members;
+    try {
+      const st = statSync(path);
+      if (!st.isFile() || st.size > SWARM_MEMBERS_MAX) return [];
+      members = JSON.parse(readFileSync(path, "utf8"))?.members;
+    } catch {
+      return [];
+    }
+    if (!members || typeof members !== "object" || Array.isArray(members)) return [];
+    const ids = new Set();
+    for (const member of Object.values(members)) {
+      if (!member || typeof member !== "object" || member.killed === true || member.role === "coordinator") continue;
+      const id = typeof member.conversation_id === "string" ? member.conversation_id.trim() : "";
+      if (CONVERSATION_ID.test(id) && id.toLowerCase() !== rawId.toLowerCase()) ids.add(id);
+    }
+    return [...ids];
+  }
+  function sessionFilesWrittenSince(rawId, since) {
+    const store = join(agyDir, "conversations", `${rawId}.db`);
+    const logs = join(brainDirOf(rawId), ".system_generated", "logs");
+    for (const file of [store, `${store}-wal`, join(logs, "transcript.jsonl"), join(logs, "transcript_full.jsonl")]) {
+      try {
+        if (statSync(file).mtimeMs >= since) return true;
+      } catch {}
+    }
+    return false;
+  }
+  function swarmWorkerProgressing(acp, rawId, states) {
+    const windowMs = acp.promptInactivityMs > 0 ? acp.promptInactivityMs : SWARM_PROGRESS_WINDOW_MS;
+    const since = Math.max(Date.now() - windowMs, acpBackgroundFloor(acp, rawId));
+    return swarmWorkerIds(rawId).some((id) => nativeWorking(states.get(id)) && sessionFilesWrittenSince(id, since));
+  }
   function acpHasBackground(acp, rawId, states, steps = exportedTranscriptOf(rawId).steps, finite = false) {
     if (!acp?.proc || states.get(rawId)?.killed || !acp.isSessionLoaded(rawId)) return false;
     const tasks = backgroundTasks(rawId, steps);
@@ -832,7 +867,7 @@ function readTurnCompletion(rawId, evidence) {
     for (const [child, at] of tasks.invokedSubagents) {
       if (Date.parse(at) >= floor && nativeWorking(states.get(child))) return true;
     }
-    return false;
+    return swarmWorkerProgressing(acp, rawId, states);
   }
   function acpFiniteBackground(acp) {
     if (!acp?.proc || !acp.hasLoadedSessions()) return false;
