@@ -373,8 +373,10 @@ func (e *workspaceExecutor) materialize(ctx context.Context, r *taskworkspace.In
 			return "branch_conflict"
 		}
 		args = []string{"worktree", "add", "--", r.Path, r.TaskBranch}
-	} else if tip, err := workspaceReadGit(ctx, r.CommonDir, "rev-parse", "--verify", "refs/heads/"+r.TaskBranch); err == nil {
-		if r.Input.Local != nil || r.State != "materializing" || tip != r.ResolvedCommit {
+	} else if tip, err := workspaceBranchTip(ctx, r.CommonDir, "refs/heads/"+r.TaskBranch); err != nil {
+		return "inspection_failed"
+	} else if tip != "" {
+		if r.State != "materializing" || tip != r.ResolvedCommit {
 			return "branch_conflict"
 		}
 		fields, err := workspaceWorktreeList(ctx, r.CommonDir)
