@@ -271,3 +271,56 @@ test('synchronous kill() failure or false return does not leak retiring entry or
   await acp2.stop()
   assert.equal(acp2.retiring.size, 0, 'synchronous throwing kill() must not leave a stale retiring entry')
 })
+
+test('synchronous stdin.write failure in raw() retires the child and fails other pending calls fast', async (t) => {
+  const holdScript = `
+    const { createInterface } = require('node:readline');
+    const send = (v) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...v }) + '\\n');
+    createInterface({ input: process.stdin }).on('line', (line) => {
+      const v = JSON.parse(line);
+      if (v.method === 'initialize') send({ id: v.id, result: { agentCapabilities: { _meta: { 'x.ai/hooks': { blockingEvents: ['pre_tool_use'] } } } } });
+      else if (v.method === 'hang') { /* intentionally hold open */ }
+      else if (v.id !== undefined) send({ id: v.id, result: v.params });
+    });
+  `
+  const logs = []
+  const acp = new GrokAcp({ bin: process.execPath, args: ['-e', holdScript], log: (m) => logs.push(m), killGraceMs: 100 })
+  await acp.ready()
+  const child = acp.child
+  assert.ok(child?.pid)
+  t.after(async () => {
+    try { process.kill(child.pid, 'SIGKILL') } catch {}
+    await acp.stop()
+  })
+
+  const gone = new Promise((resolve) => acp.once('gone', resolve))
+  const inFlight = acp.raw('hang', {}, 5000)
+
+  child.stdin.write = () => { throw new Error('broken pipe in raw') }
+  await assert.rejects(acp.raw('echo', {}, 5000), /broken pipe in raw/)
+  await assert.rejects(inFlight, /broken pipe in raw/)
+  const goneErr = await gone
+  assert.match(goneErr.message, /broken pipe in raw/)
+  assert.equal(acp.child, null)
+  assert.ok(logs.some((line) => line.includes('broken pipe in raw')))
+  await acp.stop()
+  assert.ok(child.exitCode !== null || child.signalCode !== null)
+})
+
+test('a failed write to a former ACP child leaves its successor connected', async () => {
+  const acp = new GrokAcp()
+  const successor = { stdin: { writable: true } }
+  const former = {
+    stdin: {
+      writable: true,
+      write() {
+        acp.child = successor
+        throw new Error('former child disconnected')
+      },
+    },
+  }
+  acp.child = former
+  await assert.rejects(acp.raw('echo', {}), /former child disconnected/)
+  assert.equal(acp.child, successor)
+  assert.equal(acp.pending.size, 0)
+})
