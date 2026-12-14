@@ -943,12 +943,10 @@
           "maxProperties": 8,
           "additionalProperties": {
             "type": "string"
-          },
-          "description": "NAME → secret-provider reference (op://vault/item/field), never a value; card approval first"
+          }
         },
         "ultracode": {
-          "type": "boolean",
-          "description": "multi-agent workflows; default false"
+          "type": "boolean"
         },
         "worktree": {
           "type": "object",
@@ -959,7 +957,7 @@
           "properties": {
             "branch": {
               "type": "string",
-              "description": "the branch to check out (made from the workspace's HEAD when it does not exist)"
+              "description": "branch to check out"
             }
           }
         },
@@ -2143,8 +2141,7 @@
           "enum": [
             "stdin",
             "env"
-          ],
-          "description": "stdin (default): sudo -S only; env: PERSONA_SECRET for one-off non-sudo commands"
+          ]
         },
         "timeout_seconds": {
           "type": "integer",
@@ -3265,8 +3262,7 @@
                 "description": "Optional to-do audience."
               },
               "direction_id": {
-                "type": "string",
-                "description": "Direction id."
+                "type": "string"
               },
               "part_of": {
                 "type": "string",
@@ -4415,8 +4411,7 @@
           "description": "Optional: human or autonomous."
         },
         "direction_id": {
-          "type": "string",
-          "description": "Optional direction id."
+          "type": "string"
         },
         "project": {
           "type": "string",

@@ -53,8 +53,7 @@ Record agreed work or reminders now; run work via task_plan. Open title/due dupl
       "description": "Optional: human or autonomous."
     },
     "direction_id": {
-      "type": "string",
-      "description": "Optional direction id."
+      "type": "string"
     },
     "project": {
       "type": "string",

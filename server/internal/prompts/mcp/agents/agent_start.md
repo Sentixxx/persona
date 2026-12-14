@@ -69,12 +69,10 @@ Give `ultracode: true` for a large task: one that spans many files or needs chec
     "secret_env": {
       "type": "object",
       "maxProperties": 8,
-      "additionalProperties": { "type": "string" },
-      "description": "NAME → secret-provider reference (op://vault/item/field), never a value; card approval first"
+      "additionalProperties": { "type": "string" }
     },
     "ultracode": {
-      "type": "boolean",
-      "description": "multi-agent workflows; default false"
+      "type": "boolean"
     },
     "worktree": {
       "type": "object",
@@ -85,7 +83,7 @@ Give `ultracode: true` for a large task: one that spans many files or needs chec
       "properties": {
         "branch": {
           "type": "string",
-          "description": "the branch to check out (made from the workspace's HEAD when it does not exist)"
+          "description": "branch to check out"
         }
       }
     },

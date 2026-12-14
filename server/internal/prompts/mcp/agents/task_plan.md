@@ -237,8 +237,7 @@ New isolates (branch defaults to task/<todo id>). Existing requires clean unused
             "description": "Optional to-do audience."
           },
           "direction_id": {
-            "type": "string",
-            "description": "Direction id."
+            "type": "string"
           },
           "part_of": {
             "type": "string",

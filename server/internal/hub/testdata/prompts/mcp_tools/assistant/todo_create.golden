@@ -53,8 +53,7 @@
         "description": "Optional: human or autonomous."
       },
       "direction_id": {
-        "type": "string",
-        "description": "Optional direction id."
+        "type": "string"
       },
       "project": {
         "type": "string",
