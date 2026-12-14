@@ -1,8 +1,6 @@
 package assistant
 
 import (
-	"context"
-	"encoding/json"
 	"net/http"
 	"slices"
 
@@ -53,24 +51,15 @@ func (s *Service) putModuleHTTP(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-profile.module_switch_unknown", i18n.Args{"id": in.Module}))
 		return
 	}
-	st, ok := s.store().(interface {
-		UpdateSetting(context.Context, string, func(json.RawMessage) (json.RawMessage, error)) (json.RawMessage, error)
-	})
+	st, ok := s.store().(moduleSwitchUpdater)
 	if !ok {
 		apierr.Write(w, http.StatusServiceUnavailable, i18n.Err("assistant-profile.module_switch_unavailable"))
 		return
 	}
-	var sw ModuleSwitch
-	_, err := st.UpdateSetting(r.Context(), modulesKey, func(raw json.RawMessage) (json.RawMessage, error) {
-		if len(raw) != 0 {
-			if err := json.Unmarshal(raw, &sw); err != nil {
-				return nil, err
-			}
-		}
-		before := canonicalModuleSwitch(sw)
+	sw, err := s.updateModuleSwitch(r.Context(), st, func(sw ModuleSwitch) (ModuleSwitch, error) {
 		matches := func(id string) bool { return id == in.Module }
-		sw.Enabled = slices.DeleteFunc(sw.Enabled, matches)
-		sw.Disabled = slices.DeleteFunc(sw.Disabled, matches)
+		sw.Enabled = slices.DeleteFunc(slices.Clone(sw.Enabled), matches)
+		sw.Disabled = slices.DeleteFunc(slices.Clone(sw.Disabled), matches)
 		switch in.State {
 		case assistantwire.ModuleSwitchStateDisabled:
 			sw.Disabled = append(sw.Disabled, in.Module)
@@ -79,11 +68,7 @@ func (s *Service) putModuleHTTP(w http.ResponseWriter, r *http.Request) {
 				sw.Enabled = append(sw.Enabled, in.Module)
 			}
 		}
-		sw = canonicalModuleSwitch(sw)
-		if before.equal(sw) {
-			return nil, nil
-		}
-		return json.Marshal(sw)
+		return sw, nil
 	})
 	if err != nil {
 		apierr.Write(w, http.StatusInternalServerError, err)

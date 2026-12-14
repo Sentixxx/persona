@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/kernel"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/execpoolhost"
@@ -78,6 +79,35 @@ func (sw ModuleSwitch) equal(other ModuleSwitch) bool {
 	return slices.Equal(sw.Disabled, other.Disabled) && slices.Equal(sw.Enabled, other.Enabled)
 }
 
+type moduleSwitchUpdater interface {
+	UpdateSetting(context.Context, string, func(json.RawMessage) (json.RawMessage, error)) (json.RawMessage, error)
+}
+
+func (s *Service) updateModuleSwitch(ctx context.Context, st moduleSwitchUpdater, edit func(ModuleSwitch) (ModuleSwitch, error)) (ModuleSwitch, error) {
+	s.moduleSettingsMu.Lock()
+	defer s.moduleSettingsMu.Unlock()
+	var saved ModuleSwitch
+	_, err := st.UpdateSetting(ctx, modulesKey, func(raw json.RawMessage) (json.RawMessage, error) {
+		var current ModuleSwitch
+		if len(raw) != 0 {
+			if err := json.Unmarshal(raw, &current); err != nil {
+				return nil, err
+			}
+		}
+		current = canonicalModuleSwitch(current)
+		next, err := edit(current)
+		if err != nil {
+			return nil, err
+		}
+		saved = canonicalModuleSwitch(next)
+		if current.equal(saved) {
+			return nil, nil
+		}
+		return json.Marshal(saved)
+	})
+	return saved, err
+}
+
 // getModuleSwitch is persona_settings' read of the runtime module switch. A missing row, stored null and an empty list
 // all mean the default: every compiled-in module is on. Unlike startup's best-effort read, a database error is returned.
 func (s *Service) getModuleSwitch(ctx context.Context) (string, error) {
@@ -124,16 +154,22 @@ func (s *Service) setModuleSwitch(ctx context.Context, raw json.RawMessage) (*ow
 	if before.equal(next) {
 		return &ownChange{summary: i18n.T(s.lang(ctx), "assistant-settings_tool.modules_unchanged")}, nil
 	}
-	st := s.store()
-	if st == nil {
-		return nil, errors.New("no database on this hub")
+	st, ok := s.store().(moduleSwitchUpdater)
+	if !ok {
+		return nil, errors.New("cannot save module settings without an atomic settings store")
 	}
 	beforeJSON, _ := json.Marshal(before)
 	afterJSON, _ := json.Marshal(next)
-	return &ownChange{cardText: func(l i18n.Lang) string {
+	return &ownChange{applyChecksProposal: true, cardText: func(l i18n.Lang) string {
 		return i18n.T(l, "assistant-settings_tool.change_modules", i18n.Args{"before": string(beforeJSON), "after": string(afterJSON)})
 	}, apply: func(ctx context.Context) (string, error) {
-		if err := st.PutSetting(ctx, modulesKey, next); err != nil {
+		_, err := s.updateModuleSwitch(ctx, st, func(current ModuleSwitch) (ModuleSwitch, error) {
+			if !current.equal(before) {
+				return ModuleSwitch{}, approvalops.ErrStale
+			}
+			return next, nil
+		})
+		if err != nil {
 			return "", err
 		}
 		return i18n.T(s.lang(ctx), "assistant-settings_tool.modules_saved", i18n.Args{"after": string(afterJSON)}), nil

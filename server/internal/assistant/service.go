@@ -121,11 +121,12 @@ type Service struct {
 	// modules are the feature modules loaded (modules.go); nil, none.
 	modules *kernel.Kernel
 	// moduleSwitch is the same list as the provider seams read it (moduleswitch): recording's and Lark's layers.
-	moduleSwitch    moduleswitch.Set
-	modulesOff      []string // the ids the modules setting switched off at start (loadModules): built-in and client-only
-	compactRecovery compactRecoveryCache
-	agyNodePush     agyNodeConfigPush
-	botmuxOwnerPush botmuxOwnerPush // the BotMux Owner Union ID's pushes to the nodes (agents_botmux_owner.go)
+	moduleSwitch     moduleswitch.Set
+	moduleSettingsMu sync.Mutex
+	modulesOff       []string // the ids the modules setting switched off at start (loadModules): built-in and client-only
+	compactRecovery  compactRecoveryCache
+	agyNodePush      agyNodeConfigPush
+	botmuxOwnerPush  botmuxOwnerPush // the BotMux Owner Union ID's pushes to the nodes (agents_botmux_owner.go)
 	// nodeRecovery tracks node online/boot timestamps to run recovery sweeps after outages or reboots (#14781).
 	nodeRecovery nodeRecoveryBook
 	// sendFanout: whom each conversation woke with conversation_send lately (conversation_fanout.go).
