@@ -832,7 +832,38 @@ function readTurnCompletion(rawId, evidence) {
       return true;
     }
     return false;
-  }function maybePollBackgroundWait(rawId,turn,snapshot,acp=acpOf(rawId)){try{syncTranscriptAppend(rawId,undefined,snapshot);if(turn.failed||turn.cancelled||turn.inactive||!Number.isInteger(turn.exportedBaseMax))return;const {exported}=snapshot;if(observePromptReport(rawId,exported.steps)&&!turn.pendingDetach)acp?.setPromptPaused?.(rawId,false);if(!backgroundWaitTurnIdle(turn,{graceMs:bgWaitGraceMs}))return;const pid=toPersonaId(rawId),blocked=(permissionAsks.get(rawId)?.size??0)>0||rewinding.has(pid)||cancelling.has(rawId);if(!isWaitingOnlyOnBackground(rawId,turn,exported,{graceMs:bgWaitGraceMs,tasks:backgroundTasks(rawId,exported.steps),blocked,replyMatches:replyMatchesStep}))return;const last=lastRelevantStep(exported.steps);if(explicitInputs(exported.steps)!==turn.inputCount)return;settleBackgroundWaitOnce(turn,last.step_index,{endStream:()=>{turn.live?.end();rt.streamEnd(pid)},remember:index=>rememberSettledTurn(rawId,turn,exported,index),flush:()=>syncTranscriptAppend(rawId,undefined,snapshot),notify:()=>rt.sessionsChanged(0)})}catch(error){log?.(`agy background-wait poll error: ${error?.message||error}`)}}function acpRunningBackground(rawId,tasks,acp){const list=tasks?.runningAll??tasks?.running;if(!list?.length||!acp?.proc||!acp.isSessionLoaded(rawId))return[];const floor=acpBackgroundFloor(acp,rawId);return list.filter(t=>{const s=Date.parse(t.started_at);return!Number.isFinite(s)||s>=floor})}
+  }
+  function settleCompactionTurn(rawId, pid, turn, steps) {
+    if (turn.compaction && Number.isInteger(turn.exportedBaseMax)) {
+      const checkpoint = steps.find((step) => step.type === "CHECKPOINT" && step.step_index > turn.exportedBaseMax);
+      if (!checkpoint) return;
+      turn.compaction = undefined;
+      turn.compactionCheckpoint = checkpoint.step_index;
+      rt.compactionSettled(pid);
+      rt.sessionsChanged(0);
+    }
+    if (!Number.isInteger(turn.compactionCheckpoint)) return;
+    // Work after the checkpoint is agy's own, not something the owner asked this turn for: messages queued behind the
+    // turn go into it as steers, and later ones are steered too (send). A /compact that answers at its checkpoint
+    // leaves its queue to run as turns of their own.
+    turn.compactionContinued ||= steps.some((step) => step.step_index > turn.compactionCheckpoint && step.type !== "CHECKPOINT" && exportedWork(step));
+    if (turn.compactionContinued) steerQueuedIntoTurn(rawId, pid, turn);
+  }
+  function steerQueuedIntoTurn(rawId, pid, turn) {
+    const runner = activeTurns.get(pid), queue = queuedTurns.get(pid);
+    if (!queue?.length || runner?.turn !== turn || typeof runner.steer !== "function" || turn.cancelled || cancelling.has(rawId) || permissionAsks.get(rawId)?.size) return;
+    let moved = false;
+    while (queue.length > 0) {
+      const head = queue[0];
+      if (isCompactCommand(cleanUserText(head.params?.text || "")) || !optionsMatchActiveTurn(rawId, runner, head)) break;
+      queue.shift();
+      runner.steer(head);
+      moved = true;
+    }
+    if (queue.length === 0) queuedTurns.delete(pid);
+    if (moved) rt.sessionsChanged(0);
+  }
+  function maybePollBackgroundWait(rawId,turn,snapshot,acp=acpOf(rawId)){try{syncTranscriptAppend(rawId,undefined,snapshot);if(turn.failed||turn.cancelled||turn.inactive||!Number.isInteger(turn.exportedBaseMax))return;const {exported}=snapshot;if(observePromptReport(rawId,exported.steps)&&!turn.pendingDetach)acp?.setPromptPaused?.(rawId,false);if(!backgroundWaitTurnIdle(turn,{graceMs:bgWaitGraceMs}))return;const pid=toPersonaId(rawId),blocked=(permissionAsks.get(rawId)?.size??0)>0||rewinding.has(pid)||cancelling.has(rawId);if(!isWaitingOnlyOnBackground(rawId,turn,exported,{graceMs:bgWaitGraceMs,tasks:backgroundTasks(rawId,exported.steps),blocked,replyMatches:replyMatchesStep}))return;const last=lastRelevantStep(exported.steps);if(explicitInputs(exported.steps)!==turn.inputCount)return;settleBackgroundWaitOnce(turn,last.step_index,{endStream:()=>{turn.live?.end();rt.streamEnd(pid)},remember:index=>rememberSettledTurn(rawId,turn,exported,index),flush:()=>syncTranscriptAppend(rawId,undefined,snapshot),notify:()=>rt.sessionsChanged(0)})}catch(error){log?.(`agy background-wait poll error: ${error?.message||error}`)}}function acpRunningBackground(rawId,tasks,acp){const list=tasks?.runningAll??tasks?.running;if(!list?.length||!acp?.proc||!acp.isSessionLoaded(rawId))return[];const floor=acpBackgroundFloor(acp,rawId);return list.filter(t=>{const s=Date.parse(t.started_at);return!Number.isFinite(s)||s>=floor})}
   function compactBg(bg){return{running:bg.running,...bg.runningAll?.length>bg.running.length?{runningAll:bg.runningAll}:{},ended:bg.ended,nextExpiry:bg.nextExpiry}}
   function sessionBackground(rawId,steps,native,status){const tasks=Array.isArray(steps)?backgroundTasks(rawId,steps):steps,acp=acpOf(rawId),acpLoaded=!!(acp?.proc&&acp.isSessionLoaded(rawId)),running=status!=="offline"&&!native?.killed?acpRunningBackground(rawId,tasks,acp):[],live=running.length>0;return tasks.running.length&&scheduleBackgroundExpiry(tasks.nextExpiry),{...backgroundRow(live?{...tasks,running}:tasks,live),...status!=="offline"&&!acpLoaded&&!native?.killed&&tasks.running.length?{agy_pane_background:tasks.running}:{}}}function deleteListSummary(rawId){const existing=listSummaryBySession.get(rawId);existing&&(listSummaryBySession.delete(rawId),listSummaryBytes-=existing.bytes)}function saveListSummary(rawId,steps,count,summary){deleteListSummary(rawId);const bytes=512+count*8+2*((summary?.lastText?.length||0)+(summary?.turnError?.turn_error?.length||0)+(summary?.usage?.model?.length||0)+(summary?.plan?.current?.length||0)+(summary?.plan?.items?.reduce((n,x)=>n+(x.text?.length||0)+16,0)||0));if(maxListSummaryEntries<=0||bytes>maxListSummaryBytes)return;for(;listSummaryBySession.size>=maxListSummaryEntries||listSummaryBytes+bytes>maxListSummaryBytes;){const oldest=listSummaryBySession.keys().next().value;if(oldest===void 0)break;deleteListSummary(oldest)}listSummaryBySession.set(rawId,{stepIds:captureStepIds(steps,count),stepsRef:new WeakRef(steps),count,summary,bytes}),listSummaryBytes+=bytes}function listSummaryPrefix(rawId,steps,prefixLimit){const prev=prefixLimit>0?listSummaryBySession.get(rawId):void 0;return prev&&prev.count>0&&prev.count<=prefixLimit&&stepsPrefixMatchesIds(steps,prev.stepIds,prev.count,prev.stepsRef)?(listSummaryBySession.delete(rawId),listSummaryBySession.set(rawId,prev),prev):void 0}function summarizeTranscript(rawId,transcript){const{steps}=transcript,ver=sentMsgVersionOf(rawId),cached=listSummaryCache.get(steps);if(cached&&cached.ver===ver)return cached.summary;const isSteeredInput=steeredInputFor(rawId),run=(arr,s=0,st)=>stepsToItems(arr,{full:!1,summaryOnly:!0,startIndex:s,summaryState:st,...isSteeredInput?{isSteeredInput}:{},clientMsgIdFor:clientMsgIdFor(rawId)}),prefixLimit=Number.isInteger(transcript.immutablePrefix)?Math.max(0,Math.min(transcript.immutablePrefix,steps.length)):steps.length,prev=listSummaryPrefix(rawId,transcript.baseSteps??steps,prefixLimit);let startIndex=0,summaryState;if(prev){if(prev.count===prefixLimit&&prefixLimit===steps.length)return listSummaryCache.set(steps,{ver,summary:prev.summary}),prev.summary;startIndex=prev.count,summaryState=prev.summary.summaryState}if(prefixLimit>startIndex&&prefixLimit<steps.length){const prefixSteps=transcript.baseSteps??steps.slice(0,prefixLimit),prefixSummary=run(prefixSteps,startIndex,summaryState);saveListSummary(rawId,prefixSteps,prefixLimit,prefixSummary),startIndex=prefixLimit,summaryState=prefixSummary.summaryState}const summary=run(steps,startIndex,summaryState);return prefixLimit===steps.length&&(listSummaryCache.set(steps,{ver,summary}),saveListSummary(rawId,steps,steps.length,summary)),summary}async function summarizeTranscriptAsync(rawId,transcript,o){const{steps}=transcript, ver=sentMsgVersionOf(rawId), captureAt=Number.isInteger(o?.captureStateAt)?o.captureStateAt:-1,cached=listSummaryCache.get(steps);if(cached &&cached.ver===ver )return cached .summary ;const  isSteeredInput=steeredInputFor(rawId), run=(arr,s=0,st,cap=-1)=>stepsToItemsAsync(arr,{full:!1,summaryOnly:!0,startIndex:s,summaryState:st,...cap>=0?{captureStateAt:cap}:{},...o?.priority?{priority:o.priority}:{},...isSteeredInput?{isSteeredInput}:{},clientMsgIdFor:clientMsgIdFor(rawId)}),prefixLimit=Number.isInteger(transcript.immutablePrefix)?Math.max(0,Math.min(transcript.immutablePrefix,steps.length)):steps.length,prev=listSummaryPrefix(rawId,transcript.baseSteps??steps,prefixLimit);let startIndex=0,summaryState;if(prev){if(prev.count===prefixLimit&&prefixLimit===steps.length)return listSummaryCache.set(steps, {ver,summary:prev.summary} ),prev.summary;startIndex=prev.count,summaryState=prev.summary.summaryState}if(prefixLimit>startIndex&&prefixLimit<steps.length){const prefixSteps=transcript.baseSteps??steps.slice(0,prefixLimit),prefixSummary=await run(prefixSteps,startIndex,summaryState);saveListSummary(rawId,prefixSteps,prefixLimit,prefixSummary),startIndex=prefixLimit,summaryState=prefixSummary.summaryState}const summary=await run(steps,startIndex,summaryState,captureAt>=startIndex?captureAt:-1);return prefixLimit===steps.length&&(listSummaryCache.set(steps, {ver,summary} ),saveListSummary(rawId,steps,steps.length,summary)),summary}function turnCompletionKey(rawId) {
   try {
@@ -3289,7 +3320,7 @@ function send(params){return sendTurn(params,!1)}async function sendTurn(params,
     const entry = { params, cwd, isAsst, hasPolicy, prevPolicy, nextPolicy, preserveLatest, policyFollowUpCount, queueText: params.text || "", images: Array.isArray(params.images) ? params.images.filter((img) => typeof img?.data == "string" && img.data).map((img) => ({ mime: img.media_type || img.mime || "image/png", data: img.data })) : [] };
     if (activeTurns.has(pid)) {
       const runner2 = activeTurns.get(pid);
-      if (params.steer === true && !runner2.turn?.cancelled && !cancelling.has(rawId) && !queuedTurns.get(pid)?.length && !permissionAsks.get(rawId)?.size && !isCompactCommand(cleanUserText(params.text || "")) && optionsMatchActiveTurn(rawId, runner2, entry)) {
+      if ((params.steer === true || runner2.turn?.compactionContinued === true) && !runner2.turn?.cancelled && !cancelling.has(rawId) && !queuedTurns.get(pid)?.length && !permissionAsks.get(rawId)?.size && !isCompactCommand(cleanUserText(params.text || "")) && optionsMatchActiveTurn(rawId, runner2, entry)) {
         if (typeof runner2?.steer == "function") return runner2.steer(entry), {};
         if (runner2?.setupPending) return runner2.pendingSteers.push(entry), {};
       }
@@ -3456,12 +3487,14 @@ function send(params){return sendTurn(params,!1)}async function sendTurn(params,
                   syncLiveWake(rawId, pid, turn, false, { exported: { steps: delta.steps } }, turn.exportBaseInputs);
                   if (observePromptReport(rawId, delta.steps) && !turn.pendingDetach) acp.setPromptPaused(rawId, false);
                   syncTranscriptAppend(rawId);
+                  settleCompactionTurn(rawId, pid, turn, delta.steps);
                   return;
                 }
               }
               const snapshot = readTurnExport(rawId);
               syncLiveWake(rawId, pid, turn, false, snapshot);
               maybePollBackgroundWait(rawId, turn, snapshot, acp);
+              settleCompactionTurn(rawId, pid, turn, snapshot.exported.steps);
             }, exportPollMs), turn.pollTimer.unref?.(), prepared = true), acp.isAsst && acp.proc?.pid && (!acp.inbox || isAttestedInboxAcp(acp)) && (!acp.guest || isAttestedGuestAcp(acp)) && rt.assistantPid(pid, acp.proc.pid), deferredStarts.delete(rawId), persistPersonaSession(rawId, { awaiting_first_message: false, supervision_policy: policyHash(nextPolicy), origin: acp.inbox ? INBOX_ORIGIN : "", inbox_policy: acp.inbox ? params.inbox_policy ?? inboxSessions.get(rawId)?.rawPolicy : void 0, guest_policy: acp.guest ? params.guest_policy ?? guestSessions.get(rawId)?.rawPolicy : void 0 }), readyResolve?.(), isCompact && (compactPrompted = true);
             const steeredPromises = [], steerAbort = new AbortController(), promptProc = acp.proc;
             runner.activeModel = sessionModels.get(rawId) || runner.activeModel;
@@ -3616,7 +3649,7 @@ function send(params){return sendTurn(params,!1)}async function sendTurn(params,
           }
           promptTurns.get(pid) === turn && (promptTurns.delete(pid), rt.streamEnd(pid)), rollbackEarly && !stopped && !archived.has(rawId) && syncTranscriptAppend(rawId), (prepared || !readyResolve) && (runner.hadTurn = true), awaitExport && (runner.exportPoll = [turn.exportedBaseMax, expectReply]);
         } finally {
-          turn.releaseTranscript?.(), compactPrompted && !stopped && rt.compactionSettled(pid, compactErr || (wasCancelled || archived.has(rawId) ? "Compaction cancelled" : turn.failed ? "Compaction failed" : void 0)), persistSessionMode(rawId), persistSessionModel(rawId), !stopped && (turn.inactive || turn.stalled) && acp.proc && acp.sequence === acp.stalledSequence && setImmediate(() => {
+          turn.releaseTranscript?.(), compactPrompted && !stopped && !Number.isInteger(turn.compactionCheckpoint) && rt.compactionSettled(pid, compactErr || (wasCancelled || archived.has(rawId) ? "Compaction cancelled" : turn.failed ? "Compaction failed" : void 0)), persistSessionMode(rawId), persistSessionModel(rawId), !stopped && (turn.inactive || turn.stalled) && acp.proc && acp.sequence === acp.stalledSequence && setImmediate(() => {
             replaceStalledAcp(acp, 0).catch(() => {
             });
           }), !stopped && !turn.inactive && !turn.stalled && !turn.signInReplaced && turn.exportedBaseMax !== void 0 && (refreshUsageWindows({ acp }), setImmediate(() => {
