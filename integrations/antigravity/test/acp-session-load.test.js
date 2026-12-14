@@ -124,7 +124,7 @@ function makeProxy(onCheck) {
   }
 }
 
-describe('AgyAcpClient session load and preload recovery fencing', () => {
+describe('AgyAcpClient session load, preload recovery fencing, and usageCli abort handling', () => {
   it('records loaded session and models on replacement ACP child when proc recycles before session/resume sends', TIMEOUT, async (t) => {
     let clientRef = null
     let recycledOnce = false
@@ -209,4 +209,61 @@ describe('AgyAcpClient session load and preload recovery fencing', () => {
     assert.equal(client.isSessionLoaded('s-retry-recycle'), false)
   })
 
+
+  it('usageCli rejects immediately on an already-aborted signal without checking proxy or spawning a process', TIMEOUT, async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-usage-abort-pre-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const spawnedMarker = join(dir, 'spawned')
+    const wrapper = join(dir, 'agy-usage-wrapper.mjs')
+    writeFileSync(
+      wrapper,
+      `import { writeFileSync } from 'node:fs'\nwriteFileSync(${JSON.stringify(spawnedMarker)}, 'spawned')\n`,
+    )
+    const proxy = makeProxy()
+    proxy.command = (_bin, args, env) => ({ bin: process.execPath, args: [wrapper, ...args], env })
+    const client = new AgyAcpClient({ bin: '/nonexistent/agy', proxy })
+
+    const ac = new AbortController()
+    ac.abort()
+    await assert.rejects(client.usageCli({ signal: ac.signal }), { name: 'AbortError' })
+    assert.equal(proxy.checks, 0, 'must not call proxy.check() when already aborted')
+    assert.equal(existsSync(spawnedMarker), false, 'must not spawn usage binary when already aborted')
+
+    // Also verify without proxy (a missing binary would reject with ENOENT if spawn were attempted).
+    const noProxyClient = new AgyAcpClient({ bin: '/nonexistent/agy' })
+    await assert.rejects(noProxyClient.usageCli({ signal: ac.signal }), { name: 'AbortError' })
+  })
+
+  it('usageCli aborts promptly while proxy.check() is pending without spawning a process', TIMEOUT, async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-usage-abort-mid-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const spawnedMarker = join(dir, 'spawned')
+    const wrapper = join(dir, 'agy-usage-wrapper.mjs')
+    writeFileSync(
+      wrapper,
+      `import { writeFileSync } from 'node:fs'\nwriteFileSync(${JSON.stringify(spawnedMarker)}, 'spawned')\n`,
+    )
+
+    let enteredResolve
+    const entered = new Promise((resolve) => { enteredResolve = resolve })
+    let releaseCheck
+    const checkBlocked = new Promise((resolve) => { releaseCheck = resolve })
+    const proxy = makeProxy(async () => {
+      enteredResolve()
+      await checkBlocked
+    })
+    proxy.command = (_bin, args, env) => ({ bin: process.execPath, args: [wrapper, ...args], env })
+
+    const client = new AgyAcpClient({ bin: '/nonexistent/agy', proxy })
+    const ac = new AbortController()
+    const pending = client.usageCli({ signal: ac.signal })
+    await entered
+    ac.abort(new Error('usage cancelled mid-proxy'))
+    await assert.rejects(pending, /usage cancelled mid-proxy/)
+    releaseCheck()
+    await checkBlocked
+    // Yield a microtask turn to verify no delayed spawn occurs after proxy.check() resolves.
+    await Promise.resolve()
+    assert.equal(existsSync(spawnedMarker), false, 'must not spawn usage binary after abort during proxy.check()')
+  })
 })

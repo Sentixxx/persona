@@ -114,7 +114,9 @@ import{assistantSearchPaths}from"./compat.js";import{nativeMethodMissing,nativeP
   }
   // `agy usage --json` with this worker's env and proxy, from a private dir; its process group dies with it.
   async usageCli({ timeoutMs = 15e3, signal } = {}) {
-    this.proxy && await this.proxy.check();
+    if (signal?.aborted) throw abortError(signal);
+    if (this.proxy) await awaitSignal(this._checkProxy(), signal);
+    if (signal?.aborted) throw abortError(signal);
     const args = ["usage", "--json"], env = this._childEnv(), launch = this.proxy ? this.proxy.command(this.bin, args, env) : { bin: this.bin, args, env }, dir = mkdtempSync(join(tmpdir(), "persona-usage-agy-")), group = process.platform !== "win32";
     try {
       return await new Promise((resolve, reject) => {
