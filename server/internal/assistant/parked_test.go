@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -598,4 +599,95 @@ func TestGoldenParked(t *testing.T) {
 	golden(t, "routine_facts.parked", prompts.RenderBriefFacts(prompts.BriefFacts{Card: true, Hours: 12, Briefs: []prompts.BriefTask{
 		{Date: "2026-11-05", Words: "Move the reports to the new store", Now: "The plan is written", Parked: "Whether this goes ahead of the billing work"},
 	}}))
+}
+
+func TestParkRestoreTimeline(t *testing.T) {
+	local := time.FixedZone("CST", 8*60*60)
+	at := time.Date(2026, 12, 9, 20, 16, 0, 0, local)
+	work, check := at.Add(54*time.Minute), at.Add(56*time.Minute)
+	until := time.Date(2026, 12, 9, 22, 40, 0, 0, local)
+	for _, tc := range []struct {
+		name       string
+		state      string
+		endedAt    time.Time
+		until      time.Time
+		blocked    bool
+		wantParked bool
+	}{
+		{"valid", "", work, until, false, true},
+		{"expired during the turn", "", work, work.Add(time.Minute), false, false},
+		{"never parked", "", time.Time{}, time.Time{}, false, false},
+		{"previously ended", "", work.Add(-time.Minute), until, false, false},
+		{"wait event landed", "", work, until, true, false},
+		{"newer review", "pending_review", work, until, false, false},
+		{"rework", "rework", work, until, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var restoredAt time.Time
+			state, endedAt := tc.state, tc.endedAt
+			changed, absorb := RestoreParkAfterSideTurn(&state, tc.until, work, check, &endedAt, &restoredAt, tc.blocked)
+			if changed != tc.wantParked || absorb != tc.wantParked {
+				t.Fatalf("restoration changed=%v absorbed=%v, want %v", changed, absorb, tc.wantParked)
+			}
+			if !tc.wantParked {
+				if state != tc.state || !endedAt.Equal(tc.endedAt) || !restoredAt.IsZero() {
+					t.Fatal("a rejected restore changed the review")
+				}
+				return
+			}
+			if state != reviewParked || !endedAt.IsZero() || !restoredAt.Equal(check) {
+				t.Fatalf("restored state=%q ended=%v restored=%v", state, endedAt, restoredAt)
+			}
+			if changed, absorb := RestoreParkAfterSideTurn(&state, until, work, check.Add(time.Minute), &endedAt, &restoredAt, false); changed || !absorb || !restoredAt.Equal(check) {
+				t.Fatal("a replay should clear the check without rewriting the restore stamp")
+			}
+		})
+	}
+}
+
+func TestParkRestoreAfterSideTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		hub := newFakeHub()
+		hub.sessions["box"], hub.settings, hub.ownModels = nil, &Settings{Timezone: "Asia/Shanghai"}, true
+		service, hub := quietServiceFixture(t, storelessService(t, hub), hub, shortSuperviseTimings)
+		todo := planSupervisedTask(t, service, hub)
+		t.Cleanup(func() {
+			service.supervise.mu.Lock()
+			service.supervise.stopped = true
+			service.supervise.mu.Unlock()
+			for !service.supervise.digestMu.TryLock() {
+				time.Sleep(time.Millisecond)
+			}
+			service.supervise.digestMu.Unlock()
+		})
+		exerciseParkRestoreTimeline(t, service, hub, todo)
+	})
+}
+
+func exerciseParkRestoreTimeline(t *testing.T, s *Service, f *fakeHub, todo Todo) {
+	time.Sleep(time.Until(time.Date(2000, 1, 1, 12, 16, 0, 0, time.UTC))) // sleep-ok: advances the test clock to 20:16 CST
+	args := waitingPark()
+	args["until"] = "2h24m"
+	if _, err := reviewErr(s, todo.ID, args); err != nil {
+		t.Fatal(err)
+	}
+	original := todoNow(s, todo.ID).Supervision.parking()
+	time.Sleep(54 * time.Minute) // sleep-ok: 21:10 CST on the test clock
+	agentTurn(s, f, proto.StatusWorking, "", 0)
+	f.setItems(proto.Item{Kind: proto.KindText, Role: "user", From: "peer-agent", Text: "Check the other conversation"},
+		proto.Item{Kind: proto.KindText, Role: "assistant", Text: "The other conversation's batch is done."})
+	time.Sleep(2 * time.Minute) // sleep-ok: 21:12 CST on the test clock
+	agentTurn(s, f, proto.StatusDone, "", 0)
+	waitFor(t, "restored park", func() bool {
+		r := todoNow(s, todo.ID).Supervision.parking()
+		return r != nil && !r.ParkRestoredAt.IsZero()
+	})
+	cur := todoNow(s, todo.ID)
+	r := cur.Supervision.parking()
+	if !r.Until.Equal(original.Until) || r.Reason != original.Reason {
+		t.Fatalf("restore changed the original wait: %+v", r)
+	}
+	if due, ok := parkedDueSignal(cur, original.Until); !ok || due.Kind != sigParkedDue || due.Key != parkDueKey(original) {
+		t.Fatalf("original 22:40 reminder missing: %+v", due)
+	}
 }

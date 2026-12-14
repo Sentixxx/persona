@@ -512,3 +512,23 @@ func parkedHealth(p *Parked, loc *time.Location) string {
 		parkDate: "等到时间", parkTodoHandoff: "等另一条待办回传结果"}[p.WaitingOn] // i18n-ignore: the snapshot is the assistant's prompt
 	return fmt.Sprintf("已搁置到 %s（%s）：%s", p.Until.In(loc).Format("01-02 15:04"), on, p.Reason) // i18n-ignore: the snapshot is the assistant's prompt
 }
+
+// RestoreParkAfterSideTurn restores the park ended by this stretch and stamps its original review.
+// A repeated judgment still clears the side-turn check without rewriting the ledger.
+func RestoreParkAfterSideTurn(state *string, until, work, now time.Time, endedAt, restoredAt *time.Time, blocked bool) (changed, absorb bool) {
+	if blocked || !now.Before(until) {
+		return false, false
+	}
+	switch *state {
+	case reviewParked:
+		return false, endedAt.IsZero() && !restoredAt.IsZero() && !restoredAt.Before(work)
+	case "", "rework":
+		if endedAt.IsZero() || endedAt.Before(work) {
+			return false, false
+		}
+		*state, *endedAt, *restoredAt = reviewParked, time.Time{}, now.UTC()
+		return true, true
+	default:
+		return false, false
+	}
+}

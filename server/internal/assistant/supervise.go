@@ -189,6 +189,8 @@ type TaskReview struct {
 	DeployObservation parkDeploymentObservation `json:"deploy_observation,omitzero"`
 	// ParkEndedAt is recorded when this wait is replaced or resolved, so its time is excluded from stalled checks.
 	ParkEndedAt time.Time `json:"park_ended_at,omitzero"`
+	// ParkRestoredAt records the last unrelated turn that returned this review to waiting.
+	ParkRestoredAt time.Time `json:"park_restored_at,omitzero"`
 	// Evidence is absent on legacy parks. A new park records its external wait, inspected source receipt and
 	// recording conversation here, in the existing Reviews JSON; it needs no new state store.
 	Evidence *ParkEvidence `json:"evidence,omitempty"`
@@ -365,6 +367,37 @@ func (t *Todo) resetReopenedUserCheck(resetAt time.Time) {
 		t.Supervision.PendingSince = nil
 		t.Supervision.UpdatedAt = maxTime(v.UpdatedAt, resetAt)
 	}
+}
+
+func (s *Service) restoreParkAfterSideTurn(ctx context.Context, task Todo, work time.Time) bool {
+	now := time.Now().UTC()
+	absorb := false
+	id := task.ID
+	_, changed, err := s.updateSupervisionGuardedAt(ctx, id, now, func(current Todo) bool {
+		return current.DoneAt == nil && sameOptionalTime(current.ReopenedAt, task.ReopenedAt) && sameTaskRuntime(task, current)
+	}, func(v *Supervision) bool {
+		if len(v.Reviews) == 0 {
+			return false
+		}
+		r := &v.Reviews[len(v.Reviews)-1]
+		blocked := r.Verdict != reviewParked || r.Handoff != nil || r.Decided != "" || r.Reply != nil ||
+			r.ExternalPR != nil && r.ExternalPR.wakes(r) || r.ExternalIssue != nil && r.ExternalIssue.State == "closed" ||
+			r.DeployObservation.Commit != ""
+		var restored bool
+		restored, absorb = RestoreParkAfterSideTurn(&v.State, r.Until, work, now, &r.ParkEndedAt, &r.ParkRestoredAt, blocked)
+		return restored
+	})
+	if err != nil {
+		s.logf("task %s: restore park after unrelated side turn: %v", id, err)
+		return false
+	}
+	if changed {
+		s.logf("task %s: unrelated turn ended; restored the original park", id)
+	}
+	if absorb {
+		s.clearTaskCheck(ctx, id)
+	}
+	return absorb
 }
 
 // supervisionStore is what the ledgers keep in the database; a store without it keeps them in memory only.

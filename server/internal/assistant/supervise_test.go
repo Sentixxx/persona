@@ -270,6 +270,11 @@ func newSupervisedService(t *testing.T) (*Service, *fakeHub, Todo) {
 func newSupervisedServiceOn(t *testing.T, st Store) (*Service, *fakeHub, Todo) {
 	t.Helper()
 	s, f := newQuietServiceOn(t, st)
+	return s, f, planSupervisedTask(t, s, f)
+}
+
+func planSupervisedTask(t *testing.T, s *Service, f *fakeHub) Todo {
+	t.Helper()
 	f.judge = `{"verdict":"done","reason":"PR 已合并"}`
 	raw, _ := json.Marshal(map[string]any{"tasks": []map[string]any{{
 		"title": "修登录崩溃", "prompt": "iPad 横屏时登录页崩溃，修好并补测试", "machine": "box", "cwd": "/code/app", "readonly": true,
@@ -284,7 +289,7 @@ func newSupervisedServiceOn(t *testing.T, st Store) (*Service, *fakeHub, Todo) {
 	if v := todo.Supervision; v == nil || len(v.DoneWhen) != 2 || v.ExpectMinutes != 30 || v.Supervisor != "conv1" {
 		t.Fatalf("supervision = %+v", todo.Supervision)
 	}
-	return s, f, todo
+	return todo
 }
 
 func TestSupervisionRejectsStaleLedgerOnSameRun(t *testing.T) {

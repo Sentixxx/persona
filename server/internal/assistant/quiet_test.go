@@ -32,6 +32,12 @@ func newQuietServiceOn(t testing.TB, st Store) (*Service, *fakeHub) {
 // Service gives them here: written after the fixture returns, they race with that timer's read (#16344).
 func newQuietServiceTimed(t testing.TB, st Store, times superviseTimings) (*Service, *fakeHub) {
 	t.Helper()
+	s, f := newTaskServiceOn(t, st)
+	return quietServiceFixture(t, s, f, times)
+}
+
+func quietServiceFixture(t testing.TB, s *Service, f *fakeHub, times superviseTimings) (*Service, *fakeHub) {
+	t.Helper()
 	if quietNoticeDelay != 30*time.Millisecond {
 		old := quietNoticeDelay
 		quietNoticeDelay = 30 * time.Millisecond
@@ -42,7 +48,6 @@ func newQuietServiceTimed(t testing.TB, st Store, times superviseTimings) (*Serv
 		agentReachAttempts, agentReachBackoff, agentReachMax = 2, time.Millisecond, 200*time.Millisecond
 		t.Cleanup(func() { agentReachAttempts, agentReachBackoff, agentReachMax = reachA, reachB, reachM })
 	}
-	s, f := newTaskServiceOn(t, st)
 	// Cleanups run last registered first: the digest and notice timers below are stopped and drained, then the
 	// answered cards' hooks still running are waited for (they read the reach timings, tasks_follow.go), and only
 	// then are the timings above put back.

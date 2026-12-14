@@ -1536,6 +1536,11 @@ func (s *Service) applyTaskDone(ctx context.Context, t Todo, work time.Time, wor
 	if !worked {
 		work = t.CreatedAt
 	}
+	// Restore the wait before the side-turn judgment can raise a supervisor signal.
+	if err == nil && worked && c.Verdict == verdictNotDone && c.reasonKey == checkReasonSideTurn && s.restoreParkAfterSideTurn(ctx, t, work) {
+		s.turnJudged(ctx, t.ID, c, err, "")
+		return
+	}
 	if err == nil && c.Verdict == verdictDone && t.Supervision.state(t) != reviewUserCheck &&
 		s.shadowSupervisor(ctx, t.ID, t.Supervision) != "" && t.Origin != "" && !s.agentSupervised(t) &&
 		s.supervisionAllowed(ctx, superviseSignal{Kind: sigReview}) {
