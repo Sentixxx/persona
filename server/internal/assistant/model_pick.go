@@ -535,10 +535,8 @@ func (s *Service) pickedModelRefusal(ctx context.Context, machine, launcher, mod
 		_, err = externalModel(e, model)
 		return err
 	}
-	if managed, ok := s.managedNamed(ctx, launcher); ok {
-		if err := s.fixedChannelModelRefusal(ctx, firstNonEmpty(managed.channelAlias, managed.Channel, managed.Name), launcher, model); err != nil {
-			return err
-		}
+	if err := s.managedModelRefusal(ctx, launcher, model); err != nil {
+		return err
 	}
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -703,6 +701,14 @@ func (s *Service) applyAndCheckPickFor(ctx context.Context, machine, purpose str
 		}
 	}
 	return s.pickedModelRefusal(ctx, machine, used, pick.Model)
+}
+
+func (s *Service) managedModelRefusal(ctx context.Context, launcher, model string) error {
+	managed, ok := s.managedNamed(ctx, launcher)
+	if !ok {
+		return nil
+	}
+	return s.fixedChannelModelRefusal(ctx, firstNonEmpty(managed.channelAlias, managed.Channel, managed.Name), launcher, model)
 }
 
 func (s *Service) fixedChannelModelRefusal(ctx context.Context, channel, launcher, model string) error {

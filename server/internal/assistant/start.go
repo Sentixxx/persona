@@ -550,6 +550,9 @@ func (s *Service) startOn(ctx context.Context, machine string, p StartParams, ma
 	if model, _ := params["model"].(string); p.Model != "" && model == p.Model {
 		// A launcher that sets its own --model, or whose agent takes none, would not run it (model_pick.go).
 		if err := s.pickedModelRefusal(ctx, machine, used, model); err != nil {
+			if storedPickRefused(err) {
+				return proto.Session{}, err
+			}
 			return proto.Session{}, refusePick(http.StatusBadRequest, err)
 		}
 	}

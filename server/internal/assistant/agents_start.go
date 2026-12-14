@@ -134,6 +134,11 @@ func (s *Service) AgentStartParams(ctx context.Context, p AgentStartParams) (map
 			if err := s.launcherScopeErr(ctx, p.MachineID, name); err != nil {
 				return nil, err // a provider out of this computer's scope (models_launchers_scope.go)
 			}
+			if own.model != "" && params["model"] == own.model {
+				if err := s.managedModelRefusal(ctx, name, own.model); err != nil {
+					return nil, err
+				}
+			}
 		}
 	}
 	delete(params, "launcher_default_effort")
