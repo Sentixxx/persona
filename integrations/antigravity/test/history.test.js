@@ -212,11 +212,11 @@ test('antigravity-desktop history includes hub-archived conversations with archi
   assert.equal(row.archived, true)
   assert.equal(row.title, 'Archived desktop chat')
   assert.equal(page.complete, true)
+  assert.ok(listCalls.includes(true), 'the history enrichment asks ListConversations with includeArchived:true')
   // A live refresh can finish after the history read; each request keeps its own archive option.
   const pushes = n.all('runtime.sessions').length
-  runtime.sessionsChanged(0)
+  await runtime.pushNow()
   await waitUntil('live refresh after history', () => n.all('runtime.sessions').length > pushes, 3000)
-  assert.ok(listCalls.includes(true), 'the history enrichment asks ListConversations with includeArchived:true')
   assert.equal(listCalls.at(-1), false, 'the subsequent live refresh still excludes archived conversations')
   // The live list still hides the archived conversation (its existing behavior is unchanged).
   const live = n.last('runtime.sessions')?.sessions ?? []
