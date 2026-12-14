@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -229,6 +231,57 @@ func TestIncompatibleLinkedMachineGetsUpdateOnConnect(t *testing.T) {
 
 // Redeploy over ssh writes to the file the node runs from and sends the guard that keeps personad in place only where
 // persona-node goes to a file that is not the device's own (bin/persona-node takes either program).
+func TestSSHUpdateRequestedReconnectHasNoBackoff(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	oldPoll := deployPoll
+	deployPoll = 20 * time.Millisecond
+	t.Cleanup(func() { deployPoll = oldPoll })
+	hubNodeBinary(t, runtime.GOOS, runtime.GOARCH, "hub-build")
+	home := t.TempDir()
+	binary := filepath.Join(home, ".persona", "bin", "personad")
+	copyFile(t, updatetest.VersionedProgram(t, "personad", runtime.GOOS, runtime.GOARCH, "old-build"), binary)
+	stub := "#!/bin/sh\nfor arg; do last=$arg; done\nHOME=" + shellQuote(home) + " exec /bin/sh -c \"$last\"\n"
+	if err := os.WriteFile(filepath.Join(home, "ssh"), []byte(stub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", home+string(os.PathListSeparator)+os.Getenv("PATH"))
+	devices := newTestDevices(t)
+	devices.cfg.HubVersion, devices.cfg.AutoUpdateNodes = "hub-build", false
+	machine := newMachine(devices, MachineConfig{ID: "box", Name: "box", Kind: "ssh", SSHHost: "box.invalid"})
+	machine.dialNode = func(ctx context.Context) (net.Conn, error) {
+		version, err := exec.CommandContext(ctx, binary, "version").Output()
+		if err != nil {
+			return nil, err
+		}
+		node := &buildNode{info: proto.NodeInfo{Hostname: "box", OS: runtime.GOOS, Arch: runtime.GOARCH, Version: strings.TrimSpace(string(version)),
+			Protocol: nodeproto.Version, ProtocolMin: nodeproto.MinVersion, Capabilities: nodeproto.Announced}}
+		return node.dial(ctx)
+	}
+	devices.addEntry(machine)
+	runMachine(t, machine)
+	eventually(t, 5*time.Second, "box connected", machine.reachable)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := devices.Redeploy(ctx, "box"); err != nil {
+		t.Fatal(err)
+	}
+	if version, err := exec.Command(binary, "version").Output(); err != nil || strings.TrimSpace(string(version)) != "hub-build" || !machine.reachable() {
+		t.Fatalf("updated node did not reconnect on the target build: %s, %v", version, err)
+	}
+	path := machine.activePath()
+	devices.fleet.mu.Lock()
+	health := *devices.fleet.healthLocked(path.key)
+	devices.fleet.mu.Unlock()
+	if health.fails != 0 || !health.failUntil.IsZero() || health.err != "" {
+		t.Fatalf("SSH update penalized its requested reconnect: %+v", health)
+	}
+	if chosen, wait := devices.choosePath(machine); chosen == nil || chosen.key != path.key || wait != 0 {
+		t.Fatalf("updated path is not immediately eligible: path=%v wait=%s", chosen, wait)
+	}
+}
+
 func TestSSHDeployTargetAndGuard(t *testing.T) {
 	calls := fakeSSH(t)
 	m := newMachine(newTestDevices(t), MachineConfig{ID: "box", Kind: "ssh", SSHHost: "box.invalid"})
