@@ -47,6 +47,25 @@ func wrapperHasOption(list, word string) bool {
 	return false
 }
 
+// isCommandLookupFlag reports whether a single short option word passed to POSIX
+// `command` (before `--`) enables lookup-only mode (`-v`/`-V`), optionally
+// bundled with `-p` (e.g. `-v`, `-V`, `-pv`, `-pV`, `-vp`, `-Vp`).
+func isCommandLookupFlag(word string) (lookup, valid bool) {
+	if !strings.HasPrefix(word, "-") || len(word) < 2 || strings.HasPrefix(word, "--") {
+		return false, false
+	}
+	for i := 1; i < len(word); i++ {
+		switch word[i] {
+		case 'p':
+		case 'v', 'V':
+			lookup = true
+		default:
+			return false, false
+		}
+	}
+	return lookup, true
+}
+
 // unwrapCommand returns a suffix of words, retaining its indexes for syntax metadata.
 func unwrapCommand(words []string) ([]string, bool) {
 	rest, parsed, _ := unwrapCommandRuntimeArgs(words)
@@ -64,9 +83,29 @@ func unwrapCommandRuntimeArgs(words []string) (rest []string, parsed, runtimeArg
 		}
 		runtimeArgs = runtimeArgs || name == "xargs"
 		words = words[1:]
-		// command's lookup mode prints names rather than invoking them.
-		if name == "command" && len(words) > 0 && (words[0] == "-v" || words[0] == "-V") {
-			return nil, true, runtimeArgs
+		// command's lookup mode (-v/-V, optionally combined with -p) prints names rather than invoking them.
+		if name == "command" {
+			lookup := false
+			for len(words) > 0 {
+				w := words[0]
+				if w == "--" {
+					words = words[1:]
+					break
+				}
+				if !strings.HasPrefix(w, "-") || w == "-" {
+					break
+				}
+				isLookup, valid := isCommandLookupFlag(w)
+				if !valid {
+					return words, false, runtimeArgs
+				}
+				lookup = lookup || isLookup
+				words = words[1:]
+			}
+			if lookup {
+				return nil, true, runtimeArgs
+			}
+			continue
 		}
 		for len(words) > 0 {
 			w := words[0]
