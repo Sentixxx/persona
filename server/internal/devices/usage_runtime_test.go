@@ -2,13 +2,70 @@ package devices
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+func TestUsageWindowsAnswerAttachesPerMachineAgyLaunchers(t *testing.T) {
+	now := time.Now()
+	reset := now.Add(48 * time.Hour)
+	wrapper := func(name string) string {
+		digest := sha256.Sum256([]byte(name))
+		return "agy-launcher:" + hex.EncodeToString(digest[:8])
+	}
+	sample := func(account, source string, used float64, names ...string) proto.UsageNodeAccount {
+		return proto.UsageNodeAccount{
+			UsageAccount: proto.UsageAccount{
+				Provider: "agy", Name: "Antigravity", AccountLabel: account, SampledAt: now,
+				MachineLaunchers: map[string][]string{"forged": {"agy"}},
+				Windows:          []proto.UsageWindow{{Label: "7d", WindowMinutes: 10080, UsedPercent: used, ResetsAt: &reset, Model: "Gemini Models"}},
+			},
+			SourceKey: source, AccountKey: account, Launchers: names,
+		}
+	}
+	rows := []proto.UsageNodeAccount{
+		sample("acct-a", "runtime:agy:acct-a", 35),
+		sample("acct-a", wrapper("agy-acct-a"), 35, "agy-acct-a", "agy-acct-a"),
+		sample("acct-b", wrapper("agy-acct-b"), 99, "agy-acct-b"),
+		sample("legacy", wrapper("agy-old"), 50),
+		sample("unverified", wrapper("agy-unknown"), 51, "agy-acct-b"),
+		sample("codex", "runtime:agy", 40, "agy"),
+	}
+	rows[5].Provider = "codex"
+	source := func(id string, samples []proto.UsageNodeAccount) usageSource {
+		return usageSource{id: id, name: "Computer", online: true, ask: func(context.Context) (proto.UsageSnapshot, error) {
+			return proto.UsageSnapshot{Enabled: true, Accounts: samples}, nil
+		}}
+	}
+	hub := &usageWindowsHub{}
+	accounts := hub.poll(t.Context(), []usageSource{source("box1", rows), source("box2", []proto.UsageNodeAccount{
+		sample("acct-b", "runtime:agy:acct-b", 99),
+	})}, now)
+	got := usageWindowsAnswer(accounts, nil, now)["accounts"].([]proto.UsageAccount)
+	if len(got) != 5 {
+		t.Fatalf("accounts len = %d, want 5: %+v", len(got), got)
+	}
+	expected := map[string]map[string][]string{
+		"acct-a": {"box1": {"agy", "agy-acct-a"}},
+		"acct-b": {"box1": {"agy-acct-b"}, "box2": {"agy"}},
+	}
+	for _, account := range got {
+		if !reflect.DeepEqual(account.MachineLaunchers, expected[account.AccountLabel]) {
+			t.Fatalf("unexpected launchers for %s: %#v", account.AccountLabel, account.MachineLaunchers)
+		}
+		delete(expected, account.AccountLabel)
+	}
+	if len(expected) != 0 || !reflect.DeepEqual(rows[0].MachineLaunchers, map[string][]string{"forged": {"agy"}}) {
+		t.Fatalf("missing bindings or mutated cache: %v, %v", expected, rows[0].MachineLaunchers)
+	}
+}
 
 type runtimeUsageStore struct {
 	*usageMemStore

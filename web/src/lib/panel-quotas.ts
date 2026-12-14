@@ -1,40 +1,101 @@
 // Quota answers for the unified model panel's rail (SessionModelPanel, AssistantModelPanel): each provider's gateway
 // quota from GET /api/v1/launchers/{name}/quota, falling back to the live local subscription window (useUsageWindows)
-// for plain local `codex` / `claude` launchers so the rail matches the sidebar's subscription bars.
+// for plain local `codex` / `claude` / `agy` launchers so the rail matches the sidebar's subscription bars.
 import { useEffect, useMemo, useState } from "react";
 import { api, enc, pastHub } from "./api";
 import type { LauncherQuotaAnswer } from "./quota";
 import { useStore } from "./store";
-import { liveAccounts, useUsageWindows, type UsageAccount } from "./usage-windows";
+import { canonicalUsageProvider, liveAccounts, tightestRemaining, useUsageWindows, type UsageAccount, type UsageWindow } from "./usage-windows";
 
 export interface QuotaLauncher {
   name: string;
   agent?: string;
   agent_type?: string;
   base_url?: string;
+  /** Where the launcher comes from ("zshrc" | "path" | "persona" | "builtin" | "orca" | "external" | …). */
+  source?: string;
 }
 
-/** Provider name for matching a local subscription account ("codex" | "claude"), matching unconnectedUsageProviders. */
+export function quotaFetchSkipped(name: string, launcher?: QuotaLauncher | null): boolean {
+  if (launcher?.base_url) return false;
+  return canonicalLocalProvider(localLauncherProvider(name, launcher ?? undefined)) === "antigravity"
+    || ["agy", "agy-remote", "antigravity-desktop"].includes(launcher?.source ?? "");
+}
+
+/** Provider name for matching a local subscription account ("codex" | "claude" | "agy" | "antigravity"), matching unconnectedUsageProviders. */
 export function localLauncherProvider(id: string, launcher?: QuotaLauncher): string {
   return (launcher?.agent_type || launcher?.agent || id).toLowerCase();
 }
 
-/** Converts an unambiguous live local subscription account for `provider` ("codex" | "claude") on `machineName` into a
- *  `LauncherQuotaAnswer` for the model panel rail. Never guesses when multiple local accounts match. */
-export function localSubscriptionQuota(accounts: readonly UsageAccount[], provider: string, machineName?: string): LauncherQuotaAnswer | undefined {
-  if (provider !== "codex" && provider !== "claude") return undefined;
-  const matched = accounts.filter(
-    (a) => a.local && !a.stale && a.provider === provider && (!machineName || !a.machines?.length || a.machines.includes(machineName)),
-  );
+const WEEKLY_LABEL_RE = /^(?:7d|1w)$|week|周|週/i;
+
+function canonicalLocalProvider(provider: string): string {
+  const canonical = canonicalUsageProvider(provider);
+  return canonical === "antigravity-desktop" ? "antigravity" : canonical;
+}
+
+function selectLocalWindows(windows: readonly UsageWindow[]): readonly UsageWindow[] {
+  const plan = windows.filter((w) => !w.model?.trim());
+  if (plan.length) return plan;
+  const byModel = new Map<string, UsageWindow[]>();
+  for (const w of windows) {
+    const key = w.model!.trim().toLowerCase();
+    const list = byModel.get(key);
+    if (list) list.push(w);
+    else byModel.set(key, [w]);
+  }
+  let bestPool: UsageWindow[] | undefined;
+  let bestTight: ReturnType<typeof tightestRemaining> | undefined;
+  let bestWeekly = false;
+  for (const pool of byModel.values()) {
+    const tight = tightestRemaining({ windows: pool });
+    const hasWeekly = pool.some((w) => WEEKLY_LABEL_RE.test(w.label.trim()));
+    if (
+      !bestPool ||
+      tight.headroom > bestTight!.headroom ||
+      (tight.headroom === bestTight!.headroom &&
+        (tight.remaining > bestTight!.remaining ||
+          (tight.remaining === bestTight!.remaining &&
+            ((!tight.paused && bestTight!.paused) ||
+              (tight.paused === bestTight!.paused && hasWeekly && !bestWeekly)))))
+    ) {
+      bestPool = pool;
+      bestTight = tight;
+      bestWeekly = hasWeekly;
+    }
+  }
+  return bestPool ?? [];
+}
+
+/** Converts an unambiguous live local subscription account for `provider` ("codex" | "claude" | "antigravity") on
+ *  `machineName` into a `LauncherQuotaAnswer` for the model panel rail. When `options` supplies `(machineId, launcherName)`
+ *  and accounts advertise server-owned `machine_launchers` bindings, prefers an unambiguous launcher binding before
+ *  falling back to the single-account rule. Never guesses when multiple local accounts match. */
+export function localSubscriptionQuota(
+  accounts: readonly UsageAccount[],
+  provider: string,
+  machineName?: string,
+  options?: { machineId?: string; launcherName?: string },
+): LauncherQuotaAnswer | undefined {
+  const canonical = canonicalLocalProvider(provider);
+  if (canonical !== "codex" && canonical !== "claude" && canonical !== "antigravity") return undefined;
+  const live = accounts.filter((a) => a.local && !a.stale && canonicalUsageProvider(a.provider) === canonical);
+  const machineId = options?.machineId?.trim();
+  const launcherName = options?.launcherName?.trim();
+  const bound = machineId && launcherName
+    ? live.filter((a) => a.machine_launchers?.[machineId]?.includes(launcherName))
+    : [];
+  const hasBindings = machineId && launcherName && live.some((account) => account.machine_launchers && Object.keys(account.machine_launchers).length > 0);
+  const matched = hasBindings
+    ? bound
+    : live.filter((a) => !machineName || !a.machines?.length || a.machines.includes(machineName));
   if (matched.length !== 1) return undefined;
   const acct = matched[0];
-  const budget = acct.windows
-    .filter((w) => !w.model)
-    .map((w) => ({
-      label: w.label,
-      used_ratio: Math.min(Math.max(w.used_percent, 0), 100) / 100,
-      resets_at: w.resets_at,
-    }));
+  const budget = (canonical === "antigravity" ? selectLocalWindows(acct.windows) : acct.windows.filter((window) => !window.model)).map((w) => ({
+    label: w.label,
+    used_ratio: Math.min(Math.max(w.used_percent, 0), 100) / 100,
+    resets_at: w.resets_at,
+  }));
   if (!budget.length) return undefined;
   return {
     checked_at: acct.sampled_at,
@@ -50,7 +111,8 @@ export function usePanelQuotas(mid: string, providers: readonly { id: string }[]
   const [fetched, setFetched] = useState<Readonly<Record<string, LauncherQuotaAnswer>>>({});
   const usage = useUsageWindows();
   const machineName = useStore((s) => s.machines.find((m) => m.id === mid)?.name);
-  const providerIDs = JSON.stringify(providers.map((p) => p.id));
+  const providerIDs = JSON.stringify(providers.map((provider) => provider.id)
+    .filter((name) => !quotaFetchSkipped(name, launchers?.find((launcher) => launcher.name === name))));
 
   useEffect(() => {
     if (!mid) return;
@@ -75,12 +137,12 @@ export function usePanelQuotas(mid: string, providers: readonly { id: string }[]
     if (!live.length) return fetched;
     const out: Record<string, LauncherQuotaAnswer> = { ...fetched };
     for (const { id } of providers) {
-      if (out[id]?.quota) continue;
+      if (!id || out[id]?.quota) continue;
       const l = launchers?.find((x) => x.name === id);
       if (l?.base_url) continue;
-      const local = localSubscriptionQuota(live, localLauncherProvider(id, l), machineName);
+      const local = localSubscriptionQuota(live, localLauncherProvider(id, l), machineName, { machineId: mid, launcherName: id });
       if (local) out[id] = local;
     }
     return out;
-  }, [fetched, usage, providers, launchers, machineName]);
+  }, [fetched, usage, providers, launchers, machineName, mid]);
 }

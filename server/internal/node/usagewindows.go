@@ -168,6 +168,7 @@ func (n *Node) usageSnapshot() proto.UsageSnapshot {
 		view := maps.Clone(st.accounts)
 		at := st.at
 		st.mu.Unlock()
+		n.backfillAgyWrapperLaunchers(view)
 		return formatUsageSnapshot(view, at)
 	}
 	gen := st.scanGen
@@ -194,6 +195,7 @@ func (n *Node) usageSnapshot() proto.UsageSnapshot {
 	if scanned {
 		n.persistUsageWindows()
 	}
+	n.backfillAgyWrapperLaunchers(view)
 	return formatUsageSnapshot(view, at)
 }
 
@@ -248,6 +250,9 @@ func mergeUsage(kept, found map[string]proto.UsageNodeAccount, now time.Time) ma
 				a.Name = claudeAccountName(previous.Plan)
 			}
 		}
+		if len(a.Launchers) == 0 && len(previous.Launchers) > 0 && a.AccountKey == previous.AccountKey {
+			a.Launchers = previous.Launchers
+		}
 		out[k] = a
 	}
 	carryClaudeCLIPlansToStatus(out)
@@ -298,6 +303,7 @@ func (n *Node) runtimeUsageWindows(h *runtimeConn, params json.RawMessage, now t
 		windows = append(windows, w)
 	}
 	a.ReadingSource = "" // A runtime event is independent of this node's rollout reader.
+	a.MachineLaunchers = nil
 	a.Windows = liveWindows(windows, now)
 	a.SampledAt = a.SampledAt.UTC()
 	inferredLocally := enrichLegacyAgyUsage(&a, &accountKey, now)

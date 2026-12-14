@@ -134,7 +134,7 @@ func (n *Node) collectAgyWrapperUsage(
 		if l.Source == "path" {
 			target.path = scripts[l.Name]
 		}
-		sourceKey := agyUsagePrefix + codexUsageKey(target.name)[:16]
+		sourceKey := agyLauncherUsageSource(target.name)
 		if _, seen := allWrappers[sourceKey]; seen {
 			continue
 		}
@@ -175,7 +175,7 @@ func (n *Node) collectAgyWrapperUsage(
 				}
 				mu.Lock()
 				defer mu.Unlock()
-				sourceKey := agyUsagePrefix + codexUsageKey(target.name)[:16]
+				sourceKey := agyLauncherUsageSource(target.name)
 				if probeCtx.Err() != nil || len(account.Windows) == 0 {
 					agyWrapperState.invalidateIdentity(agyWrapperStateKey(target))
 					updates[target.name] = agyUsageProbe{next: started.Add(agyUsageErrorBackoff), failed: true}
@@ -186,6 +186,7 @@ func (n *Node) collectAgyWrapperUsage(
 				updates[target.name] = agyUsageProbe{next: started.Add(agyUsageMinInterval)}
 				delete(failedSources, sourceKey)
 				account.SourceKey = sourceKey
+				account.Launchers = []string{target.name}
 				found[sourceKey] = account
 				return nil
 			})
@@ -344,8 +345,75 @@ func replaceSingleAgyRuntimeUsage(accounts map[string]proto.UsageNodeAccount, ba
 	return true
 }
 
+func agyLauncherUsageSource(name string) string {
+	return agyUsagePrefix + codexUsageKey(name)[:16]
+}
+
+func isBuiltinAgyRuntimeSource(source string) bool {
+	return source == "runtime:"+agyRuntimeID || strings.HasPrefix(source, "runtime:"+agyRuntimeID+":")
+}
+
+func mergeUsageLaunchers(existing, extra []string) []string {
+	var out []string
+	add := func(items []string) {
+		for _, raw := range items {
+			name := strings.TrimSpace(raw)
+			if name != "" && !slices.Contains(out, name) {
+				out = append(out, name)
+			}
+		}
+	}
+	add(existing)
+	add(extra)
+	slices.Sort(out)
+	return out
+}
+
+func agySampleLaunchers(source string, account proto.UsageNodeAccount) []string {
+	if isBuiltinAgyRuntimeSource(source) && (source == "runtime:agy" || source == "runtime:agy:"+account.AccountKey) {
+		return []string{agyAgent}
+	}
+	for _, launcher := range account.Launchers {
+		if launcher != "" && agyLauncherUsageSource(launcher) == source {
+			return []string{launcher}
+		}
+	}
+	return nil
+}
+
+func (n *Node) backfillAgyWrapperLaunchers(view map[string]proto.UsageNodeAccount) {
+	need := false
+	for source, account := range view {
+		if strings.HasPrefix(source, agyUsagePrefix) && len(account.Launchers) == 0 {
+			need = true
+			break
+		}
+	}
+	if !need {
+		return
+	}
+	bySource := make(map[string]string)
+	for _, l := range n.cachedLaunchers() {
+		if !isAgyWrapperLauncher(l) {
+			continue
+		}
+		source := agyLauncherUsageSource(l.Name)
+		if _, exists := bySource[source]; !exists {
+			bySource[source] = l.Name
+		}
+	}
+	for source, account := range view {
+		if strings.HasPrefix(source, agyUsagePrefix) && len(account.Launchers) == 0 {
+			if name := bySource[source]; name != "" {
+				account.Launchers = []string{name}
+				view[source] = account
+			}
+		}
+	}
+}
+
 // dedupeAgyUsage keeps the newest sample per account, using an unambiguous email when a key is missing.
-// A tied runtime sample wins.
+// A tied runtime sample wins. Launchers from deduplicated sources are preserved on the surviving sample.
 func dedupeAgyUsage(accounts map[string]proto.UsageNodeAccount) {
 	isAgySample := func(source string, account proto.UsageNodeAccount) bool {
 		return isAgyUsageProvider(account.Provider) &&
@@ -370,6 +438,8 @@ func dedupeAgyUsage(accounts map[string]proto.UsageNodeAccount) {
 		if !isAgySample(source, account) {
 			continue
 		}
+		account.Launchers = agySampleLaunchers(source, account)
+		accounts[source] = account
 		group := "key:" + account.AccountKey
 		if account.AccountKey == "" {
 			email := agyUsageEmail(agyUsageLabel(account.UsageAccount))
@@ -390,11 +460,17 @@ func dedupeAgyUsage(accounts map[string]proto.UsageNodeAccount) {
 			latest[group] = source
 			continue
 		}
-		order := account.SampledAt.Compare(accounts[previous].SampledAt)
+		prevAccount := accounts[previous]
+		mergedLaunchers := mergeUsageLaunchers(account.Launchers, prevAccount.Launchers)
+		order := account.SampledAt.Compare(prevAccount.SampledAt)
 		if order > 0 || order == 0 && source > previous {
+			account.Launchers = mergedLaunchers
+			accounts[source] = account
 			delete(accounts, previous)
 			latest[group] = source
 		} else {
+			prevAccount.Launchers = mergedLaunchers
+			accounts[previous] = prevAccount
 			delete(accounts, source)
 		}
 	}

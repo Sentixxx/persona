@@ -204,6 +204,10 @@ func (u *usageWindowsHub) refresh(ctx context.Context, sources []usageSource, no
 			acct := sample.UsageAccount
 			// what a node says of where it came from is not taken: it is this machine, by the name it has now
 			acct.Local, acct.Machines, acct.MachineIDs, acct.Sources, acct.Problem, acct.Ref = true, []string{name}, []wireids.MachineID{wireids.MachineID(id)}, nil, "", ""
+			acct.MachineLaunchers = nil
+			if names := verifiedAgyLaunchers(sample); len(names) != 0 {
+				acct.MachineLaunchers = map[string][]string{id: names}
+			}
 			acct.Origin = id + "/" + strconv.Itoa(n)
 			acct.CodexAccountKey = sample.AccountKey
 			if acct.Provider == "claude" {
@@ -549,6 +553,9 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 				acct.Name = m.Name
 			}
 			acct.Local = acct.Local || m.Local
+			if m.Local && provider == antigravityUsageProvider {
+				acct.MachineLaunchers = mergeMachineLaunchers(acct.MachineLaunchers, m.MachineLaunchers)
+			}
 			sources = append(sources, m.Sources...)
 			machines = append(machines, m.Machines...)
 			if len(m.MachineIDs) > 0 {
@@ -1321,6 +1328,47 @@ func (d *Devices) usageWindowRoutes(api *http.ServeMux) {
 		hidden := d.usageGW.config().HiddenProviders
 		writeJSON(w, usageWindowsAnswer(hideUsageProviders(d.usageWin.read(r.Context(), d.usageSources(), now), hidden), hidden, now))
 	})
+}
+
+func verifiedAgyLaunchers(sample proto.UsageNodeAccount) []string {
+	if canonicalUsageProvider(sample.Provider) != antigravityUsageProvider {
+		return nil
+	}
+	builtin := sample.SourceKey == "runtime:agy" || (sample.AccountKey != "" && sample.SourceKey == "runtime:agy:"+sample.AccountKey)
+	verified := builtin
+	var names []string
+	if builtin {
+		names = append(names, "agy")
+	}
+	for _, name := range sample.Launchers {
+		name = strings.TrimSpace(name)
+		if name == "" || len(name) > 128 || strings.ContainsAny(name, "\r\n\x00") {
+			continue
+		}
+		digest := sha256.Sum256([]byte(name))
+		if sample.SourceKey == "agy-launcher:"+hex.EncodeToString(digest[:8]) {
+			verified = true
+		}
+		names = append(names, name)
+	}
+	if !verified {
+		return nil
+	}
+	return uniqueSorted(names)
+}
+
+func mergeMachineLaunchers(current, extra map[string][]string) map[string][]string {
+	if len(extra) == 0 {
+		return current
+	}
+	result := make(map[string][]string, len(current)+len(extra))
+	for machine, names := range current {
+		result[machine] = names
+	}
+	for machine, names := range extra {
+		result[machine] = uniqueSorted(slices.Concat(result[machine], names))
+	}
+	return result
 }
 
 func usageDetailsEmail(account proto.UsageAccount) string {
