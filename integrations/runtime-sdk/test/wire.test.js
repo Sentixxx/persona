@@ -257,3 +257,65 @@ test('call() clamps timeoutMs to 32-bit signed max without overflowing and still
     process.off('warning', onWarning)
   }
 })
+
+test('sync socket.write throw in call() closes peer, fails sibling pending calls, and aborts running handlers', async () => {
+  const sock = fakeSocket()
+  let writes = 0
+  const origWrite = sock.write.bind(sock)
+  sock.write = (line) => {
+    writes++
+    if (writes === 1) return origWrite(line)
+    throw new Error('broken pipe')
+  }
+  let abortedReason
+  const peer = new Peer(sock, {
+    onRequest: (_method, _params, signal) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => {
+        abortedReason = signal.reason
+        reject(signal.reason)
+      }, { once: true })
+    }),
+  })
+  // Start an in-flight incoming request so peer.running is populated.
+  sock.emit('data', JSON.stringify({ id: 'r1', method: 'slow.op', params: {} }) + '\n')
+  const sibling = peer.call('session.first', {}, { timeoutMs: 10_000 })
+  const failing = peer.call('session.second', {}, { timeoutMs: 10_000 })
+
+  await assert.rejects(failing, (err) => err instanceof RpcError && err.code === 'closed' && /broken pipe/.test(err.message))
+  await assert.rejects(sibling, (err) => err instanceof RpcError && err.code === 'closed' && /broken pipe/.test(err.message))
+  assert.equal(peer.closed, true)
+  assert.equal(sock.destroyed, true)
+  assert.equal(peer.pending.size, 0)
+  assert.equal(peer.running.size, 0)
+  assert.ok(abortedReason instanceof RpcError && abortedReason.code === 'closed')
+  assert.match((await peer.done).message, /broken pipe/)
+})
+
+test('sync socket.write throw in handle() closes peer without unhandledRejection', async (t) => {
+  const unhandled = []
+  const onUnhandled = (err) => unhandled.push(err)
+  process.on('unhandledRejection', onUnhandled)
+  t.after(() => process.off('unhandledRejection', onUnhandled))
+
+  const sock = fakeSocket()
+  sock.write = () => { throw new Error('EPIPE on reply') }
+  const peer = new Peer(sock, { onRequest: async () => ({ ok: true }) })
+  sock.emit('data', JSON.stringify({ id: 'h1', method: 'ping', params: {} }) + '\n')
+
+  const err = await peer.done
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(peer.closed, true)
+  assert.equal(sock.destroyed, true)
+  assert.match(err.message, /EPIPE on reply/)
+  assert.deepEqual(unhandled, [])
+})
+
+test('sync socket.write throw in notify() returns false and closes peer', async () => {
+  const sock = fakeSocket()
+  sock.write = () => { throw new Error('EPIPE on notify') }
+  const peer = new Peer(sock)
+  assert.equal(peer.notify('session.update', { ok: true }), false)
+  assert.equal(peer.closed, true)
+  assert.equal(sock.destroyed, true)
+  assert.match((await peer.done).message, /EPIPE on notify/)
+})
