@@ -79,9 +79,10 @@ type deployProbe struct {
 	hubBuild func(ctx context.Context) (version, commit string, err error)
 	forge    prForge
 
-	mu    sync.Mutex
-	cache map[string]deployCached // by PR URL + hub commit
-	seen  map[string]prSeen       // by todo id: when sweepPRs last checked an open to-do's PR (memory only)
+	mu      sync.Mutex
+	cache   map[string]deployCached // by PR URL + hub commit
+	seen    map[string]prSeen       // by todo id: when sweepPRs last checked an open to-do's PR (memory only)
+	polling map[prStatusPoll]bool
 	// githubDown: GitHub failed to answer until then (a hub that cannot reach it waits on no timeouts meanwhile).
 	githubDown    time.Time
 	githubFailure error

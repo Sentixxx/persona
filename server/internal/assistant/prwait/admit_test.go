@@ -1,0 +1,91 @@
+package prwait
+
+import (
+	"context"
+	"errors"
+	"testing"
+)
+
+func TestAdmitDraftReviewRefused(t *testing.T) {
+	d := Admit(Fact{Available: true, State: "open", Draft: true}, "merge_review", "")
+	if d.Refuse == "" {
+		t.Fatal("draft merge_review must be refused")
+	}
+	d = Admit(Fact{Available: true, State: "open", Draft: true}, "external_event", "terminal_or_review")
+	if d.Refuse == "" {
+		t.Fatal("draft terminal_or_review must be refused")
+	}
+}
+
+func TestAdmitDraftTerminalWarnsOnly(t *testing.T) {
+	d := Admit(Fact{Available: true, State: "open", Draft: true}, "external_event", "terminal")
+	if d.Refuse != "" || d.Warn == "" {
+		t.Fatalf("draft terminal should warn, got %+v", d)
+	}
+}
+
+func TestAdmitClosedUnmergedRefused(t *testing.T) {
+	for _, event := range []string{"merged", "terminal", "terminal_or_review"} {
+		d := Admit(Fact{Available: true, State: "closed", Draft: false}, "external_event", event)
+		if d.Refuse == "" {
+			t.Fatalf("closed-unmerged with event %s must be refused", event)
+		}
+	}
+	d := Admit(Fact{Available: true, State: "closed", Merged: false}, "merge_review", "")
+	if d.Refuse == "" {
+		t.Fatal("closed-unmerged merge_review must be refused")
+	}
+}
+
+func TestAdmitMergedRefusedForFutureEvent(t *testing.T) {
+	d := Admit(Fact{Available: true, State: "merged", Merged: true}, "external_event", "merged")
+	if d.Refuse == "" {
+		t.Fatal("already merged PR must not register a future merged wait")
+	}
+}
+
+func TestAdmitOpenReadyAllowed(t *testing.T) {
+	for _, tc := range []struct {
+		kind, event string
+	}{
+		{"merge_review", ""},
+		{"external_event", "terminal"},
+		{"external_event", "merged"},
+		{"external_event", "terminal_or_review"},
+	} {
+		d := Admit(Fact{Available: true, State: "open"}, tc.kind, tc.event)
+		if d.Refuse != "" || d.Warn != "" {
+			t.Fatalf("open ready %s/%s rejected: %+v", tc.kind, tc.event, d)
+		}
+	}
+}
+
+func TestAdmitUnknownFactsNeverRefuse(t *testing.T) {
+	d := Admit(Fact{Available: false}, "merge_review", "")
+	if d.Refuse != "" || d.Warn != "" {
+		t.Fatalf("unknown facts must defer to observation: %+v", d)
+	}
+}
+
+func TestParseGitHubPR(t *testing.T) {
+	repo, n, ok := ParseGitHubPR("https://github.com/nwverse/persona/pull/29997/files")
+	if !ok || repo != "nwverse/persona" || n != 29997 {
+		t.Fatalf("ref = %q %d %v", repo, n, ok)
+	}
+	if _, _, ok := ParseGitHubPR("https://example.com/team/project/merge_requests/42"); ok {
+		t.Fatal("non-/pull/ URL should not parse")
+	}
+}
+
+func TestCheckFetchErrorDefers(t *testing.T) {
+	d := Check(context.Background(), Binding{URL: "https://github.com/o/r/pull/1", Kind: "merge_review"},
+		func(context.Context, string, int) (Status, error) { return Status{}, errors.New("offline") })
+	if d.Refuse != "" {
+		t.Fatalf("fetch error must defer, got %q", d.Refuse)
+	}
+	d = Check(context.Background(), Binding{URL: "https://github.com/o/r/pull/1", Kind: "merge_review"},
+		func(context.Context, string, int) (Status, error) { return Status{State: "open", Draft: true}, nil })
+	if d.Refuse == "" {
+		t.Fatal("draft review should refuse")
+	}
+}

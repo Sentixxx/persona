@@ -441,12 +441,19 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	}
 	var target parkTarget
 	var mrTimedRecheck bool
+	var prAdmissionWarn string
 	if verdict == reviewParked {
 		if evidence := park.Evidence; evidence != nil && evidence.PREvent != "" && bareMergeRequestURL(evidence.URL) {
 			evidence.PREvent, mrTimedRecheck = "", true
 		}
 		if err := s.verifyParkInteraction(ctx, t, self, park.Evidence); err != nil {
 			return "", err
+		}
+		if t.Supervision.parking() == nil {
+			prAdmissionWarn, err = s.admitPRWait(ctx, t.ID, park.Evidence)
+			if err != nil {
+				return "", err
+			}
 		}
 		target, err = s.resolveParkTarget(ctx, t, park.Evidence)
 		if err != nil {
@@ -1039,6 +1046,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		ans := parkedAnswerForPolicy(t.ID, park, s.location(ctx), modelLed)
 		if mrTimedRecheck {
 			ans += " The provider has no source for the requested MR event. A timed recheck is registered for the deadline above."
+		}
+		if prAdmissionWarn != "" {
+			ans += " " + prAdmissionWarn
 		}
 		if modelLed && park.Count > maxReparks {
 			left := max(0, 1+reparkLimitForPolicy(true)-park.Count)

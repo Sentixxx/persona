@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/prwait"
 )
 
 const (
@@ -17,6 +19,32 @@ const (
 
 func externalPREvent(event string) bool {
 	return event == prEventMerged || event == prEventTerminal || event == prEventTerminalOrReview
+}
+
+func (s *Service) admitPRWait(ctx context.Context, todoID string, evidence *ParkEvidence) (string, error) {
+	if evidence == nil || evidence.Kind != "merge_review" && !externalPREvent(evidence.PREvent) {
+		return "", nil
+	}
+	forge, ok := s.forge().(prStatusForge)
+	if !ok {
+		return "", nil
+	}
+	binding := prwait.Binding{URL: githubParkPRURL(evidence.URL), Kind: evidence.Kind, PREvent: evidence.PREvent}
+	s.deploy.mu.Lock()
+	polling := s.deploy.polling[prStatusPoll{todoID: todoID, url: binding.URL}]
+	s.deploy.mu.Unlock()
+	if polling {
+		return "", nil
+	}
+	decision := prwait.Check(ctx, binding, func(ctx context.Context, repo string, number int) (prwait.Status, error) {
+		status, err := forge.PRStatus(ctx, repo, number)
+		if err != nil {
+			s.logf("PR wait admission: %s#%d status unavailable: %v", repo, number, err)
+			return prwait.Status{}, err
+		}
+		return prwait.Status{State: status.State, Draft: status.Draft}, nil
+	})
+	return decision.Warn, prwait.RefusalError(decision)
 }
 
 func githubParkPRURL(raw string) string {

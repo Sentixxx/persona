@@ -73,6 +73,11 @@ type prStatusForge interface {
 	PRStatus(context.Context, string, int) (TodoPRStatus, error)
 }
 
+type prStatusPoll struct {
+	todoID string
+	url    string
+}
+
 // prFeedback is an observation for the routing pass. It stays out of persisted PR status and park evidence.
 type prFeedback struct {
 	pullPath      string
@@ -611,13 +616,18 @@ func (s *Service) sweepPRStatuses(ctx context.Context, now time.Time) {
 			if url != t.PRURL {
 				key = t.ID + "|" + url
 			}
+			poll := prStatusPoll{todoID: t.ID, url: triageNormalizePRURL(url)}
 			p := &s.deploy
 			p.mu.Lock()
 			last := p.seen[key]
-			if last.statusPR == url && now.Sub(last.statusAt) < deployRecheck {
+			if p.polling[poll] || last.statusPR == url && now.Sub(last.statusAt) < deployRecheck {
 				p.mu.Unlock()
 				continue
 			}
+			if p.polling == nil {
+				p.polling = make(map[prStatusPoll]bool)
+			}
+			p.polling[poll] = true
 			if p.seen == nil || len(p.seen) > 2000 {
 				p.seen = map[string]prSeen{}
 			}
@@ -638,6 +648,9 @@ func (s *Service) sweepPRStatuses(ctx context.Context, now time.Time) {
 					status, err = f.PRStatus(ctx, m[1], number)
 				}
 			}
+			p.mu.Lock()
+			delete(p.polling, poll)
+			p.mu.Unlock()
 			if err != nil {
 				s.logf("task %s: PR status: %v", t.ID, err)
 				continue
