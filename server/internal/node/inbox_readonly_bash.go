@@ -3006,7 +3006,7 @@ func inboxCheckGitBranch(args []string) bool {
 				"--merged", "--no-merged":
 			case "--contains", "--no-contains", "--points-at", "--sort", "--format":
 				if !inline {
-					if i+1 >= len(args) {
+					if i+1 >= len(args) || (key != "--sort" && key != "--format" && strings.HasPrefix(args[i+1], "-")) {
 						return false
 					}
 					i++
@@ -3057,7 +3057,7 @@ func inboxCheckGitTag(args []string) bool {
 			case "--color", "--no-color", "--column", "--no-column", "--ignore-case", "--merged", "--no-merged":
 			case "--sort", "--format", "--contains", "--no-contains", "--points-at":
 				if !inline {
-					if i+1 >= len(args) {
+					if i+1 >= len(args) || (key != "--sort" && key != "--format" && strings.HasPrefix(args[i+1], "-")) {
 						return false
 					}
 					i++
@@ -3075,6 +3075,11 @@ func inboxCheckGitTag(args []string) bool {
 					hasList = true
 				case 'i':
 				case 'n':
+					for digit := j + 1; digit < len(arg); digit++ {
+						if arg[digit] < '0' || arg[digit] > '9' {
+							return false
+						}
+					}
 					j = len(arg) // optional line count -n1
 				default:
 					return false
