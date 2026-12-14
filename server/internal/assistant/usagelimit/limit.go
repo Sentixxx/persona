@@ -24,6 +24,11 @@ func Waiting(sess proto.Session, now time.Time) bool {
 	return ok && now.Before(reset.Add(ResumeGrace))
 }
 
+func RefusedWithoutWork(sess proto.Session) bool {
+	return sess.TurnErrorKind == proto.TurnErrorUsageLimit && sess.TurnError != "" &&
+		!sess.TurnErrorAfterWork && !sess.TurnErrorResumes
+}
+
 func TakenUp(sess proto.Session, now time.Time) bool {
 	if sess.TurnError != "" && sess.TurnErrorKind == proto.TurnErrorUsageLimit && sess.TurnErrorResumes {
 		reset, ok := Reset(sess)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/usagelimit"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -95,9 +96,12 @@ func (s *Service) scheduledLimitRetryDue(ctx context.Context, w delayedWait) (Ta
 		return Task{}, false, err
 	}
 	// The conversation may have gone on during the long wait. Replaying the task then could repeat work it already did.
-	if res.OK && (res.Session.Status == proto.StatusWorking || !sameTurn(res.Session, retry.LimitTurn)) {
-		s.logf("task %s run %s: its conversation went on before retry: not retried", failed.RefID, failed.ID)
-		return Task{}, false, nil
+	if res.OK {
+		decorateLimit(&res.Session)
+		if res.Session.Status == proto.StatusWorking || !sameTurn(res.Session, retry.LimitTurn) && !usagelimit.RefusedWithoutWork(res.Session) {
+			s.logf("task %s run %s: its conversation went on before retry: not retried", failed.RefID, failed.ID)
+			return Task{}, false, nil
+		}
 	}
 	// An overdue wait can be restored before the first work tick has loaded the conversation's pending wake.
 	if !s.loadWork(rctx) {

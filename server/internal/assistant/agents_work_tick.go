@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/nodegraph"
-	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/assistant/task/links/linksstore"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/nodegraph"
+	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -132,8 +132,17 @@ func (s *Service) wakeWaitersOn(machine, sid string) {
 	}
 }
 
+func ownerQueuedInput(session proto.Session) bool {
+	return len(session.Queued) != 0 && int(session.QueuedRelayed) != len(session.Queued)
+}
+
+func mechanicalWakeSurvivesIdle(work proto.WorkState, protectedQuota, openTodo bool) bool {
+	quota := work.ResetsAt != nil && !work.ResetsAt.IsZero()
+	return quota && protectedQuota || openTodo && (work.On == proto.WaitTransient || quota)
+}
+
 // workGuard: the manager may act on e now — the session is still stopped on the same turn, nothing pending or queued,
-// not looked at in herdr (apart from an open task's mechanical transient retry), its machine up, and its todo not
+// not looked at in herdr (apart from mechanical retries), its machine up, and its todo not
 // completed. ownCard: the manager's card for it may be pending.
 func (s *Service) workGuard(v *workView, e db.SessionWork, ownCard bool) (proto.Session, string) {
 	if d, ok := v.device(e.MachineID); !ok || !d.Reachable {
@@ -171,19 +180,18 @@ func (s *Service) workGuard(v *workView, e db.SessionWork, ownCard bool) (proto.
 	case c.Status == proto.StatusWorking || !sameTurn(c, e.TurnAt):
 		return c, "moved on"
 	case c.Status == proto.StatusIdle:
-		// Herdr also reports an open task Agent idle after passively observing its failed turn. That is not the owner
-		// taking over, so only the mechanical transient retry survives; every other wake still yields to being seen.
-		if e.Work.On != proto.WaitTransient {
-			return c, "looked at in herdr"
-		}
-		if _, open := s.openTodoOfAgent(e.MachineID, e.SessionID); !open {
+		_, open := s.openTodoOfAgent(e.MachineID, e.SessionID)
+		protected := e.Work.ResetsAt != nil && s.protectedQuotaWait(v.ctx, e.MachineID, c)
+		if !mechanicalWakeSurvivesIdle(e.Work, protected, open) {
 			return c, "looked at in herdr"
 		}
 	case c.Status != proto.StatusDone:
 		return c, "not stopped"
+	}
+	switch {
 	case !ownCard && sessionTurnErrorCode(c) == proto.TurnErrorModelFallbackUnavailable:
 		return c, "refusal fallback needs recovery" // also cancels a continuation queued before the fallback was known
-	case len(c.Queued) > 0:
+	case ownerQueuedInput(c):
 		return c, "input queued"
 	case c.PendingInteractions > 0 && !(ownCard && c.PendingInteractions == 1 && e.InteractionID != ""):
 		return c, "asking"

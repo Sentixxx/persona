@@ -294,8 +294,8 @@ func stuckOf(t Todo, agents []proto.Session, starting bool, progressAt, now time
 	}
 	working := false
 	for _, c := range agents {
-		if c.State == proto.StateNeedsYou || c.PendingInteractions > 0 || aliveBackgroundWork(c, now) {
-			return stuckCase{}, false // waits for an answer (needs_you), or has live background work
+		if c.State == proto.StateNeedsYou || c.PendingInteractions > 0 || aliveBackgroundWork(c, now) || usageLimitWaiting(c, now) {
+			return stuckCase{}, false
 		}
 		clock = stuckLater(clock, stalledSessionMoved(c))
 		working = working || c.State == proto.StateWorking
