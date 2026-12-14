@@ -549,6 +549,36 @@ func inboxDenyPatternMatches(candidate, pattern string) bool {
 	return cand == pat
 }
 
+func excludeInboxEditText(toolName string, input any) {
+	switch strings.ToLower(strings.TrimSpace(toolName)) {
+	case "edit", "multiedit", "edit_file", "replace_file_content", "multi_replace_file_content":
+	default:
+		return
+	}
+	fields, _ := input.(map[string]any)
+	hasFile := slices.ContainsFunc([]string{"Path", "TargetFile", "file_path"}, func(key string) bool {
+		path, _ := fields[key].(string)
+		return strings.TrimSpace(path) != ""
+	})
+	if !hasFile {
+		return
+	}
+	excludeText := func(edit map[string]any) {
+		_, target := edit["Target"].(string)
+		_, replacement := edit["Replacement"].(string)
+		if target && replacement {
+			delete(edit, "Target")
+		}
+	}
+	excludeText(fields)
+	edits, _ := fields["Edits"].([]any)
+	for _, value := range edits {
+		if edit, ok := value.(map[string]any); ok {
+			excludeText(edit)
+		}
+	}
+}
+
 func isInboxContentSearchTool(toolName string) bool {
 	switch strings.ToLower(strings.TrimSpace(toolName)) {
 	case "grep", "grep_search", "ripgrep":
@@ -726,6 +756,7 @@ func (n *Node) inboxRuntimePermissionSecretDeniedFor(own inboxOwnSteps, toolName
 	if err := json.Unmarshal(toolInput, &v); err != nil {
 		return true // fail closed on malformed tool input in inbox mode
 	}
+	excludeInboxEditText(toolName, v)
 	var paths, cwds, patterns []string
 	if overflow := collectInboxToolPaths(v, 0, &paths, &cwds, &patterns, isInboxContentSearchTool(toolName)); overflow {
 		return true // fail closed on deeply nested payloads

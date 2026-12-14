@@ -952,6 +952,74 @@ func TestInboxContentSearchPatternNotTreatedAsPathGlob(t *testing.T) {
 	}
 }
 
+func TestInboxTextEditTargetNotTreatedAsPath(t *testing.T) {
+	n := &Node{home: t.TempDir()}
+	n.dir = filepath.Join(n.home, ".persona")
+	cwd := filepath.Join(n.home, "workspace", "repo")
+	assistantDir := filepath.Join(n.dir, "assistant")
+	for _, dir := range []string{cwd, assistantDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	safeFile := filepath.Join(cwd, "README.md")
+	secretFile := filepath.Join(n.dir, "secret.key")
+	mustJSON := func(v any) json.RawMessage {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+
+	snippets := []string{
+		"~/.ssh/id_rsa",
+		secretFile,
+		"file://%ZZ/bad",
+		"file://evil.example/foo",
+		"old line\n…（已截断，共 99 字节）",
+		filepath.Join(n.memoryDir(assistantDir), "MEMORY.md"),
+	}
+	for _, tool := range []string{"edit_file", "Edit", "MultiEdit", "replace_file_content", "multi_replace_file_content"} {
+		for _, snippet := range snippets {
+			single := mustJSON(map[string]any{"Path": safeFile, "Target": snippet, "Replacement": "updated"})
+			if n.inboxRuntimePermissionSecretDenied(tool, single, cwd) {
+				t.Fatalf("%s with Target snippet %q on safe file was falsely secret-denied", tool, snippet)
+			}
+			multi := mustJSON(map[string]any{
+				"Path": safeFile,
+				"Edits": []map[string]any{
+					{"Target": snippet, "Replacement": "updated"},
+				},
+			})
+			if n.inboxRuntimePermissionSecretDenied(tool, multi, cwd) {
+				t.Fatalf("%s with Edits[].Target snippet %q on safe file was falsely secret-denied", tool, snippet)
+			}
+		}
+	}
+
+	// Adversarial controls: real file paths on edit_file, target on move/copy/unknown tools, and nested path objects stay denied.
+	for _, tc := range []struct {
+		name  string
+		tool  string
+		input map[string]any
+	}{
+		{"edit_file secret Path", "edit_file", map[string]any{"Path": secretFile, "Target": "a", "Replacement": "b"}},
+		{"edit_file secret TargetFile", "edit_file", map[string]any{"TargetFile": secretFile, "Target": "a", "Replacement": "b"}},
+		{"edit_file secret file_path", "Edit", map[string]any{"file_path": secretFile, "Target": "a", "Replacement": "b"}},
+		{"edit_file nested path inside Target object", "edit_file", map[string]any{"Path": safeFile, "Target": map[string]any{"path": secretFile}}},
+		{"edit_file missing file", "edit_file", map[string]any{"Target": secretFile, "Replacement": "b"}},
+		{"edit_file missing replacement", "edit_file", map[string]any{"Path": safeFile, "Target": secretFile}},
+		{"move_file secret target", "move_file", map[string]any{"source": safeFile, "target": secretFile}},
+		{"copy_file secret target", "copy_file", map[string]any{"source": safeFile, "target": "~/.ssh/authorized_keys"}},
+		{"unknown tool secret target", "custom_mover", map[string]any{"source": safeFile, "target": secretFile}},
+	} {
+		if !n.inboxRuntimePermissionSecretDenied(tc.tool, mustJSON(tc.input), cwd) {
+			t.Fatalf("%s (%s) was unexpectedly allowed by secret guard", tc.name, tc.tool)
+		}
+	}
+}
+
 func TestAgyInboxAdversarialLifecycleAndMajorInvariants(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("no local peer process lookup")
