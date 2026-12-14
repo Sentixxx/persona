@@ -179,8 +179,11 @@ var errAutoNodeUpdatesDisabled = errors.New("automatic node upgrades are disable
 // deployRun is one deployment's private completion signal. Its error is written before done closes and never
 // overwritten by a later deployment.
 type deployRun struct {
-	done chan struct{}
-	err  error
+	done       chan struct{}
+	err        error
+	automatic  bool
+	waiting    bool
+	fleetSince time.Time
 }
 
 // Redeploy starts the same explicit deployment as the app's Redeploy route and waits for its outcome. Canceling the
@@ -231,6 +234,9 @@ func (m *Machine) endDeployLocked(err error) {
 		m.deployRun.err = err
 		close(m.deployRun.done)
 		m.deployRun = nil
+		if m.d != nil {
+			m.d.fleetMoved()
+		}
 	}
 }
 
@@ -293,7 +299,7 @@ func (m *Machine) startDeployOf(auto bool) (*deployRun, error) {
 		return nil, i18n.Err("hub-machine.deploy_local")
 	}
 	if linked {
-		return m.startRPCDeploymentRun(pkg, nil)
+		return m.startRPCDeploymentFor(pkg, nil, auto)
 	}
 	m.mu.Lock()
 	if m.deploying {
@@ -529,44 +535,46 @@ func (d *Devices) updateNodes(ctx context.Context) {
 	if !d.config().AutoUpdateNodes {
 		return
 	}
+	work := false
 	for _, m := range d.machinesNow() {
-		m.mu.Lock()
-		temporary := m.cfg.Kind == "local" && !m.residentUpdateLocked()
-		online, info := m.online, m.info
-		offlineLinked := !online && !temporary && m.rpcDeploymentLocked()
-		m.mu.Unlock()
-		if temporary || isMacBundleManaged(info) {
-			continue
+		if m.updateAfterHub(ctx, false) {
+			work = d.fleetUpdates.add(m, func(ctx context.Context) { m.updateAfterHub(ctx, true) }) || work
 		}
-		if offlineLinked {
-			if err := m.queueOfflineNodeUpdate(ctx); err != nil {
-				d.logf("update: [%s] queue node update: %v", m.cfg.ID, err)
-			}
-			continue
+	}
+	if work {
+		d.workFleetUpdates()
+	}
+}
+
+func (m *Machine) updateAfterHub(ctx context.Context, start bool) bool {
+	if !m.d.config().AutoUpdateNodes {
+		return false
+	}
+	m.mu.Lock()
+	temporary := m.cfg.Kind == "local" && !m.residentUpdateLocked()
+	online, info := m.online, m.info
+	offlineLinked := !online && !temporary && m.rpcDeploymentLocked()
+	m.mu.Unlock()
+	if temporary || isMacBundleManaged(info) {
+		return false
+	}
+	if offlineLinked {
+		if err := m.queueOfflineNodeUpdate(ctx); err != nil {
+			m.d.logf("update: [%s] queue node update: %v", m.cfg.ID, err)
 		}
-		if !online || !buildDiffers(d.hubVersion(), info.Version) {
-			continue
-		}
+		return false
+	}
+	if !online || !buildDiffers(m.d.hubVersion(), info.Version) {
+		return false
+	}
+	if start {
 		// An explicit package check must look beyond a cached fallback. A
 		// private publisher may have activated the exact build since then.
 		if err := m.startAutoDeploy(); err != nil {
-			d.logf("update: [%s] %v", m.cfg.ID, err)
-			continue
-		}
-		for i := 0; i < 500; i++ { // deploy gives up after 15 minutes
-			m.mu.Lock()
-			busy := m.deploying
-			m.mu.Unlock()
-			if !busy {
-				break
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(2 * time.Second):
-			}
+			m.d.logf("update: [%s] %v", m.cfg.ID, err)
 		}
 	}
+	return true
 }
 
 // updateOnConnect gives a machine that comes back on another node build the hub's own (conn.go serve has just
@@ -580,34 +588,40 @@ func (d *Devices) updateNodes(ctx context.Context) {
 // a failed start) is not sent again on every reconnect. Redeploy still tries. When that record cannot be read it
 // does not deploy either: it could not record the outcome, so a flapping machine would get a transfer per reconnect.
 func (m *Machine) updateOnConnect(ctx context.Context) {
+	if m.offerHubBuild(ctx, false) {
+		m.d.queueFleetUpdate(m, func(ctx context.Context) { m.offerHubBuild(ctx, true) })
+	}
+}
+
+func (m *Machine) offerHubBuild(ctx context.Context, send bool) bool {
 	if !m.d.config().AutoUpdateNodes {
-		return
+		return false
 	}
 	m.mu.Lock()
 	online, deploying, info := m.online, m.deploying, m.info
 	temporary := m.cfg.Kind == "local" && !m.residentUpdateLocked()
 	m.mu.Unlock()
 	if temporary || isMacBundleManaged(info) || m.d.hubVersion() == "" || !online || deploying {
-		return
+		return false
 	}
 	if m.d.linkSwitchUnfinished(m.cfg.ID) { // nothing recorded: the next connection after the switch looks again
-		return
+		return false
 	}
 	// The hub's build, or the release's its platform resolves to. Not known while the release site is away: nothing is
 	// sent or recorded then (a queued update waits too), and the next connection looks again.
 	pkg, known := m.d.resolvedPackageKnown(ctx, info)
 	if !known {
 		m.d.logf("[%s] node %s: which build it should run is not known now (the release site does not answer)", m.cfg.ID, info.Version)
-		return
+		return false
 	}
 	version := pkg.Version
 	if !nodeMismatch(version, info) {
-		return
+		return false
 	}
 	if pkg.Fallback {
 		// Another version than the hub's: offered on the machine's card, sent only when someone chooses Redeploy.
 		m.d.logf("[%s] node %s is not build %s, a fallback (not the hub's version): sent only on Redeploy", m.cfg.ID, info.Version, version)
-		return
+		return false
 	}
 	if m.d.opts.Store != nil {
 		var record nodeDeployRecord
@@ -615,10 +629,13 @@ func (m *Machine) updateOnConnect(ctx context.Context) {
 		switch {
 		case err != nil:
 			m.d.logf("[%s] read the last node update: %v", m.cfg.ID, err)
-			return
+			return false
 		case found && record.Target == version:
-			return // this build was tried already: a queued one continues in nodeUpdateConnected, a failed one waits for Redeploy
+			return false // this build was tried already: a queued one continues in nodeUpdateConnected, a failed one waits for Redeploy
 		}
+	}
+	if !send {
+		return true
 	}
 	m.d.logf("[%s] node %s is not build %s: send it that", m.cfg.ID, info.Version, version)
 	if err := m.startAutoDeploy(); errors.Is(err, errFallbackOnRedeploy) {
@@ -632,6 +649,7 @@ func (m *Machine) updateOnConnect(ctx context.Context) {
 		m.d.changed()
 		m.saveDeployOutcome(ctx, version, err)
 	}
+	return true
 }
 
 // saveDeployOutcome keeps what came of a deploy over ssh or tailcat (the update protocol saves its own,

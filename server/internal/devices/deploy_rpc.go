@@ -311,6 +311,10 @@ func (m *Machine) startRPCDeployment(pkg nodePackage, saved *nodeDeployRecord) e
 }
 
 func (m *Machine) startRPCDeploymentRun(pkg nodePackage, saved *nodeDeployRecord) (*deployRun, error) {
+	return m.startRPCDeploymentFor(pkg, saved, false)
+}
+
+func (m *Machine) startRPCDeploymentFor(pkg nodePackage, saved *nodeDeployRecord, automatic bool) (*deployRun, error) {
 	m.mu.Lock()
 	if m.deploying {
 		run := m.deployRun
@@ -329,6 +333,7 @@ func (m *Machine) startRPCDeploymentRun(pkg nodePackage, saved *nodeDeployRecord
 		initialPhase = saved.Phase
 	}
 	run := m.beginDeployLocked(initialPhase)
+	run.automatic = automatic
 	m.mu.Unlock()
 	record := nodeDeployRecord{Development: pkg.development, Target: pkg.Version, State: "queued", Phase: "waiting_idle", At: time.Now().UTC(), Fallback: pkg.Fallback}
 	record.Phase = initialPhase
@@ -496,6 +501,7 @@ func (m *Machine) performRPCDeployment(ctx context.Context, bin string, record *
 }
 
 func (m *Machine) waitNodeIdle(ctx context.Context, handoffDeadline time.Time) error {
+	waiting := false
 	for {
 		handoff := !handoffDeadline.IsZero() && !time.Now().Before(handoffDeadline)
 		params := map[string]any{}
@@ -531,7 +537,25 @@ func (m *Machine) waitNodeIdle(ctx context.Context, handoffDeadline time.Time) e
 			busy = m.machinePending() || slices.ContainsFunc(sessions, sessionAtWork) // a question of its agents waits on the phone
 		}
 		if !busy {
+			if waiting {
+				if err := m.awaitFleetTurn(ctx); err != nil {
+					return err
+				}
+				waiting = false
+				continue
+			}
 			return nil
+		}
+		if !waiting {
+			m.mu.Lock()
+			if run := m.deployRun; run != nil && run.automatic {
+				run.waiting, run.fleetSince = true, time.Time{}
+				waiting = true
+			}
+			m.mu.Unlock()
+			if waiting {
+				m.d.fleetMoved()
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -889,7 +913,25 @@ func (m *Machine) confirmNodeDeployment(ctx context.Context, record *nodeDeployR
 
 // Confirm a healthy replacement even if the hub restarted during transfer. An
 // unconfirmed target must never remain installed just because a worker vanished.
+//
+// A queued update that has not been sent yet goes in its turn in the fleet's queue (fleet_updates.go, #28256), as
+// updateOnConnect's does; confirming or resuming one already installed does not wait.
 func (m *Machine) nodeUpdateConnected(ctx context.Context, peer *rpc.Peer, info proto.NodeInfo) {
+	m.nodeUpdateConnectedAt(ctx, peer, info, false)
+}
+
+// nodeUpdateConnectedAt is nodeUpdateConnected; turn: the fleet's queue has given this machine its turn, so a queued
+// update that has not been sent yet starts now instead of being queued. At its turn, the connection it was queued on
+// is looked at only while it is still the machine's: a newer one looked again itself.
+func (m *Machine) nodeUpdateConnectedAt(ctx context.Context, peer *rpc.Peer, info proto.NodeInfo, turn bool) {
+	if turn {
+		m.mu.Lock()
+		gone := !m.online || peer != nil && m.peer != peer
+		m.mu.Unlock()
+		if gone {
+			return
+		}
+	}
 	cfg := m.d.config()
 	m.mu.Lock()
 	active, linked := m.deploying, m.rpcDeploymentLocked()
@@ -1015,6 +1057,10 @@ func (m *Machine) nodeUpdateConnected(ctx context.Context, peer *rpc.Peer, info 
 		default:
 			pkg := nodePackage{Version: record.Target} // running it already: only confirmed
 			if info.Version != record.Target {
+				if !turn {
+					m.d.queueFleetUpdate(m, func(ctx context.Context) { m.nodeUpdateConnectedAt(ctx, peer, info, true) })
+					return
+				}
 				pkg, err = m.d.nodePackageForInfo(ctx, info)
 				if err == nil && (pkg.Version != record.Target || pkg.Fallback && !record.Fallback) {
 					// The build found now is another one than the record's, or the same version now as a fallback (the
@@ -1024,7 +1070,7 @@ func (m *Machine) nodeUpdateConnected(ctx context.Context, peer *rpc.Peer, info 
 				}
 			}
 			if err == nil {
-				err = m.startRPCDeployment(pkg, &record)
+				_, err = m.startRPCDeploymentFor(pkg, &record, turn)
 			}
 		}
 	}

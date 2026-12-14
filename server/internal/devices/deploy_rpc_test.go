@@ -169,7 +169,17 @@ func linkedDeployFixture(t *testing.T, kind string) (*Devices, *Machine, *updati
 	h := newTestDevices(t)
 	h.cfg.HubVersion = "new-build"
 	h.cfg.AutoUpdateNodes = true
-	m := newMachine(h, MachineConfig{ID: "example-node", Name: "Example node", Kind: kind})
+	m, n := addLinkedDeployNode(t, h, "example-node", kind)
+	bin := filepath.Join(t.TempDir(), "personad-linux-amd64")
+	if err := os.WriteFile(bin, n.expected, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return h, m, n, bin
+}
+
+func addLinkedDeployNode(t *testing.T, h *Devices, id, kind string) (*Machine, *updatingNode) {
+	t.Helper()
+	m := newMachine(h, MachineConfig{ID: id, Name: "Example node", Kind: kind})
 	m.deployRetry = 10 * time.Millisecond // a busy node is asked again at once, not after production's 2s
 	m.online = true
 	m.info = proto.NodeInfo{OS: "linux", Arch: "amd64", Version: "old-build", NodeUpdate: true}
@@ -182,18 +192,11 @@ func linkedDeployFixture(t *testing.T, kind string) (*Devices, *Machine, *updati
 	n.peer = nodePeer
 	m.peer.OnEvent = m.onEvent
 	nodePeer.OnRequest = n.handle
-	ctx, cancel := context.WithCancel(context.Background())
-	h.mu.Lock()
-	h.ctx = ctx
-	h.mu.Unlock()
+	ctx, cancel := context.WithCancel(h.deployContext())
 	t.Cleanup(func() { cancel(); toNode.Close(); toHub.Close() })
 	go m.peer.Serve(ctx, toHub)
 	go nodePeer.Serve(ctx, toNode)
-	bin := filepath.Join(t.TempDir(), "personad-linux-amd64")
-	if err := os.WriteFile(bin, n.expected, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return h, m, n, bin
+	return m, n
 }
 
 // A failed update stops showing once the node runs the hub's build, online; another build or offline, it stays (#2868).
