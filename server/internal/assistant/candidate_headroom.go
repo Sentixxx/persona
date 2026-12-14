@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -176,16 +177,25 @@ type candidateHeadroom struct {
 	Accounts int `json:"accounts,omitempty"`
 	// RecoversAt is, when H ≤ 0, the earliest time one counted account has headroom again; nil otherwise.
 	RecoversAt *time.Time `json:"recovers_at,omitempty"`
+	limit      windowLimit
 }
 
-// canonicalHeadroomProvider is a provider id as the merged usage accounts name it (devices canonicalUsageProvider):
-// lower case, with the Antigravity launcher's short name folded into the provider's.
-func canonicalHeadroomProvider(p string) string {
-	p = strings.ToLower(strings.TrimSpace(p))
-	if p == "agy" {
-		return "antigravity"
+type windowLimit struct {
+	ok       bool
+	used, pp float64
+}
+
+func (limit windowLimit) deficit() float64 { return max(0, -limit.pp) }
+
+func (h candidateHeadroom) ExhaustedHeadroom() (float64, *time.Time, bool) {
+	if !h.Known || h.Stale || h.H > 0 {
+		return 0, nil, false
 	}
-	return p
+	return h.Percent, h.RecoversAt, true
+}
+
+func (h candidateHeadroom) ObservedWindow() (float64, float64, bool) {
+	return h.limit.used, h.limit.deficit(), h.limit.ok
 }
 
 // accountStale is the client rule of docs/server/usage-windows.md: Stale, or past StaleAt.
@@ -201,7 +211,7 @@ func headroomOf(accounts []proto.UsageAccount, provider, model string, now time.
 
 // headroomOfFor is headroomOf under policy.
 func headroomOfFor(accounts []proto.UsageAccount, provider, model string, now time.Time, policy string) candidateHeadroom {
-	provider = canonicalHeadroomProvider(provider)
+	provider = models.CanonicalHeadroomProvider(provider)
 	var out candidateHeadroom
 	if provider == "" {
 		return out
@@ -209,8 +219,9 @@ func headroomOfFor(accounts []proto.UsageAccount, provider, model string, now ti
 	seen := map[string]bool{}
 	matched, stale := 0, 0
 	var recovers *time.Time
+	var limit windowLimit
 	for _, a := range accounts {
-		if canonicalHeadroomProvider(a.Provider) != provider || len(a.Windows) == 0 {
+		if models.CanonicalHeadroomProvider(a.Provider) != provider || len(a.Windows) == 0 {
 			continue
 		}
 		if key := cmp.Or(a.Ref, a.ID); key != "" {
@@ -224,7 +235,7 @@ func headroomOfFor(accounts []proto.UsageAccount, provider, model string, now ti
 			stale++
 			continue
 		}
-		pp, at, ok := accountHeadroomFor(a, model, now, policy)
+		pp, used, at, ok := accountHeadroomFor(a, model, now, policy)
 		if !ok {
 			continue
 		}
@@ -234,15 +245,17 @@ func headroomOfFor(accounts []proto.UsageAccount, provider, model string, now ti
 			out.H += pp / 100
 			continue
 		}
-		if recovers == nil || at.Before(*recovers) {
+		current := windowLimit{ok: true, used: used, pp: pp}
+		if recovers == nil || at.Before(*recovers) || at.Equal(*recovers) && current.deficit() < limit.deficit() {
 			t := at
-			recovers = &t
+			recovers, limit = &t, current
 		}
 	}
 	out.Stale = matched > 0 && stale == matched
 	out.Percent = out.H * 100
 	if out.Known && out.H <= 0 {
 		out.RecoversAt = recovers
+		out.limit = limit
 	}
 	return out
 }
@@ -250,15 +263,16 @@ func headroomOfFor(accounts []proto.UsageAccount, provider, model string, now ti
 // accountHeadroom is one account's headroom: the smallest of its windows that apply to model, with the time the
 // binding windows have all turned positive; false when none applies or can be judged.
 func accountHeadroom(a proto.UsageAccount, model string, now time.Time) (float64, time.Time, bool) {
-	return accountHeadroomFor(a, model, now, candidatePolicyPace)
+	points, _, recovery, ok := accountHeadroomFor(a, model, now, candidatePolicyPace)
+	return points, recovery, ok
 }
 
 // accountHeadroomFor is accountHeadroom under policy.
-func accountHeadroomFor(a proto.UsageAccount, model string, now time.Time, policy string) (float64, time.Time, bool) {
+func accountHeadroomFor(a proto.UsageAccount, model string, now time.Time, policy string) (float64, float64, time.Time, bool) {
 	var (
-		least    float64
-		recovers time.Time
-		found    bool
+		least, leastUsed float64
+		recovers         time.Time
+		found            bool
 	)
 	for _, w := range a.Windows {
 		if !windowForModel(w, model) {
@@ -269,14 +283,14 @@ func accountHeadroomFor(a proto.UsageAccount, model string, now time.Time, polic
 			continue
 		}
 		if !found || pp < least {
-			least = pp
+			least, leastUsed = pp, w.UsedPercent
 		}
 		if pp <= 0 && at.After(recovers) {
 			recovers = at
 		}
 		found = true
 	}
-	return least, recovers, found
+	return least, leastUsed, recovers, found
 }
 
 // usageAccounts is the merged usage accounts; nil without a fleet.
@@ -321,7 +335,7 @@ func (s *Service) candidateHeadroomAtFor(ctx context.Context, accounts []proto.U
 		provider = pool.Provider
 		accounts = poolAccounts(accounts, pool.Source)
 	} else {
-		provider = canonicalHeadroomProvider(s.launcherProvider(ctx, machine, launcher))
+		provider = models.CanonicalHeadroomProvider(s.launcherProvider(ctx, machine, launcher))
 		customGateway = s.isCustomGatewayLauncher(ctx, machine, launcher)
 		if !customGateway {
 			accounts = s.machineLocalAccounts(ctx, accounts, machine)
@@ -503,7 +517,7 @@ func (s *Service) gatewayPoolFor(ctx context.Context, machine, launcher string) 
 			conflict = true
 			return
 		}
-		if canonicalHeadroomProvider(matched.Provider) != canonicalHeadroomProvider(p.Provider) {
+		if models.CanonicalHeadroomProvider(matched.Provider) != models.CanonicalHeadroomProvider(p.Provider) {
 			matched.Provider = "auto"
 		}
 	}
@@ -562,11 +576,11 @@ func (s *Service) gatewayPoolFor(ctx context.Context, machine, launcher string) 
 // readings when a launcher's known provider conflicts with an explicit pool provider (matching deferGatewayStart).
 func (s *Service) resolvePoolProvider(ctx context.Context, machine, launcher, model string, pool GatewayQuotaPool) (GatewayQuotaPool, string, bool) {
 	poolModel := s.channelPoolModel(ctx, launcher, model)
-	launcherProv := canonicalHeadroomProvider(s.launcherProvider(ctx, machine, launcher))
-	poolProv := canonicalHeadroomProvider(pool.Provider)
+	launcherProv := models.CanonicalHeadroomProvider(s.launcherProvider(ctx, machine, launcher))
+	poolProv := models.CanonicalHeadroomProvider(pool.Provider)
 	modelPoolProv := ""
 	if poolModel != model {
-		if p := canonicalHeadroomProvider(poolModel); isQuotaProvider(p) {
+		if p := models.CanonicalHeadroomProvider(poolModel); isQuotaProvider(p) {
 			modelPoolProv = p
 		}
 	}
@@ -625,7 +639,7 @@ func inventoryHeadroom(inv proto.GatewayAccounts, pool GatewayQuotaPool, model s
 	matched, stale := 0, 0
 	var recovers *time.Time
 	for _, a := range inv.Accounts {
-		if a.Source != pool.Source || canonicalHeadroomProvider(a.Provider) != canonicalHeadroomProvider(pool.Provider) || a.Status == "disabled" {
+		if a.Source != pool.Source || models.CanonicalHeadroomProvider(a.Provider) != models.CanonicalHeadroomProvider(pool.Provider) || a.Status == "disabled" {
 			continue
 		}
 		matched++

@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -141,7 +142,28 @@ func (hub *usageWindowsHub) schedulingAccounts() []proto.UsageAccount {
 	return hub.merged
 }
 
+type cachedUsageKey struct{}
+
+type cachedUsageRead struct {
+	once     sync.Once
+	accounts []proto.UsageAccount
+}
+
+func WithCachedUsage(ctx context.Context) context.Context {
+	return context.WithValue(ctx, cachedUsageKey{}, &cachedUsageRead{})
+}
+
 func (d *Devices) usageAccounts(ctx context.Context, now time.Time) []proto.UsageAccount {
+	if read, _ := ctx.Value(cachedUsageKey{}).(*cachedUsageRead); read != nil {
+		read.once.Do(func() {
+			d.usageWin.mu.Lock()
+			defer d.usageWin.mu.Unlock()
+			if !d.usageWin.at.IsZero() && now.Sub(d.usageWin.at) < usageHubFresh {
+				read.accounts = d.usageWin.schedulingAccounts()
+			}
+		})
+		return read.accounts
+	}
 	d.usageWin.poll(ctx, d.usageSources(), now)
 	d.usageWin.mu.Lock()
 	defer d.usageWin.mu.Unlock()

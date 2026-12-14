@@ -7,8 +7,12 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -71,12 +75,23 @@ func (s *Service) toolModelProfile(ctx context.Context, machine, self, name stri
 		return "", err
 	}
 	var result any = v
-	if name == "model_profile_get" {
+	switch name {
+	case "model_profiles_list":
+		if profiles := s.modelProfileToolViews(ctx, machine, v.Profiles); profiles != nil {
+			result = struct {
+				ModelProfilesView
+				Profiles []modelProfileToolView `json:"profiles"`
+			}{v, profiles}
+		}
+	case "model_profile_get":
 		i := slices.IndexFunc(v.Profiles, func(p ModelProfileView) bool { return p.ID == a.ID })
 		if i < 0 {
 			return "", errModelProfileNotFound
 		}
 		result = v.Profiles[i]
+		if profiles := s.modelProfileToolViews(ctx, machine, v.Profiles[i:i+1]); profiles != nil {
+			result = profiles[0]
+		}
 	}
 	raw, err := json.Marshal(result)
 	if execution != nil {
@@ -86,6 +101,47 @@ func (s *Service) toolModelProfile(ctx context.Context, machine, self, name stri
 		return s.finishOwnerBuiltin(ctx, *execution, string(raw), err)
 	}
 	return string(raw), err
+}
+
+type modelProfileToolView struct {
+	ModelProfileView
+	QuotaWarnings map[string][]assistantwire.ProfileQuotaWarning `json:"quota_warnings,omitempty"`
+}
+
+func (s *Service) modelProfileToolViews(ctx context.Context, machine string, profiles []ModelProfileView) []modelProfileToolView {
+	if !slices.ContainsFunc(profiles, func(profile ModelProfileView) bool { return len(profile.Tiers) > 0 }) {
+		return nil
+	}
+	ctx = withRequestDeviceMemo(devices.WithCachedUsage(ctx))
+	accounts := models.QuotaWarningAccounts(s.usageAccounts(ctx))
+	if machine == "" {
+		machine = s.settings(ctx).MachineID
+	}
+	now := time.Now().UTC()
+	var views []modelProfileToolView
+	for index, profile := range profiles {
+		for name, tier := range profile.Tiers {
+			policy := tier.policy()
+			for _, candidate := range tier.list() {
+				headroom := s.candidateHeadroomAtFor(ctx, accounts, machine, candidate.Launcher, candidate.Model, now, policy)
+				warning, ok := models.BuildProfileQuotaWarning(candidate.Launcher, candidate.Model, policy == candidatePolicyOrdered, headroom, now)
+				if !ok {
+					continue
+				}
+				if views == nil {
+					views = make([]modelProfileToolView, len(profiles))
+					for position, original := range profiles {
+						views[position].ModelProfileView = original
+					}
+				}
+				if views[index].QuotaWarnings == nil {
+					views[index].QuotaWarnings = make(map[string][]assistantwire.ProfileQuotaWarning)
+				}
+				views[index].QuotaWarnings[name] = append(views[index].QuotaWarnings[name], warning)
+			}
+		}
+	}
+	return views
 }
 
 // An exact batch grant and a standalone phone card both approve the same proposal.
