@@ -371,6 +371,17 @@ func (s *Service) projectStartSpec(ctx context.Context, machine string, params m
 	launcher, _ := params["launcher"].(string)
 	model, _ := params["model"].(string)
 	effort, _ := params["effort"].(string)
+	if channel != "" && (runtime == "" || runtime == "claude") {
+		selected := d.launcherFor("claude", channel)
+		if entry, ok := d.alias(launcher); ok && entry.spec.Channel == channel && entry.spec.Runtime == "claude" {
+			selected = launcher
+		}
+		resolved, err := s.startTierModel(ctx, machine, selected, model)
+		if err != nil {
+			return err
+		}
+		model = resolved
+	}
 	pick, err := d.projectSpec(launcher, proto.ExecutionSpec{Runtime: runtime, Channel: channel, Model: model, Effort: effort}, machine)
 	if err != nil {
 		return err

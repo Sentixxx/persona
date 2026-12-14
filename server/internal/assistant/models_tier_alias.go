@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // apiTierAliases: the Claude Code tier aliases a model field can hold (the picker offers them for a launcher's CLI,
@@ -32,6 +33,65 @@ func apiTierAliasKey(m string) (string, bool) {
 	k = strings.TrimSuffix(k, "[1m]")
 	_, ok := apiTierAliases[k]
 	return k, ok
+}
+
+func (s *Service) startTierModel(ctx context.Context, machine, launcher, model string) (string, error) {
+	tier, ok := apiTierAliasKey(model)
+	if !ok || tier == "best" || tier == "opusplan" || launcher == "" {
+		return model, nil
+	}
+	provider, managed := s.managedNamed(ctx, launcher)
+	if managed && provider.AgentType() != "claude" || !managed && launcher != "claude" && s.lastSeenAgent(ctx, machine, launcher).agent != "claude" {
+		return model, nil
+	}
+	alias := strings.ToLower(strings.TrimSpace(model))
+	withContext := func(target string) string {
+		if target != "" && !provider.DisableOneMillionSuffix && strings.HasSuffix(alias, "[1m]") && !strings.HasSuffix(target, "[1m]") {
+			return target + "[1m]"
+		}
+		return target
+	}
+	var target string
+	if managed {
+		configured, _ := resolveAPITierAlias(provider, tier)
+		target = withContext(configured)
+	}
+	unresolved := func() error {
+		return i18n.Err("assistant-models.err_tier_alias_unresolved", i18n.Args{"model": model, "provider": launcher})
+	}
+	rows := s.cachedLauncherModelRows(ctx, machine, launcher)
+	for _, key := range []string{alias, tier} {
+		found := false
+		for _, row := range rows {
+			if row.Custom || strings.EqualFold(row.ID, "default") || strings.EqualFold(strings.TrimSuffix(row.ID, "[1m]"), "opusplan") {
+				continue
+			}
+			if !strings.EqualFold(row.ID, key) && !slices.ContainsFunc(row.Aliases, func(value string) bool { return strings.EqualFold(value, key) }) {
+				continue
+			}
+			candidate := strings.TrimSpace(cmp.Or(row.Resolved, row.ID))
+			if _, dynamic := apiTierAliasKey(candidate); dynamic || candidate == "" || strings.EqualFold(candidate, "default") {
+				continue
+			}
+			candidate = withContext(candidate)
+			if target != "" && candidate != target {
+				return "", unresolved()
+			}
+			target, found = candidate, true
+		}
+		if found || alias == tier {
+			break
+		}
+	}
+	if managed {
+		channel := s.execDeclStored(ctx).channels[cmp.Or(provider.Channel, launcher)]
+		if proto.EffectiveModelPolicy(channel.ModelPolicy, channel.Models) == proto.ModelPolicyFixed {
+			if _, _, listed := findModel(channel, cmp.Or(target, model)); !listed {
+				return "", unresolved()
+			}
+		}
+	}
+	return cmp.Or(target, model), nil
 }
 
 // resolveAPITierAlias is model as a direct API call to l's gateway sends it (#9165): a tier alias becomes the model

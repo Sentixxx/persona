@@ -77,6 +77,73 @@ func TestAPIConfigResolvesTierAlias(t *testing.T) {
 	}
 }
 
+func TestStartRunsClaudeTierAliasesOnClaude(t *testing.T) {
+	service, _ := launcherFitHub(t)
+	ctx := withPoolMachine(t.Context(), "box")
+	setModel(t, service, "agent.new", ModelBinding{Provider: "launcher.claude", Model: "opus", Effort: "high"})
+	service.cacheLauncherModelRows(ctx, "box", "claude", []proto.AgentModel{
+		{ID: "default", Default: true, Resolved: "claude-opus-5-5"},
+		{ID: "opus", Resolved: "claude-opus-5-5"}, {ID: "claude-opus-4-8"},
+		{ID: "claude-sonnet-5-5", Default: true, Aliases: []string{"sonnet"}}, {ID: "claude-sonnet-5"},
+		{ID: "claude-fable-5-1"}, {ID: "claude-fable-5"},
+	})
+	service.cacheLauncherModelRows(ctx, "l4", "claude", []proto.AgentModel{{ID: "opus", Resolved: "claude-opus-4-8"}})
+	for _, launcher := range []string{"", "claude"} {
+		for asked, want := range map[string]string{
+			"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "fable": "fable",
+			"opus[1m]": "claude-opus-5-5[1m]", "claude-opus-4-8": "claude-opus-4-8",
+			"": "claude-opus-5-5", "opusplan": "opusplan", "fab": "fab",
+		} {
+			params := map[string]any{"launcher": launcher, "model": asked}
+			if asked != "" {
+				params["explicit_model"] = asked
+			}
+			_, err := service.resolveStart(ctx, params, false)
+			if err != nil || params["model"] != want || params["explicit_model"] != want ||
+				params["launcher"] != "claude" || params["effort"] != "high" {
+				t.Fatalf("start %q on %q = %v, %v, want Claude with %q", asked, launcher, params, err, want)
+			}
+		}
+	}
+	if got, err := service.startTierModel(ctx, "l4", "claude", "opus"); err != nil || got != "claude-opus-4-8" {
+		t.Fatalf("other machine = %q, %v", got, err)
+	}
+}
+
+func TestStartResolvesAManagedProvidersTierAlias(t *testing.T) {
+	service, _ := launcherFitHub(t)
+	ctx := withPoolMachine(t.Context(), "box")
+	var launchers []storedLauncher
+	for name, model := range map[string]string{"gw": "claude-opus-5-5", "gw-old": "claude-opus-4-8"} {
+		launchers = append(launchers, storedLauncher{ManagedLauncher: proto.ManagedLauncher{
+			Name: name, OpusModel: model, DisableOneMillionSuffix: true,
+			Models: []proto.ProviderModel{{ID: "claude-opus-5-5"}, {ID: "claude-opus-4-8"}, {ID: "claude-sonnet-5"}},
+		}})
+	}
+	if err := service.store().PutSetting(ctx, launchersManagedKey, launchers); err != nil {
+		t.Fatal(err)
+	}
+	for _, launcher := range launchers {
+		if got, err := service.startTierModel(ctx, "box", launcher.Name, "opus[1m]"); err != nil || got != launcher.OpusModel {
+			t.Fatalf("bare model catalog = %q, %v", got, err)
+		}
+		params := map[string]any{"launcher": launcher.Name, "model": "opus"}
+		if _, err := service.resolveStart(ctx, params, false); err != nil || params["launcher"] != launcher.Name || params["model"] != launcher.OpusModel {
+			t.Fatalf("managed start = %v, %v", params, err)
+		}
+	}
+	service.cacheLauncherModelRows(ctx, "box", "gw", []proto.AgentModel{{ID: "claude-opus-4-8", Aliases: []string{"opus"}}})
+	for _, model := range []string{"sonnet", "opus"} {
+		if _, err := service.resolveStart(ctx, map[string]any{"launcher": "gw", "model": model}, false); err == nil {
+			t.Fatalf("accepted unresolved or conflicting %s on a fixed channel", model)
+		}
+	}
+	service.cacheLauncherModelRows(ctx, "box", "codex", []proto.AgentModel{{ID: "opus", Resolved: "claude-opus-5-5"}})
+	if got, err := service.startTierModel(ctx, "box", "codex", "opus"); err != nil || got != "opus" {
+		t.Fatalf("another runtime got Claude aliases: %q, %v", got, err)
+	}
+}
+
 func TestSameTierAliasTargetsChecksSmallBehindHaiku(t *testing.T) {
 	a := storedLauncher{ManagedLauncher: proto.ManagedLauncher{HaikuModel: "gw/haiku", SmallModel: "gw/fast"}}
 	b := a

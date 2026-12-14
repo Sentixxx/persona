@@ -9,6 +9,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -61,6 +62,14 @@ func (s *Service) applyModelBinding(ctx context.Context, id string, params map[s
 		}
 	}
 	if id == "agent.new" && b.Model != "" {
+		asked := b.Model
+		b.Model, err = s.startTierModel(ctx, assistantwire.PoolMachine(ctx), strings.TrimPrefix(b.Provider, "launcher."), asked)
+		if err != nil {
+			return err
+		}
+		if params["explicit_model"] == asked {
+			params["explicit_model"] = b.Model
+		}
 		if _, set := params["explicit_model"]; !set {
 			// The model new Agents run on is named for this start as concretely as a tier's: a managed gateway node
 			// keeps it instead of dropping a Claude ID it only took for a default (node launcher_settings.go).
