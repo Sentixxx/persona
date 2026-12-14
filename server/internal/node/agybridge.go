@@ -133,39 +133,45 @@ func (n *Node) agyChannelFor(ctx context.Context, launcher string) (*agyChannelS
 			envMap[k] = v
 		}
 	}
+	return buildAgyChannelSpec(l.Name, l.Rev, envMap), nil
+}
+
+// agyChannelForRuntime keeps shell account settings on the local companion selected for Assistant.
+func (n *Node) agyChannelForRuntime(ctx context.Context, h *runtimeConn, launcher string) (*agyChannelSpec, error) {
+	if env, ok := discoveredAgyWrapperEnv(launcher); ok {
+		if h == nil || h != n.runtimes.discoveredAgyAssistant() {
+			return nil, nil
+		}
+		return buildAgyChannelSpec(launcher, "", env), nil
+	}
+	return n.agyChannelFor(ctx, launcher)
+}
+
+func buildAgyChannelSpec(id, rev string, envMap map[string]string) *agyChannelSpec {
 	hasKey := strings.TrimSpace(envMap["GEMINI_API_KEY"]) != ""
+	hasBaseURL := strings.TrimSpace(envMap["GOOGLE_GEMINI_BASE_URL"]) != ""
 	provider := strings.TrimSpace(envMap["PERSONA_AGY_MODEL_PROVIDER"])
-	if hasKey && provider == "" {
-		envMap["PERSONA_AGY_MODEL_PROVIDER"] = "gemini"
-		provider = "gemini"
+	if (hasKey || hasBaseURL) && provider == "" {
+		envMap["PERSONA_AGY_MODEL_PROVIDER"] = agyGeminiProvider
+		provider = agyGeminiProvider
 	}
 	authMode := "oauth"
-	if strings.EqualFold(provider, "gemini") || hasKey {
+	if strings.EqualFold(provider, agyGeminiProvider) || hasKey {
 		authMode = "gemini-api-key"
 	}
 	if authMode == "oauth" && len(envMap) == 0 {
-		return nil, nil
+		return nil
 	}
-	rev := strings.TrimSpace(l.Rev)
+	rev = strings.TrimSpace(rev)
 	if rev == "" {
 		rev = agyChannelEnvHash(envMap)
 	}
 	return &agyChannelSpec{
-		ID:       l.Name,
+		ID:       id,
 		AuthMode: authMode,
 		Rev:      rev,
 		Env:      envMap,
-	}, nil
-}
-
-func (node *Node) agyChannelForRuntime(ctx context.Context, runtime *runtimeConn, launcher string) (*agyChannelSpec, error) {
-	if env, ok := discoveredAgyWrapperEnv(launcher); ok {
-		if runtime == nil || runtime != node.runtimes.discoveredAgyAssistant() {
-			return nil, nil
-		}
-		return &agyChannelSpec{ID: launcher, AuthMode: "oauth", Rev: agyChannelEnvHash(env), Env: env}, nil
 	}
-	return node.agyChannelFor(ctx, launcher)
 }
 
 func agyChannelEnvHash(env map[string]string) string {
