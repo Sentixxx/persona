@@ -1,8 +1,7 @@
-// The right-hand panel next to the page (docs/web/web.md "Side panel"): one at a time, chosen in lib/panel.ts. (A session's
-// terminal is not one: it is the agent page's own view, lib/session-view.ts.)
+// The right-hand panel next to the page (docs/web/web.md "Side panel"): one at a time, chosen in lib/panel.ts.
 // Wide screens (lg+) get a resizable column that pushes the page; narrower ones an overlay over the page.
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEventHandler, type ReactNode, type Ref } from "react";
-import { closePanel, directoryPanelKey, panelOpener, popPanel, SidePanelBackContext, usePanel, usePanelCanGoBack, type Panel } from "../lib/panel";
+import { closePanel, directoryPanelKey, openPanel, panelOpener, popPanel, SidePanelHeaderContext, usePanel, usePanelCanGoBack, type Panel } from "../lib/panel";
 import { activeComposer } from "../lib/links";
 import { returnFocus } from "../ui/overlay";
 import { CHAT_MIN, PANEL_MIN, useLayout } from "../lib/layout";
@@ -27,6 +26,7 @@ const LinkPanel = lazy(() => import("./link/LinkPanel").then((m) => ({ default: 
 const ConversationTasksPanel = lazy(() => import("./chat/ConversationTasksPanel").then((m) => ({ default: m.ConversationTasksPanel })));
 const TaskPanel = lazy(() => import("./assistant/TaskPanel").then((m) => ({ default: m.TaskPanel })));
 const AgentPanel = lazy(() => import("./assistant/TaskPanel").then((m) => ({ default: m.AgentPanel })));
+const TerminalPanel = lazy(() => import("./session/TerminalPanel").then((m) => ({ default: m.TerminalPanel })));
 // a lead's Team (#5180): only on a lead's page, outside the first screen
 const TeamPanel = lazy(() => import("./chat/TeamPanel").then((m) => ({ default: m.TeamPanel })));
 // a session's Side sessions (#7944): the Team panel's layout, in the same chunk
@@ -64,6 +64,7 @@ export interface SidePanelViewProps {
   contentKey?: string | number;
   onClose: () => void;
   onBack?: () => void;
+  onOpenTerminal?: (mid: string, sid: string) => void;
   onResize: (width: number) => void;
   onCommitWidth: (width: number) => void;
   onResetWidth: () => void;
@@ -266,6 +267,7 @@ export function SidePanelView({
   contentKey,
   onClose,
   onBack,
+  onOpenTerminal,
   onResize,
   onCommitWidth,
   onResetWidth,
@@ -328,13 +330,13 @@ export function SidePanelView({
       />
       <div className="flex min-h-0 flex-1 flex-col">
         {/* a chunk gone after a hub redeploy reloads once, else shows a retry; never a blank panel */}
-        <SidePanelBackContext.Provider value={back}>
+        <SidePanelHeaderContext.Provider value={{ back, openTerminal: onOpenTerminal }}>
           <PageBoundary key={contentKey} page={pageKey ?? JSON.stringify(panel)}>
             <Suspense fallback={fallback ?? <div className="flex flex-1 items-center justify-center"><Loading /></div>}>
               {renderPanel ? renderPanel(panel, { onClose, onBack: back }) : body(panel, onClose)}
             </Suspense>
           </PageBoundary>
-        </SidePanelBackContext.Provider>
+        </SidePanelHeaderContext.Provider>
       </div>
     </aside>
   );
@@ -432,6 +434,11 @@ function SidePanelBody({
   const handleClose = () => {
     if (!isCurrent()) return;
     (depsRef.current?.closePanel ?? closePanel)();
+  };
+
+  const handleOpenTerminal = (mid: string, sid: string) => {
+    if (!isCurrent()) return;
+    openPanel({ kind: "terminal", mid, sid }, { push: true });
   };
 
   const handleContextBack = () => {
@@ -610,6 +617,7 @@ function SidePanelBody({
     contentKey: hasScope ? scopeEpoch : undefined,
     onClose: handleClose,
     onBack: handleContextBack,
+    onOpenTerminal: open && !narrow ? handleOpenTerminal : undefined,
     onResize: handleResize,
     onCommitWidth: handleCommitWidth,
     onResetWidth: handleResetWidth,
@@ -682,6 +690,7 @@ export function SidePanel({ deps }: SidePanelProps = {}) {
 }
 
 function panelLabel(p: Panel) {
+  if (p.kind === "terminal") return t("session-terminalpanel.title");
   if (p.kind === "conversation-tasks") return t("sidepanel.conversation_tasks");
   if (p.kind === "subagent") return t("sidepanel.subagent");
   if (p.kind === "usage") return t("sidepanel.usage");
@@ -710,6 +719,8 @@ function body(p: Panel, onClose: () => void) {
     case "agent":
       // never a subagent's own conversation: openPanel opens its parent's instead (#5030, lib/subagent-link.ts)
       return <AgentPanel key={`${p.mid}/${p.sid}`} mid={p.mid} sid={p.sid} onClose={onClose} />;
+    case "terminal":
+      return <TerminalPanel key={`${p.mid}/${p.sid}`} mid={p.mid} sid={p.sid} onClose={onClose} />;
     case "team":
       return <TeamPanel key={`${p.mid}/${p.sid}`} mid={p.mid} sid={p.sid} worker={p.worker} at={p.at} onClose={onClose} />;
     case "sides":

@@ -132,6 +132,29 @@ it("answers a rolled-up step's decision from its task panel", async () => {
   ]);
 });
 
+it.each([
+  { kind: "agent", mid: first.machine_id, sid: first.session_id },
+  { kind: "task", todo: "example-task" },
+] as const)("opens the $kind terminal beside the current page and returns to the same panel", async (panel) => {
+  const router = await import("../../lib/router");
+  const navigate = vi.spyOn(router, "navigate").mockImplementation(() => {});
+  await open(panel);
+  const terminal = host.querySelector<HTMLButtonElement>(`aside[data-side-panel] button[aria-label="${t("lib-terminals.terminal")}"]`);
+  expect(terminal).not.toBeNull();
+  await act(async () => terminal!.click());
+  expect(navigate).not.toHaveBeenCalled();
+  expect(getPanel()).toEqual({ kind: "terminal", mid: first.machine_id, sid: first.session_id });
+  await vi.waitFor(async () => {
+    await settle();
+    expect(host.querySelector("aside[data-side-panel] [data-terminal-toolbar]")).not.toBeNull();
+  }, { timeout: 5000, interval: 20 });
+  const back = host.querySelector<HTMLButtonElement>(`aside header button[aria-label="${t("sidepanel.back")}"]`);
+  expect(back).not.toBeNull();
+  await act(async () => back!.click());
+  expect(getPanel()).toEqual(panel);
+  expect(navigate).not.toHaveBeenCalled();
+});
+
 describe("Agent panel new-window destination", () => {
   it("opens the verification report first and restores it after inspecting a released worker", async () => {
     const todo = task();

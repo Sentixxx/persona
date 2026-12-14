@@ -1,4 +1,4 @@
-import { test as base, expect, type Page } from "@playwright/test";
+import { test as base, expect, type Page, type Request } from "@playwright/test";
 
 export const AT = "2026-11-28T08:00:00Z";
 export const MACHINE = { id: "demo", name: "Demo Mac", online: true, os: "darwin", host: "herdr" } as const;
@@ -93,7 +93,7 @@ export interface OpenAppOptions {
   origin?: string;
   features?: string[];
   storage?: Record<string, string>;
-  apiOverride?: (path: string) => unknown;
+  apiOverride?: (path: string, request: Request) => unknown;
   onSocketMessage?: (message: Record<string, unknown>, send: (message: Record<string, unknown>) => void) => void;
   inboxItems?: MockInboxItem[];
 }
@@ -172,7 +172,7 @@ export const test = base.extend<{ openApp: OpenAppFn }>({
       await page.route("**/api/v1/**", (route) => {
         const reqUrl = new URL(route.request().url());
         const apiPath = reqUrl.pathname.replace(/^.*\/api\/v1/, "");
-        const override = options.apiOverride?.(apiPath);
+        const override = options.apiOverride?.(apiPath, route.request());
         if (override !== undefined) return route.fulfill({ status: 200, json: override });
         if (/\/file(?:\/|$)/.test(apiPath)) {
           return route.fulfill({ status: 200, contentType: "image/png", body: PNG_1X1 });

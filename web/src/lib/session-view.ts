@@ -37,8 +37,7 @@ export function terminalWaits(
   return s.status === "blocked" || interactions.some((ix) => ix.kind === "screen") || (newest?.state === "failed" && newest.code === "dialog_open");
 }
 
-/** A chat that cannot show its terminal in place but has one (the side panel, #7343): its terminal button opens the
- *  agent's page in the terminal view. Not the assistant's chats, not an embedded one, not a page (it switches in place). */
+/** A side-panel chat that can open its terminal on the panel stack or, on narrow screens, on the Agent's page. */
 export function terminalJump(s: Session | undefined, o: { inPanel?: boolean; assistant?: boolean }): boolean {
   return Boolean(o.inPanel && !o.assistant && canShowTerminal(s));
 }
