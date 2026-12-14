@@ -158,10 +158,11 @@ const tagItemsBatch = 40
 
 // TagItems tags documents, meetings and events that are new or changed, tagItemsBatch per call and at most max calls
 // per run; more reports that untagged ones are left for the next round: the cap was reached, the connection is paused or
-// the run ended (not when no model is set up: the next collection asks again). The items of a batch whose call failed
-// wait (retryWait, per item) and the next batch goes on, so a batch the model keeps failing on costs a call now and then
-// rather than every run, and does not hold back the rest; an item changed since (what the model reads of it) is tried
-// at once. A paused connection or no model returns its error at once without counting.
+// the run ended (not when no model is set up: the next collection asks again). The items of a batch whose call failed,
+// or items the model omitted from its reply, wait (retryWait, per item) without setting TaggedAt and the next batch goes
+// on, so items the model fails or omits do not stay permanently locked at relevance 0, cost a call only after backoff
+// rather than every run, and do not hold back the rest; an item changed since (what the model reads of it) is tried at
+// once. A paused connection or no model returns its error at once without counting.
 func (e *Engine) TagItems(ctx context.Context, max int) (more bool, err error) {
 	if e.Model == nil {
 		return false, nil
@@ -219,16 +220,15 @@ func (e *Engine) TagItems(ctx context.Context, max int) (more bool, err error) {
 			e.logf("tag items: %v (%d item(s), failed %d time(s) in a row, next try in %s)", err, len(batch), f.failures, retryWait(f.failures))
 			continue
 		}
-		for _, it := range batch {
-			e.retries().items.clear(it.Kind + "/" + it.ID)
-		}
 		e.Store.applyMu.Lock()
 		now := time.Now().UTC()
+		tagged := make(map[string]bool, len(out.Items))
 		for _, t := range out.Items {
 			it := byID[t.ID]
 			if it == nil {
 				continue
 			}
+			key := it.Kind + "/" + it.ID
 			if _, exists := e.Store.Item(it.Kind, it.ID); !exists {
 				continue
 			}
@@ -236,22 +236,44 @@ func (e *Engine) TagItems(ctx context.Context, max int) (more bool, err error) {
 			it.Note = oneLine(t.Note)
 			if p := e.FindProject(t.Project); p != nil {
 				it.Projects = addUnique(it.Projects, p.Slug)
-				key := it.Kind + "/" + SafeID(it.ID)
+				projKey := it.Kind + "/" + SafeID(it.ID)
 				n := len(p.Items)
-				if p.Items = addUnique(p.Items, key); len(p.Items) != n {
+				if p.Items = addUnique(p.Items, projKey); len(p.Items) != n {
 					_ = e.Store.PutProject(p)
 				}
 			}
 			_ = e.Store.PutItem(it)
 			e.index(it.Kind, it.ID, it.Title, it.Tagging, it.Note, it.At)
+			tagged[key] = true
+		}
+		var skipped []*Item
+		skippedKeys := make(map[string]bool)
+		for _, it := range batch {
+			key := it.Kind + "/" + it.ID
+			if tagged[key] {
+				continue
+			}
+			if _, exists := e.Store.Item(it.Kind, it.ID); exists {
+				skipped = append(skipped, it)
+				skippedKeys[key] = true
+			}
 		}
 		e.Store.applyMu.Unlock()
-		// Ones the model skipped: mark tagged anyway so they do not come back every run.
 		for _, it := range batch {
-			if it.TaggedAt.IsZero() {
-				it.TaggedAt = now
-				_ = e.Store.PutItem(it)
+			key := it.Kind + "/" + it.ID
+			if !skippedKeys[key] {
+				e.retries().items.clear(key)
 			}
+		}
+		// Leave omitted items untagged so Relevance is not permanently locked at 0;
+		// back them off through the retry set so they retry later instead of every run.
+		if len(skipped) > 0 {
+			var f projectRetry
+			for _, it := range skipped {
+				f = e.retries().items.fail(it.Kind+"/"+it.ID, itemAbout(it))
+			}
+			e.logf("tag items: model omitted %d of %d item(s) (failed %d time(s) in a row, next try in %s)",
+				len(skipped), len(batch), f.failures, retryWait(f.failures))
 		}
 	}
 	return len(todo) > 0, nil // the run ended with some not tried
