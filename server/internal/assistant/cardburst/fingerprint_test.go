@@ -21,6 +21,7 @@ func bashPermission(id, session, cmd string) proto.Interaction {
 }
 
 func TestPatternGroupsSameCommandShapeAcrossDynamicValues(t *testing.T) {
+	tracker := New(nil)
 	cases := []struct {
 		name string
 		a, b proto.Interaction
@@ -84,8 +85,8 @@ func TestPatternGroupsSameCommandShapeAcrossDynamicValues(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			fpA, labelA, _ := Pattern(tc.a)
-			fpB, labelB, _ := Pattern(tc.b)
+			fpA, labelA, _ := tracker.Pattern(tc.a)
+			fpB, labelB, _ := tracker.Pattern(tc.b)
 			if fpA != fpB {
 				t.Fatalf("expected matching fingerprint:\n  a=%s (%s)\n  b=%s (%s)", fpA, labelA, fpB, labelB)
 			}
@@ -94,6 +95,7 @@ func TestPatternGroupsSameCommandShapeAcrossDynamicValues(t *testing.T) {
 }
 
 func TestPatternNeverConflatesDistinctActionsOrRiskClasses(t *testing.T) {
+	tracker := New(nil)
 	baseCurl := bashPermission("ix1", "s1", "curl -s https://api.example.com/items/1")
 	outwardCurl := baseCurl
 	outwardCurl.OutwardWrite = true
@@ -198,8 +200,8 @@ func TestPatternNeverConflatesDistinctActionsOrRiskClasses(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			fpA, labelA, _ := Pattern(tc.a)
-			fpB, labelB, _ := Pattern(tc.b)
+			fpA, labelA, _ := tracker.Pattern(tc.a)
+			fpB, labelB, _ := tracker.Pattern(tc.b)
 			if fpA == fpB {
 				t.Fatalf("expected distinct fingerprints but both were %s (%s vs %s)", fpA, labelA, labelB)
 			}

@@ -40,10 +40,10 @@ func Eligible(ix proto.Interaction) bool {
 //
 // Dynamic argument values (URLs, file paths, numbers, UUIDs, hashes, arbitrary payloads) are normalized
 // into placeholders while preserving interaction kind, gate/risk class (DecisionClass, OutwardWrite,
-// Secret/Fields/Elicitation, Private), tool identity, command verbs, and
+// Secret/Fields/Elicitation, Private, owner-only approval), tool identity, command verbs, and
 // mutating/method flags so distinct or higher-risk operations are never conflated.
-func Pattern(ix proto.Interaction) (fingerprint, label, sample string) {
-	gatePrefix := riskGateKey(ix)
+func (t *Tracker) Pattern(ix proto.Interaction) (fingerprint, label, sample string) {
+	gatePrefix := riskGateKey(ix, t.ownerDecides != nil && t.ownerDecides(ix))
 	var semantic string
 	switch ix.Kind {
 	case proto.IxPermission:
@@ -67,7 +67,7 @@ func Pattern(ix proto.Interaction) (fingerprint, label, sample string) {
 	return fingerprint, label, sample
 }
 
-func riskGateKey(ix proto.Interaction) string {
+func riskGateKey(ix proto.Interaction, ownerDecides bool) string {
 	var b strings.Builder
 	b.WriteString("k=")
 	b.WriteString(ix.Kind)
@@ -83,6 +83,8 @@ func riskGateKey(ix proto.Interaction) string {
 	b.WriteString(boolBit(ix.Secret || len(ix.Fields) > 0 || ix.Elicitation != nil))
 	b.WriteString("|priv=")
 	b.WriteString(boolBit(ix.Private))
+	b.WriteString("|od=")
+	b.WriteString(boolBit(ownerDecides))
 	return b.String()
 }
 

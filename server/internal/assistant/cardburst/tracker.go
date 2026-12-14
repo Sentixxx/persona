@@ -184,13 +184,16 @@ type Tracker struct {
 	maxBuckets    int
 	maxTrackedIDs int
 	now           func() time.Time
+	ownerDecides  func(proto.Interaction) bool
 	buckets       map[bucketKey]*bucket
 	byID          map[string]trackedID
 }
 
 // New creates a Tracker with default burst thresholds and wall-clock time.
-func New() *Tracker {
-	return NewWith(DefaultWindow, DefaultCooldown, DefaultCoalesceAt, DefaultBreakerAt, time.Now)
+func New(ownerDecides func(proto.Interaction) bool) *Tracker {
+	tracker := NewWith(DefaultWindow, DefaultCooldown, DefaultCoalesceAt, DefaultBreakerAt, time.Now)
+	tracker.ownerDecides = ownerDecides
+	return tracker
 }
 
 // NewWith creates a Tracker with explicit thresholds and clock (intended for tests or custom tuning).
@@ -231,7 +234,7 @@ func (t *Tracker) Observe(scope string, ix proto.Interaction) Verdict {
 	if t == nil || strings.TrimSpace(scope) == "" || !Eligible(ix) {
 		return Verdict{}
 	}
-	fp, label, sample := Pattern(ix)
+	fp, label, sample := t.Pattern(ix)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.ensureMapsLocked()
@@ -377,7 +380,7 @@ func (t *Tracker) OnResolved(scope string, ix proto.Interaction, r proto.Resolut
 		return false
 	}
 	if !foundKey && strings.TrimSpace(scope) != "" && Eligible(ix) {
-		fp, _, _ := Pattern(ix)
+		fp, _, _ := t.Pattern(ix)
 		key = bucketKey{scope: scope, fingerprint: fp}
 		foundKey = true
 	}
@@ -411,7 +414,7 @@ func (t *Tracker) ResetPattern(scope string, ix proto.Interaction) {
 	if t == nil || strings.TrimSpace(scope) == "" || !Eligible(ix) {
 		return
 	}
-	fp, _, _ := Pattern(ix)
+	fp, _, _ := t.Pattern(ix)
 	key := bucketKey{scope: scope, fingerprint: fp}
 	t.mu.Lock()
 	defer t.mu.Unlock()

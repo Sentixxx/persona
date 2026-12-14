@@ -202,7 +202,9 @@ func (s *Service) announce(ix proto.Interaction) {
 func (s *Service) cardBurstTracker() *cardburst.Tracker {
 	s.fleet.mu.Lock()
 	if s.fleet.cardBurst == nil {
-		s.fleet.cardBurst = cardburst.New()
+		s.fleet.cardBurst = cardburst.New(func(ix proto.Interaction) bool {
+			return (ix.Kind == proto.IxPermission || ix.Kind == proto.IxPlan) && userApproval(ix) != ""
+		})
 	}
 	t := s.fleet.cardBurst
 	s.fleet.mu.Unlock()

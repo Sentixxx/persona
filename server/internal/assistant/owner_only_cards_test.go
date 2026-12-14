@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,6 +16,82 @@ import (
 	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+func TestTrackerSeparatesOwnerDecidesAndOrdinaryCardsWithSameShape(t *testing.T) {
+	const scope = "session:host-a\x00s1"
+	bash := func(id, command string) proto.Interaction {
+		raw, _ := json.Marshal(map[string]string{"command": command})
+		return proto.Interaction{ID: id, MachineID: "host-a", SessionID: "s1", Kind: proto.IxPermission, ToolName: "Bash", ToolInput: raw}
+	}
+	ordinary := func(id string) proto.Interaction { return bash(id, "python3 build.py") }
+	owner := func(id string) proto.Interaction { return bash(id, "python3 delete.py") }
+	plan := func(id, step string) proto.Interaction {
+		return proto.Interaction{ID: id, SessionID: "s1", Kind: proto.IxPlan, Plan: "Release checklist\n1. " + step}
+	}
+	for _, pair := range [][2]proto.Interaction{
+		{ordinary("ord"), owner("own")},
+		{plan("ord", "Run unit tests"), plan("own", "Delete stale production records")},
+	} {
+		tracker := new(Service).cardBurstTracker()
+		if userApproval(pair[0]) != "" || userApproval(pair[1]) == "" {
+			t.Fatalf("expected an ordinary and an owner-only %s card", pair[0].Kind)
+		}
+		first, _, _ := tracker.Pattern(pair[0])
+		second, _, _ := tracker.Pattern(pair[1])
+		if first == second {
+			t.Fatalf("ordinary and owner-only cards share fingerprint %s", first)
+		}
+	}
+	t.Run("ordinary cards do not coalesce first owner-only card", func(t *testing.T) {
+		tracker := new(Service).cardBurstTracker()
+		for index := 1; index <= 2; index++ {
+			if !tracker.Observe(scope, ordinary(fmt.Sprintf("ord-%d", index))).AllowNormal() {
+				t.Fatalf("ordinary card %d did not get a normal verdict", index)
+			}
+		}
+		verdict := tracker.Observe(scope, owner("own-1"))
+		if !verdict.AllowNormal() || verdict.Coalesced() || verdict.SuppressNotification() || verdict.Count() != 1 {
+			t.Fatalf("first owner-only card was coalesced by ordinary cards: %+v", verdict)
+		}
+	})
+	t.Run("owner-only cards do not prematurely trip breaker for first ordinary card", func(t *testing.T) {
+		tracker := new(Service).cardBurstTracker()
+		for index := 1; index <= 5; index++ {
+			if tracker.Observe(scope, owner(fmt.Sprintf("own-%d", index))).Tripped() {
+				t.Fatalf("owner card %d tripped breaker", index)
+			}
+		}
+		verdict := tracker.Observe(scope, ordinary("ord-1"))
+		if !verdict.AllowNormal() || verdict.Tripped() || verdict.Count() != 1 {
+			t.Fatalf("first ordinary card after owner-only cards: %+v", verdict)
+		}
+	})
+	t.Run("owner-only card during open ordinary breaker does not corrupt breaker counts", func(t *testing.T) {
+		tracker := new(Service).cardBurstTracker()
+		for index := 1; index <= 8; index++ {
+			verdict := tracker.Observe(scope, ordinary(fmt.Sprintf("ord-%d", index)))
+			if index >= 6 && (!verdict.Tripped() || verdict.Count() != index) {
+				t.Fatalf("ordinary card %d should trip breaker: %+v", index, verdict)
+			}
+		}
+		if verdict := tracker.Observe(scope, owner("own-mid-breaker")); !verdict.AllowNormal() || verdict.Count() != 1 {
+			t.Fatalf("owner card during ordinary breaker: %+v", verdict)
+		}
+		if verdict := tracker.Observe(scope, ordinary("ord-9")); !verdict.Tripped() || verdict.Count() != 9 {
+			t.Fatalf("ordinary card after interleaved owner card: %+v", verdict)
+		}
+	})
+	t.Run("plans sharing heading line stay separated by owner approval", func(t *testing.T) {
+		tracker := new(Service).cardBurstTracker()
+		for index := 1; index <= 2; index++ {
+			tracker.Observe(scope, plan(fmt.Sprintf("plan-ord-%d", index), "Run unit tests"))
+		}
+		verdict := tracker.Observe(scope, plan("plan-own-1", "Delete old production records"))
+		if !verdict.AllowNormal() || verdict.Count() != 1 {
+			t.Fatalf("first destructive plan coalesced with benign plans: %+v", verdict)
+		}
+	})
+}
 
 // ownerOnlyCards are every value of the closed set.
 func ownerOnlyCards() []ownerOnlyCard {
