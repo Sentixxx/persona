@@ -2,8 +2,10 @@ package assistant
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -278,4 +280,68 @@ func TestSupervisionPRConflictFailedDispatchReleasesReservation(t *testing.T) {
 	s.superviseTimes = superviseTimings{gather: 1, every: 1, urgent: 1}
 	s.sendDigest(ctx)
 	waitFor(t, "the recovered conflict after its durable outbox write", func() bool { return len(f.notices()) == 1 })
+}
+
+func TestRejectedWorkerReportDoesNotRepeatBlockedNotice(t *testing.T) {
+	store := newContainerWorkspaceMemStore()
+	s, _, todo := newSupervisedServiceOn(t, store)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	a := todo.Agents[0]
+	args := map[string]any{
+		"kind": "progress", "text": "Waiting for publication", "delivery_pr": "https://github.com/example/project/issues/7",
+		"reported_at": now, "report_id": "00000000-0000-4000-8000-000000000001",
+	}
+	for i := range 3 {
+		if i == 2 {
+			args["report_id"] = "00000000-0000-4000-8000-000000000002"
+			args["reported_at"] = now.Add(time.Second)
+		}
+		raw, _ := json.Marshal(args)
+		if _, err := s.reportToSupervisor(ctx, a.MachineID, a.SessionID, raw, now); err == nil || !strings.Contains(err.Error(), "delivery_pr must be a full pull request URL") {
+			t.Fatalf("attempt %d rejection: %v", i, err)
+		}
+		items, err := s.feedItems(ctx, todo.Supervision.Supervisor, time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, item := range items {
+			if item.Kind == feedReport && item.Ref == todo.ID && strings.Contains(string(item.Body), "delivery_pr must be a full pull request URL") {
+				n++
+			}
+		}
+		if want := 1 + i/2; n != want {
+			t.Fatalf("attempt %d: got %d blocked notices, want %d", i, n, want)
+		}
+	}
+}
+
+func TestAlreadyQueuedSupervisionSignalIsNotReservedAgain(t *testing.T) {
+	s, _ := newQuietServiceOn(t, newContainerWorkspaceMemStore())
+	ctx := t.Context()
+	now := time.Now().UTC()
+	g := superviseSignal{Todo: "todo", Kind: sigReport, Report: upReportBlocked, Key: "report-key", To: "conv1"}
+	entry := prompts.SuperviseEntry{ID: g.Todo, Kind: g.Kind, Report: g.Report}
+	_, kept, _, err := s.reserveSupervision(ctx, []prompts.SuperviseEntry{entry}, []superviseSignal{g}, now)
+	if err != nil || len(kept) != 1 {
+		t.Fatalf("initial reservation: %v, %v", kept, err)
+	}
+	message := digestRelayMsg(kept, now)
+	message.Signals = encodeDigestSignals(kept)
+	if n, err := s.queueRelayDurable(g.To, message); err != nil || n != 1 {
+		t.Fatalf("queue admission: %d, %v", n, err)
+	}
+	s.updateSupervisePending(func(pending map[string]superviseSignal) { pending[g.id()] = g })
+	g.At = now.Add(time.Minute)
+	_, kept, _, err = s.reserveSupervision(ctx, []prompts.SuperviseEntry{entry}, []superviseSignal{g}, g.At)
+	if err != nil || len(kept) != 0 {
+		t.Fatalf("already queued key reserved again: %v, %v", kept, err)
+	}
+	g.Key = "new-report-key"
+	entry.Last = "Different report"
+	_, kept, _, err = s.reserveSupervision(ctx, []prompts.SuperviseEntry{entry}, []superviseSignal{g}, g.At)
+	if err != nil || len(kept) != 1 {
+		t.Fatalf("new key with a different report was dropped: %v, %v", kept, err)
+	}
 }

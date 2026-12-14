@@ -1075,23 +1075,27 @@ func (s *Service) agentTool(ctx context.Context, machine, session, name string, 
 	return proto.TextResult("unknown tool "+name, true)
 }
 
+var reportRejectionLocks cardLocks
+
 // reportToSupervisor turns agent machine/session's report into a signal for the supervisor of the task it works
 // for: in the next Supervision message (a question, a block or a finish soon: they are urgent). A question with urgent
 // false is no signal: it goes into the queue of questions that can wait (later.go) when a briefing will list it.
 func (s *Service) reportToSupervisor(ctx context.Context, machine, session string, args json.RawMessage, now time.Time) (answer string, reportErr error) {
 	var a struct {
-		Kind     string                       `json:"kind"`
-		Text     string                       `json:"text"`
-		Evidence []string                     `json:"evidence"`
-		Step     int                          `json:"step"`
-		Steps    int                          `json:"steps"`
-		Urgent   *bool                        `json:"urgent"`
-		Criteria []criterionReport            `json:"criteria"`
-		Handoff  *taskHandoffReceipt          `json:"handoff_receipt"`
-		Findings *[]investigationFinding      `json:"findings"`
-		Phase    *assistantwire.TaskPhase     `json:"phase"`
-		Wait     *assistantwire.TaskWaitState `json:"wait_state"`
-		PR       string                       `json:"delivery_pr"`
+		Kind       string                       `json:"kind"`
+		Text       string                       `json:"text"`
+		Evidence   []string                     `json:"evidence"`
+		Step       int                          `json:"step"`
+		Steps      int                          `json:"steps"`
+		Urgent     *bool                        `json:"urgent"`
+		Criteria   []criterionReport            `json:"criteria"`
+		Handoff    *taskHandoffReceipt          `json:"handoff_receipt"`
+		Findings   *[]investigationFinding      `json:"findings"`
+		Phase      *assistantwire.TaskPhase     `json:"phase"`
+		Wait       *assistantwire.TaskWaitState `json:"wait_state"`
+		PR         string                       `json:"delivery_pr"`
+		ReportID   string                       `json:"report_id"`
+		ReportedAt time.Time                    `json:"reported_at"`
 	}
 	if err := json.Unmarshal(args, &a); err != nil {
 		return "", supervisequeue.FormatReportArgsError(err)
@@ -1232,6 +1236,22 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 	}
 	if err := s.recordTaskRuntimeReport(ctx, t, machine, session, a.Kind, phase, a.Wait, a.PR, block, now); err != nil {
 		if a.PR != "" {
+			if store := s.store(); store != nil && len(a.ReportID) == 36 && !strings.ContainsAny(a.ReportID, "/\\") && !a.ReportedAt.IsZero() {
+				key := "assistant.worker_report." + t.ID + "." + machine + "." + session + "." + a.ReportID + ".rejection"
+				reportRejectionLocks.acquire(key)
+				defer reportRejectionLocks.release(key)
+				var notified bool
+				found, readErr := store.Setting(ctx, key, &notified)
+				if readErr != nil {
+					return "", errors.Join(err, readErr)
+				}
+				if found && notified {
+					return "", err
+				}
+				if writeErr := store.PutSetting(ctx, key, true); writeErr != nil {
+					return "", errors.Join(err, writeErr)
+				}
+			}
 			repair, _ := json.Marshal(map[string]any{"id": t.ID, "role": "delivery", "urls": []string{a.PR}})
 			detail := i18n.T(s.lang(ctx), "assistant-tasks.delivery_pr_unlinked") + "\n" + clip(a.PR, 2048) + "\n" + err.Error() + "\ntodo_repository_links_add " + string(repair)
 			evidence := []string{clip(a.PR, 2048)}
