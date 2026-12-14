@@ -58,9 +58,14 @@ export class HermesAcp {
         disconnect()
       }
     })
-    child.stdin.once('error', () => {
+    this.failWrite = () => {
+      this.writeFailed = true
       void this.stop().catch(disconnect)
-    })
+    }
+    child.stdin.on('error', this.failWrite)
+    child.stdout.on('error', () => {})
+    child.stderr.on('error', () => {})
+    lines.on('error', () => {})
     lines.on('line', (line) => {
       let msg
       try { msg = JSON.parse(line) } catch { return }
@@ -107,12 +112,12 @@ export class HermesAcp {
     try {
       this.child.stdin.write(line, (error) => {
         if (!error) return
-        this.writeFailed = true
+        this.failWrite()
         onFailure?.(new Error('Hermes ACP disconnected'))
       })
       return true
     } catch {
-      this.writeFailed = true
+      this.failWrite()
       return false
     }
   }
