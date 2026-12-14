@@ -14,6 +14,9 @@ import {
   draftToProfileInput,
   isProfileDraftDirty,
   profileDraftProblems,
+  profileLauncherAgent,
+  profileLauncherEfforts,
+  profilePurposeEfforts,
   profileToDraft,
   type CandidateDraftEntry,
   type LauncherDraftEntry,
@@ -36,7 +39,7 @@ import {
   type ModelProfileSaveInput,
 } from "../../lib/model-profiles";
 import { namedLauncher, namesFromProviders, providerIdNote, providerLabel, providerTitle, type Named } from "../../lib/provider-names";
-import { EFFORT_LEVELS, type ProviderView } from "../../lib/providers";
+import type { ProviderView } from "../../lib/providers";
 import { BYPASS_MODE, bypassWarning, effortTitle, modeTitle } from "../../lib/session-actions";
 import { Button, cx, Switch } from "../../ui/atoms";
 import { useAnyBlocked } from "../../lib/execution";
@@ -245,7 +248,9 @@ export function ModelProfileEditor({
       .filter((l) => !used.has(l.name));
   }, [managedLaunchers, providers, draft.launchers]);
 
-  const problems = useMemo(() => profileDraftProblems(draft, launcherKinds), [draft, launcherKinds]);
+  const managedAgents = useMemo(() => new Map(managedLaunchers.map(({ name, agent }) => [name, agent])), [managedLaunchers]);
+  const problems = useMemo(() => profileDraftProblems(draft, launcherKinds, providers, purposes, managedAgents),
+    [draft, launcherKinds, providers, purposes, managedAgents]);
   const dirty = useMemo(() => isProfileDraftDirty(draft, initialDraft), [draft, initialDraft]);
   // a candidate whose four dimensions the hub blocks (views/execution/ExecutionCheck.tsx) keeps the preset from saving
   const execBlocked = useAnyBlocked(PROFILE_EXECUTION_SCOPE);
@@ -646,7 +651,7 @@ function PurposeBindingCard({
   const chosen = providers.find((v) => v.id === runsOn);
   const effectiveProvider = providers.find((v) => v.id === purpose.effective?.provider);
   const isDirectApi = chosen?.kind === "api";
-  const listProvider = entry.included && chosen?.kind === "launcher" ? chosen.id : "";
+  const listProvider = entry.included && runsOn.startsWith("launcher.") && (!chosen || chosen.kind === "launcher") ? runsOn : "";
   const { list: launcherList, reload: reloadLauncher, hasPicker } = useLauncherModels(listProvider, {
     manager,
     machine: purpose.machine_id,
@@ -672,8 +677,9 @@ function PurposeBindingCard({
         sameResolvedProvider ? resolved : undefined,
         launcherList.list?.local_default,
       );
+  const allowed = profilePurposeEfforts(purpose.kind, chosen, chosenAgent);
   const binding = launcherBindingState(launcherList.list, entry, followed, {
-    allowed: allowOff ? ["off", ...EFFORT_LEVELS] : EFFORT_LEVELS,
+    allowed: allowOff ? ["off", ...allowed] : allowed,
     allowUnknown: allowOff || takesEffort(chosenAgent, chosen) || chosenAgent === "codex",
     // Purpose bindings keep the chosen level as its own field and leave empty/off untouched;
     // launcher overrides and tier candidates intentionally keep the suffix-only normalization.
@@ -831,7 +837,7 @@ function PurposeBindingCard({
             />
           )}
 
-          {effortAllowed && !isOrch && (
+          {(effortAllowed || entry.effort) && !isOrch && (
             <ProfileEffortSelect
               chosen={chosen}
               launcherBinding={binding}
@@ -937,7 +943,10 @@ function LauncherOverrideCard({
     onChange(next);
   };
 
-  const binding = launcherBindingState(launcherList.list, entry, { model: managed?.model || provider?.model });
+  const chosenAgent = profileLauncherAgent(providerId, launcherList.list?.agent || managed?.agent || provider?.agent);
+  const binding = launcherBindingState(launcherList.list, entry, { model: managed?.model || provider?.model }, {
+    allowed: profileLauncherEfforts(chosenAgent),
+  });
   useCanonicalLauncherBinding(binding.legacy, applyBindingPatch);
   const explicitVariant = Boolean(entry.model && binding.folded);
   const effortValue = !explicitVariant && entry.effort === undefined ? UNSET_EFFORT : binding.value;
@@ -1343,6 +1352,7 @@ function TierCandidateCard({
     launcherList.list?.local_default,
   );
   const binding = launcherBindingState(launcherList.list, candidate, followed, {
+    allowed: profileLauncherEfforts(chosenAgent),
     allowUnknown: takesEffort(chosenAgent, chosenProvider) || chosenAgent === "codex",
   });
   useCanonicalLauncherBinding(binding.legacy, onChange);

@@ -74,7 +74,7 @@ func (s *Service) modelProfileSwitchLocked(ctx context.Context, id string, by Pr
 	if p.Purposes, err = s.normalizeProfilePurposes(ctx, p.Purposes, map[string]modelRecord{}, stored); err != nil {
 		return modelProfileSwitch{}, false, err
 	}
-	if err := checkModelProfile(&p, stored); err != nil {
+	if err := s.checkModelProfile(ctx, &p, stored); err != nil {
 		return modelProfileSwitch{}, false, err
 	}
 	state, err := s.readModelProfileState(ctx)

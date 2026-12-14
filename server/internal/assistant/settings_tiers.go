@@ -52,6 +52,20 @@ type tierChange struct {
 // editTiers applies e to ps (fresh from the store; changed in place) and says what changed in which profile. Only the
 // tiers are checked: something else in a profile that no longer holds (a deleted provider) does not stop a tier edit.
 func editTiers(ps *modelProfiles, e tierEdit, now time.Time) ([]tierChange, error) {
+	return editTiersChecked(ps, e, now, checkModelTiers)
+}
+
+func (s *Service) editTiers(ctx context.Context, ps *modelProfiles, edit tierEdit, now time.Time) ([]tierChange, error) {
+	stored, err := s.readStoredLaunchers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return editTiersChecked(ps, edit, now, func(tiers map[string]ModelTier) error {
+		return checkProfileTiers(tiers, stored, func(machine, name string) string { return s.profileShellAgent(ctx, machine, name) })
+	})
+}
+
+func editTiersChecked(ps *modelProfiles, e tierEdit, now time.Time, check func(map[string]ModelTier) error) ([]tierChange, error) {
 	if len(ps.Profiles) == 0 {
 		return nil, errModelProfileEmpty
 	}
@@ -125,7 +139,7 @@ func editTiers(ps *modelProfiles, e tierEdit, now time.Time) ([]tierChange, erro
 			}
 			p.Tiers[name] = t
 		}
-		if err := checkModelTiers(p.Tiers); err != nil {
+		if err := check(p.Tiers); err != nil {
 			return nil, fmt.Errorf("%s (%s): %w", p.Name, p.ID, err)
 		}
 		if t, ok := p.Tiers[name]; ok {
@@ -241,7 +255,7 @@ func (s *Service) setModelTiers(ctx context.Context, v json.RawMessage) (*ownCha
 	ps, err := s.modelProfilesLocked(ctx)
 	var changes []tierChange
 	if err == nil {
-		changes, err = editTiers(&ps, e, time.Now().UTC())
+		changes, err = s.editTiers(ctx, &ps, e, time.Now().UTC())
 	}
 	s.models.mu.Unlock()
 	if err != nil {
@@ -325,7 +339,7 @@ func (s *Service) saveTierEditLocked(ctx context.Context, revision int64, e tier
 		return "", "", stale
 	}
 	now := time.Now().UTC()
-	changes, err := editTiers(&ps, e, now)
+	changes, err := s.editTiers(ctx, &ps, e, now)
 	if err != nil {
 		return "", "", err
 	}
