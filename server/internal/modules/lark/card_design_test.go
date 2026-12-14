@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -442,5 +443,172 @@ func TestTaskDigestSummaryMasksEmailInCallbackLabel(t *testing.T) {
 	}
 	if !strings.Contains(summaryCard, `"t":"任务联系 [email]"`) {
 		t.Fatalf("callback t should carry the masked label:\n%s", summaryCard)
+	}
+}
+
+// markdownTableFixture is a small GFM table whose header carries marker so a test can tell tables apart.
+func markdownTableFixture(marker string) string {
+	return "| Metric " + marker + " | Value |\n| --- | --- |\n| rows" + marker + " | 42 |\n"
+}
+
+func TestLimitMarkdownTablesBudget(t *testing.T) {
+	md := markdownTableFixture("A") + "\n\n prose \n\n" + markdownTableFixture("B") + "\n\n" + markdownTableFixture("C")
+	if n := botcard.CountMarkdownTables(md); n != 3 {
+		t.Fatalf("CountMarkdownTables = %d, want 3", n)
+	}
+
+	// First table kept, the other two deterministically converted to bullet fallback text.
+	out, kept := botcard.LimitMarkdownTables(md, 1)
+	if kept != 1 || botcard.CountMarkdownTables(out) != 1 {
+		t.Fatalf("LimitMarkdownTables kept=%d tables=%d, want 1/1:\n%s", kept, botcard.CountMarkdownTables(out), out)
+	}
+	if !strings.Contains(out, "Metric A") {
+		t.Fatalf("the first table must survive verbatim:\n%s", out)
+	}
+	for _, marker := range []string{"B", "C"} {
+		if strings.Contains(out, "Metric "+marker+" |") {
+			t.Fatalf("table %s must be converted, not kept as pipe table:\n%s", marker, out)
+		}
+		if !strings.Contains(out, "Metric "+marker+"：rows"+marker) {
+			t.Fatalf("converted table %s must keep its rows as bullets:\n%s", marker, out)
+		}
+	}
+
+	// maxTables 0 converts every table; negative disables the limit.
+	if out0, kept0 := botcard.LimitMarkdownTables(md, 0); kept0 != 0 || botcard.CountMarkdownTables(out0) != 0 {
+		t.Fatalf("max 0: kept=%d tables=%d", kept0, botcard.CountMarkdownTables(out0))
+	}
+	if outAll, keptAll := botcard.LimitMarkdownTables(md, -1); keptAll != 3 || outAll != md {
+		t.Fatalf("negative limit must leave markdown untouched: kept=%d", keptAll)
+	}
+
+	// Tables inside fenced code are not card tables.
+	fenced := "```\n" + markdownTableFixture("F") + "```\n"
+	if n := botcard.CountMarkdownTables(fenced); n != 0 {
+		t.Fatalf("fenced table counted = %d, want 0", n)
+	}
+	if out, kept := botcard.LimitMarkdownTables(fenced, 0); kept != 0 || out != fenced {
+		t.Fatalf("fenced code must be untouched: kept=%d", kept)
+	}
+}
+
+// collectMarkdownContents gathers every markdown component's content string from a card JSON tree.
+func collectMarkdownContents(v any, out *[]string) {
+	switch x := v.(type) {
+	case map[string]any:
+		if tag, _ := x["tag"].(string); tag == "markdown" {
+			if c, ok := x["content"].(string); ok {
+				*out = append(*out, c)
+			}
+		}
+		for _, child := range x {
+			collectMarkdownContents(child, out)
+		}
+	case []any:
+		for _, child := range x {
+			collectMarkdownContents(child, out)
+		}
+	}
+}
+
+// countNativeTableBlocks counts tag=="table" elements in a card JSON tree.
+func countNativeTableBlocks(v any) int {
+	n := 0
+	switch x := v.(type) {
+	case map[string]any:
+		if tag, _ := x["tag"].(string); tag == "table" {
+			n++
+		}
+		for _, child := range x {
+			n += countNativeTableBlocks(child)
+		}
+	case []any:
+		for _, child := range x {
+			n += countNativeTableBlocks(child)
+		}
+	}
+	return n
+}
+
+// Regression for the 230099 card table limit: a digest card with one root table plus many tables
+// inside panel answers must stay within botcard.MaxCardTables in total, converting overflow tables
+// to bullets rather than asking Feishu to reject the whole card.
+func TestTaskResultCardEnforcesDeterministicTableBudget(t *testing.T) {
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	in := taskResultInput{
+		lang: i18n.En, now: now, title: "Task digest · 8", tag: "Done", total: 8,
+		primary: botcard.Btn("Continue", botcard.Primary, map[string]any{"a": "switch"}),
+	}
+	for i := 0; i < 8; i++ {
+		answer := markdownTableFixture("1-"+strconv.Itoa(i)) + "\n" + markdownTableFixture("2-"+strconv.Itoa(i))
+		in.entries = append(in.entries, taskResultEntry{
+			level: cardLevelDone, title: "run " + strconv.Itoa(i), link: "https://hub.example/persona/task",
+			machine: "mac", at: now.Add(-time.Duration(i+1) * time.Minute), answer: answer,
+		})
+	}
+
+	card, _ := taskResultCard(in)
+	raw := card.JSON()
+	if err := botcard.ValidateCardNesting(raw); err != nil {
+		t.Fatalf("table-budget card nesting invalid: %v\n%s", err, raw)
+	}
+	if len(raw) > answerCardMaxBytes {
+		t.Fatalf("table-budget card = %d bytes > %d", len(raw), answerCardMaxBytes)
+	}
+
+	var tree any
+	if err := json.Unmarshal([]byte(raw), &tree); err != nil {
+		t.Fatal(err)
+	}
+	nativeTables := countNativeTableBlocks(tree)
+	if nativeTables != 1 {
+		t.Fatalf("native table blocks = %d, want exactly the root table", nativeTables)
+	}
+	var contents []string
+	collectMarkdownContents(tree, &contents)
+	panelTables := 0
+	for _, c := range contents {
+		panelTables += botcard.CountMarkdownTables(c)
+	}
+	if total := nativeTables + panelTables; total > botcard.MaxCardTables {
+		t.Fatalf("total tables = %d (root %d + panel %d) > budget %d", total, nativeTables, panelTables, botcard.MaxCardTables)
+	}
+	// 16 panel tables in, at most MaxCardTables-1 = 4 may remain tables; the rest survive as bullets.
+	if panelTables > botcard.MaxCardTables-1 {
+		t.Fatalf("panel tables = %d > %d", panelTables, botcard.MaxCardTables-1)
+	}
+	if !strings.Contains(raw, "Metric 2-7：rows2-7") {
+		t.Fatalf("overflow table rows should survive as bullet text:\n%s", raw)
+	}
+}
+
+func TestTaskResultCardBudgetsPersonaCardTables(t *testing.T) {
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	chart := "```persona-card\n" + `{"type":"stacked_bar","title":"Distribution","segments":[{"label":"A","value":1},{"label":"B","value":2}]}` + "\n```"
+	in := taskResultInput{lang: i18n.En, now: now, title: "Task digest · 3", tag: "Done", total: 3}
+	for i := 0; i < 3; i++ {
+		in.entries = append(in.entries, taskResultEntry{
+			level: cardLevelDone, title: "run " + strconv.Itoa(i), link: "https://hub.example/persona/task",
+			machine: "mac", at: now.Add(-time.Duration(i+1) * time.Minute), answer: chart + "\n\n" + chart,
+		})
+	}
+	card, _ := taskResultCard(in)
+	raw := card.JSON()
+	var tree any
+	if err := json.Unmarshal([]byte(raw), &tree); err != nil {
+		t.Fatal(err)
+	}
+	nativeTables := countNativeTableBlocks(tree)
+	var contents []string
+	collectMarkdownContents(tree, &contents)
+	panelTables := 0
+	for _, c := range contents {
+		panelTables += botcard.CountMarkdownTables(c)
+	}
+	if total := nativeTables + panelTables; total > botcard.MaxCardTables {
+		t.Fatalf("persona charts produced %d tables (root %d + panel %d) > %d\n%s", total, nativeTables, panelTables, botcard.MaxCardTables, raw)
+	}
+	if panelTables > botcard.MaxCardTables-1 {
+		t.Fatalf("panel tables=%d, want at most %d", panelTables, botcard.MaxCardTables-1)
 	}
 }

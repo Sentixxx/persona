@@ -320,21 +320,32 @@ func buildTaskResultCard(in taskResultInput, levels []string, errs int, ageText,
 			"when":   taskWhenCell(e, in.now),
 		})
 	}
+	rootTables := 0
 	if len(rows) > 0 {
+		rootTables = 1
 		pageSize := max(1, min(cardTableRowsMost, len(rows)))
 		if tbl := botcard.TableBlock(cols, rows, botcard.WithTablePageSize(pageSize)); tbl != nil {
 			card.Body.Elements = append(card.Body.Elements, tbl)
 		}
 	}
 
+	// Deterministic table-count budget against Feishu's 230099 card table limit: the root table
+	// takes one slot, and every GFM pipe table a panel answer's markdown renders counts as another
+	// (the same MaxCardTables budget the answer renderer splits cards at). Tables beyond the budget
+	// are converted to bullet text, preserving their rows instead of rejecting the whole card.
+	panelTableBudget := botcard.MaxCardTables - rootTables
+	panelTablesUsed := 0
+
 	clippedAny := false
 	if withPanels {
 		for i, e := range in.entries {
-			md := maskEmails(e.answer)
+			md := botcard.PersonaCards(maskEmails(e.answer))
 			if panelCap > 0 && len([]rune(md)) > panelCap {
 				md = clip(md, panelCap)
 				clippedAny = true
 			}
+			md, kept := botcard.LimitMarkdownTables(md, panelTableBudget-panelTablesUsed)
+			panelTablesUsed += kept
 			// Stable plain-Markdown panel title: bold localized status + the escaped row title.
 			// A <text_tag> inside collapsible_panel.header.title is not guaranteed to render on
 			// every Feishu client; the row's colored options tag in the root table already carries

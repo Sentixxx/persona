@@ -685,6 +685,27 @@ func (h *Manager) messageChat(id string) string {
 	return b.msgChat.m[id]
 }
 
+// rememberMessageKind notes the landed msg_type of a message the bot sent (the card path may
+// have degraded to post/text). Memory only and bounded like msgChat.
+func (h *Manager) rememberMessageKind(id, kind string) {
+	if id == "" || kind == "" {
+		return
+	}
+	b := &h.bots
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.msgKind.put(id, kind)
+}
+
+// messageKind returns the remembered msg_type of a bot-sent message, "" when the id is unknown
+// (a restart or an evicted ring entry): callers then let Feishu answer the PATCH.
+func (h *Manager) messageKind(id string) string {
+	b := &h.bots
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.msgKind.m[id]
+}
+
 var errBotReplyChat = &rpc.Error{Code: assistantwire.CodeChatDenied, Message: "feishu: a reply goes into the chat of the message it answers, and that chat is not one the bot may send into"}
 
 // checkReplyParent refuses a reply whose parent message is in a chat the bot may not send into: a reply lands in the

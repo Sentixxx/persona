@@ -305,6 +305,10 @@ func (h *Manager) feishuCall(ctx context.Context, method string, params json.Raw
 	case assistantwire.FeishuGuestEnd:
 		return map[string]any{}, h.endGuest(ctx, a.Guest, a.Outcome)
 	case assistantwire.FeishuUpdateCard:
+		if kind := h.messageKind(a.MessageID); kind != "" && kind != botcard.TypeInteractive {
+			h.logf("bots: card update skipped for known %s message %s", kind, a.MessageID)
+			return nil, &botcard.APIError{Op: "update card", Code: 230001, Msg: "This message is NOT a card"}
+		}
 		card := h.decorateFeishuDMCard(ctx, set, h.messageChat(a.MessageID), a.Card)
 		return map[string]any{}, api.UpdateCard(ctx, a.MessageID, card)
 	case assistantwire.FeishuCardCreate:

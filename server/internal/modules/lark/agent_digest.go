@@ -67,8 +67,13 @@ func (d agentDigestDriver) renderSummary(ctx context.Context, _ string, entries 
 	return agentDigestCard(d.core().botLang(ctx), d.core(), ctx, entries, total)
 }
 
-func (d agentDigestDriver) digestPost(ctx context.Context, card *botcard.Card, fallback string) (string, error) {
-	return d.core().botPost(ctx, "", card, fallback)
+func (d agentDigestDriver) digestPost(ctx context.Context, card *botcard.Card, fallback string) (string, string, error) {
+	s := d.core()
+	mid, err := s.botPost(ctx, "", card, fallback)
+	if err != nil {
+		return mid, "", err
+	}
+	return mid, digestMessageKind(ctx, s, mid), nil
 }
 
 func (d agentDigestDriver) digestUpdate(ctx context.Context, messageID string, card *botcard.Card) error {

@@ -108,10 +108,37 @@ func nonContentAPIError(e *APIError) bool {
 	return false
 }
 
+// notCardNeedles are the lower-cased message fragments that prove an update/PATCH target is not an
+// interactive card. They cover Feishu's observed 230001 "This message is NOT a card" (a card send that
+// degraded to rich text left a post/text message id tracked as the card), the 230001
+// "Only interactive messages can be updated" wording and the older 230025 "card is not a card".
+// A bare 230001 invalid-parameter answer without one of these is a content/parameter rejection, not
+// a target-type one.
+var notCardNeedles = []string{"not a card", "only interactive messages"}
+
+// NotCard reports whether err proves the targeted message is not an interactive card, so a card
+// PATCH can never succeed for that message id: the tracked id is a text/rich-text fallback. The
+// type is fixed for the message, so stripping images or link buttons and retrying the PATCH cannot
+// help; callers must not run content/button retries and must instead post a fresh card and rebind
+// the new id. Matched on the error text so the classification survives the bus's canonical
+// "feishu <op>: <code> <msg>" wrapping.
+func NotCard(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, needle := range notCardNeedles {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
+}
+
 // isNonContentInvalidParam reports whether a 230001 ("invalid request parameter") error clearly points at the target
 // message/chat/recipient or message type rather than the card/post content payload.
 func isNonContentInvalidParam(lowerMsg string) bool {
-	for _, needle := range []string{"only interactive messages", "message_id", "receive_id", "chat_id"} {
+	for _, needle := range append(append([]string{}, notCardNeedles...), "message_id", "receive_id", "chat_id") {
 		if strings.Contains(lowerMsg, needle) {
 			return true
 		}
@@ -127,7 +154,7 @@ func CardRejected(err error) bool {
 	if !errors.As(err, &e) {
 		return false
 	}
-	if nonContentAPIError(e) {
+	if nonContentAPIError(e) || NotCard(e) {
 		return false
 	}
 	lowerMsg := strings.ToLower(e.Msg)
@@ -148,7 +175,7 @@ func PostRejected(err error) bool {
 	if !errors.As(err, &e) {
 		return false
 	}
-	if nonContentAPIError(e) {
+	if nonContentAPIError(e) || NotCard(e) {
 		return false
 	}
 	lowerMsg := strings.ToLower(e.Msg)

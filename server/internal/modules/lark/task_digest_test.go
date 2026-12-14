@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,11 +25,15 @@ type fakeCoalescerDriver[E any] struct {
 	mu           sync.Mutex
 	now          time.Time
 	posts        []string // message ids returned by digestPost
+	postKinds    []string // msg_type each successful post landed as, paired with posts
+	postKind     string   // kind every successful post returns when kindQueue is empty; "" = unknown
+	kindQueue    []string // optional per-post kinds, consumed in order (may include "")
 	postAttempts int
 	postErr      error
 	postID       string // non-empty with postErr models an ambiguous post that returned a message id
 	updateErr    error
-	updates      []string // message ids edited
+	updateErrs   map[string]error // per-message-id update errors (wins over updateErr)
+	updates      []string         // message ids edited
 	remembers    []string
 	timers       []func()
 	logs         []string
@@ -56,21 +61,30 @@ func (d *fakeCoalescerDriver[E]) renderFirst(_ context.Context, _ string, e E) (
 func (d *fakeCoalescerDriver[E]) renderSummary(_ context.Context, _ string, entries []E, total int) (*botcard.Card, string) {
 	return botcard.NewCard("summary:"+strconv.Itoa(total), botcard.Blue, "summary"), "fb"
 }
-func (d *fakeCoalescerDriver[E]) digestPost(_ context.Context, _ *botcard.Card, _ string) (string, error) {
+func (d *fakeCoalescerDriver[E]) digestPost(_ context.Context, _ *botcard.Card, _ string) (string, string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.postAttempts++
 	if d.postErr != nil {
-		return d.postID, d.postErr
+		return d.postID, "", d.postErr
 	}
 	id := "p" + strconv.Itoa(len(d.posts)+1)
 	d.posts = append(d.posts, id)
-	return id, nil
+	kind := d.postKind
+	if len(d.kindQueue) > 0 {
+		kind = d.kindQueue[0]
+		d.kindQueue = d.kindQueue[1:]
+	}
+	d.postKinds = append(d.postKinds, kind)
+	return id, kind, nil
 }
 func (d *fakeCoalescerDriver[E]) digestUpdate(_ context.Context, messageID string, _ *botcard.Card) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.updates = append(d.updates, messageID)
+	if err, ok := d.updateErrs[messageID]; ok {
+		return err
+	}
 	return d.updateErr
 }
 func (d *fakeCoalescerDriver[E]) rememberFirst(_ context.Context, messageID, _ string, _ E) {
@@ -909,4 +923,230 @@ func TestKeyedCoalescerRecoversFailedSummaryPost(t *testing.T) {
 			t.Fatalf("posts after trailing flush = %v, want [p1 p2]", got)
 		}
 	})
+}
+
+// ---- not-a-card target type and fallback-kind preservation ----
+
+// A tracked message that landed as rich text (the card post degraded) must never be PATCHed:
+// arrivals coalesce the replacement to the debounced trailing flush, so a burst creates at most
+// one replacement instead of a chain of fallback messages per arrival.
+func TestKeyedCoalescerKnownNonCardSkipsUpdateAndCoalescesReplacement(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(83_000, 0)
+	d := &fakeCoalescerDriver[string]{now: now, allowed: true, postKind: botcard.TypePost}
+	c := newKeyedCoalescer[string](digestWindow, digestRenotify, digestMost, d)
+	k := "k"
+
+	c.Add(ctx, k, "a1") // first post lands as a rich-text fallback p1
+	if got := d.postsSnapshot(); len(got) != 1 || got[0] != "p1" {
+		t.Fatalf("first post = %v, want [p1]", got)
+	}
+	if got := d.postKindsSnapshot(); len(got) != 1 || got[0] != botcard.TypePost {
+		t.Fatalf("first post kinds = %v, want [post]", got)
+	}
+
+	d.advance(time.Minute)
+	c.Add(ctx, k, "a2") // known non-card: no PATCH, no immediate replacement, one flush armed
+	c.Add(ctx, k, "a3") // another arrival in the same burst: still no replacement
+	if got := d.updatesSnapshot(); len(got) != 0 {
+		t.Fatalf("known non-card target was PATCHed: %v, want no updates", got)
+	}
+	if got := d.postsSnapshot(); len(got) != 1 {
+		t.Fatalf("arrivals against a fallback target posted %v, want only p1 (coalesced)", got)
+	}
+
+	d.fireTimers() // one debounced replacement after the burst settles
+	if got := d.postsSnapshot(); len(got) != 2 || got[1] != "p2" {
+		t.Fatalf("flush posts = %v, want [p1 p2]", got)
+	}
+	if got := d.updatesSnapshot(); len(got) != 0 {
+		t.Fatalf("the flush replacement must post, never PATCH: updates=%v", got)
+	}
+
+	// A later burst against the new fallback likewise produces at most one more replacement.
+	d.advance(time.Minute)
+	c.Add(ctx, k, "a4")
+	if got := d.postsSnapshot(); len(got) != 2 {
+		t.Fatalf("next arrival immediately replaced: posts=%v, want still [p1 p2]", got)
+	}
+	d.fireTimers()
+	if got := d.postsSnapshot(); len(got) != 3 || got[2] != "p3" {
+		t.Fatalf("second burst flush posts = %v, want [p1 p2 p3]", got)
+	}
+}
+
+// An update that answers 230001 "This message is NOT a card" (kind unknown) classifies as a
+// target-type error: one immediate coherent replacement with one rebind, then the sticky non-card
+// gate debounces further arrivals instead of replacing per arrival.
+func TestKeyedCoalescerNotCardReplacesOnceThenCoalesces(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(84_000, 0)
+	notCard := fmt.Errorf("feishu update card: 230001 This message is NOT a card")
+	d := &fakeCoalescerDriver[string]{now: now, allowed: true, updateErrs: map[string]error{"p1": notCard}}
+	c := newKeyedCoalescer[string](digestWindow, digestRenotify, digestMost, d)
+	k := "k"
+
+	c.Add(ctx, k, "a1") // p1 kind unknown
+	d.advance(time.Minute)
+	c.Add(ctx, k, "a2") // PATCH p1 -> NotCard -> one immediate replacement p2
+	if got := d.updatesSnapshot(); len(got) != 1 || got[0] != "p1" {
+		t.Fatalf("updates = %v, want one PATCH to p1", got)
+	}
+	if got := d.postsSnapshot(); len(got) != 2 || got[1] != "p2" {
+		t.Fatalf("NotCard replacement posts = %v, want [p1 p2]", got)
+	}
+	if got := d.remembersSnapshot(); !slices.Contains(got, "summary:p2") {
+		t.Fatalf("replacement p2 not rebound once: %v", got)
+	}
+
+	// The replacement's kind is still unknown in this fake; the sticky gate must hold and the next
+	// arrival must not PATCH p2 or post another replacement immediately.
+	d.advance(time.Minute)
+	c.Add(ctx, k, "a3")
+	if got := d.updatesSnapshot(); len(got) != 1 {
+		t.Fatalf("second arrival PATCHed again: updates=%v, want only [p1]", got)
+	}
+	if got := d.postsSnapshot(); len(got) != 2 {
+		t.Fatalf("second arrival created a replacement chain: posts=%v, want [p1 p2]", got)
+	}
+	d.fireTimers()
+	if got := d.postsSnapshot(); len(got) != 3 || got[2] != "p3" {
+		t.Fatalf("debounced flush posts = %v, want [p1 p2 p3]", got)
+	}
+}
+
+// A NotCard replacement that lands as a real card clears the gate: subsequent arrivals edit the
+// new card in place instead of coalescing.
+func TestKeyedCoalescerNotCardRecoveryToCardResumesEdits(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(85_000, 0)
+	notCard := &botcard.APIError{Op: "update card", Code: 230001, Msg: "This message is NOT a card"}
+	d := &fakeCoalescerDriver[string]{now: now, allowed: true,
+		updateErrs: map[string]error{"p1": notCard},
+		kindQueue:  []string{"", botcard.TypeInteractive}}
+	c := newKeyedCoalescer[string](digestWindow, digestRenotify, digestMost, d)
+	k := "k"
+
+	c.Add(ctx, k, "a1")
+	d.advance(time.Minute)
+	c.Add(ctx, k, "a2") // NotCard on p1 -> replacement p2 lands as a card
+	if got := d.postsSnapshot(); len(got) != 2 {
+		t.Fatalf("posts = %v, want [p1 p2]", got)
+	}
+	d.advance(time.Minute)
+	c.Add(ctx, k, "a3") // p2 is a card: edit it
+	if got := d.updatesSnapshot(); len(got) != 2 || got[1] != "p2" {
+		t.Fatalf("updates = %v, want [p1 p2] (edit recovered card p2)", got)
+	}
+}
+
+// A rich-text fallback kind is preserved on the window and exposed for inspection.
+func TestKeyedCoalescerPreservesFallbackKind(t *testing.T) {
+	ctx := context.Background()
+	c, d, _ := newTestCoalescer(t)
+	d.postKind = botcard.TypeText
+	k := "k"
+	c.Add(ctx, k, "a1")
+	w := c.windowFor(k)
+	w.mu.Lock()
+	kind, nonCard := w.messageKind, w.nonCard
+	w.mu.Unlock()
+	if kind != botcard.TypeText || !nonCard {
+		t.Fatalf("window kind=%q nonCard=%v, want text/true", kind, nonCard)
+	}
+}
+
+func (d *fakeCoalescerDriver[E]) postKindsSnapshot() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]string{}, d.postKinds...)
+}
+
+func (d *fakeCoalescerDriver[E]) remembersSnapshot() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]string{}, d.remembers...)
+}
+
+// Layer-level: when the hub reports the posted digest message as rich text (the card degraded),
+// the module must not call FeishuUpdateCard on that id at all; the replacement is debounced.
+func TestTaskDigestMirrorKnownFallbackSkipsUpdateAndCoalesces(t *testing.T) {
+	now := time.Unix(95_000, 0)
+	s, f := digestTestService(t, &now)
+	// Every read of the just-posted message reports the rich-text fallback type.
+	f.answerApp(AppFeishu, FeishuMessages, func(json.RawMessage) (any, error) {
+		return map[string]any{"items": []map[string]any{{"message_id": "om_done_1", "msg_type": botcard.TypePost}}}, nil
+	})
+	layer := s.layer
+	to := taskMirrorRef("mac", "fallback-task", "降级任务")
+
+	layer.TaskDigestMirror(context.Background(), to, taskTurn("run1", "答案一", "tf-1"))
+	if posts := f.appParams(AppFeishu, FeishuPost); len(posts) != 1 {
+		t.Fatalf("first turn posts = %d, want 1", len(posts))
+	}
+	if got := len(f.appParams(AppFeishu, FeishuUpdateCard)); got != 0 {
+		t.Fatalf("first turn updated %d cards, want 0", got)
+	}
+
+	now = now.Add(time.Minute)
+	layer.TaskDigestMirror(context.Background(), to, taskTurn("run2", "答案二", "tf-2"))
+	now = now.Add(time.Minute)
+	layer.TaskDigestMirror(context.Background(), to, taskTurn("run3", "答案三", "tf-3"))
+	if ups := f.appParams(AppFeishu, FeishuUpdateCard); len(ups) != 0 {
+		t.Fatalf("fallback target must never be PATCHed, got %d updates: %v", len(ups), ups)
+	}
+	if posts := f.appParams(AppFeishu, FeishuPost); len(posts) != 1 {
+		t.Fatalf("burst against fallback posted %d messages, want only the first", len(posts))
+	}
+
+	// The debounced trailing flush posts exactly one replacement after the burst.
+	s.fireLater()
+	posts := f.appParams(AppFeishu, FeishuPost)
+	if len(posts) != 2 {
+		t.Fatalf("flush posts = %d, want 2: %v", len(posts), posts)
+	}
+	card, _ := posts[1]["card"].(string)
+	assertTaskDigestCardTitle(t, card, 3)
+}
+
+// Layer-level: a 230001 "This message is NOT a card" update is classified as target-type: the
+// hub-side content/button retries never reach the module (here the fake answers once), the
+// coalescer replaces once and then stops targeting the chain per arrival.
+func TestTaskDigestMirrorNotCardReplacesCoherently(t *testing.T) {
+	now := time.Unix(96_000, 0)
+	s, f := digestTestService(t, &now)
+	notCardCalls := 0
+	f.answerApp(AppFeishu, FeishuUpdateCard, func(p json.RawMessage) (any, error) {
+		var m map[string]any
+		_ = json.Unmarshal(p, &m)
+		if m["message_id"] == "om_done_1" {
+			notCardCalls++
+			return nil, errors.New("feishu update card: 230001 This message is NOT a card")
+		}
+		return map[string]any{}, nil
+	})
+	layer := s.layer
+	to := taskMirrorRef("mac", "notcard-task", "非卡片任务")
+
+	layer.TaskDigestMirror(context.Background(), to, taskTurn("run1", "答案一", "nc-1"))
+	now = now.Add(time.Minute)
+	layer.TaskDigestMirror(context.Background(), to, taskTurn("run2", "答案二", "nc-2")) // NotCard -> replacement om_done_2
+	if notCardCalls != 1 {
+		t.Fatalf("NotCard update calls = %d, want exactly 1 (no content/button retry at module level)", notCardCalls)
+	}
+	posts := f.appParams(AppFeishu, FeishuPost)
+	if len(posts) != 2 {
+		t.Fatalf("posts = %d, want first + one replacement", len(posts))
+	}
+	assertDigestThreadTarget(t, s, "om_done_2", targetPersona)
+
+	now = now.Add(time.Minute)
+	layer.TaskDigestMirror(context.Background(), to, taskTurn("run3", "答案三", "nc-3"))
+	updates := f.appParams(AppFeishu, FeishuUpdateCard)
+	if len(updates) != 1 || updates[0]["message_id"] != "om_done_1" {
+		t.Fatalf("later arrivals must not PATCH the chain: updates=%v, want only om_done_1", updates)
+	}
+	if posts = f.appParams(AppFeishu, FeishuPost); len(posts) != 2 {
+		t.Fatalf("third arrival posted %d, want no immediate replacement chain", len(posts))
+	}
 }

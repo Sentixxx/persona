@@ -204,6 +204,11 @@ type botHub struct {
 	// msgChat is the chat of the messages the bot may use, seen or sent lately (message id -> chat id): what a reply's
 	// parent is checked against (checkReplyParent), memory only.
 	msgChat idRing
+	// msgKind is the msg_type of messages the bot sent lately (message id -> "interactive"/"post"/"text"), memory only.
+	// A card send that Feishu refuses degrades inside botPostJSONKeyedOpt to rich text/plain; recording the landed type
+	// lets the update path refuse a PATCH against a known non-card id locally instead of spending content/button retries
+	// on Feishu's 230001 "This message is NOT a card".
+	msgKind idRing
 	// Pending recalls are tracked separately from bounded recent source history, so a
 	// backlog cannot evict a message that is still waiting for its predecessor.
 	queuedMessages map[botMessageRef]*botQueuedMessage
