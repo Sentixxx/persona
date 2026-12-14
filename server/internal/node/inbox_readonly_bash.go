@@ -1669,7 +1669,7 @@ func (n *Node) inboxCheckSed(args []string, baseCwd string) bool {
 			}
 			key, val, inline := strings.Cut(arg, "=")
 			switch key {
-			case "--quiet", "--silent", "--regexp-extended":
+			case "--quiet", "--silent", "--regexp-extended", "--unbuffered":
 				if inline {
 					return false
 				}
@@ -1695,7 +1695,7 @@ func (n *Node) inboxCheckSed(args []string, baseCwd string) bool {
 			}
 			for j := 1; j < len(arg); j++ {
 				switch arg[j] {
-				case 'n', 'E', 'r':
+				case 'n', 'E', 'r', 'u':
 				case 'e':
 					var val string
 					if j+1 < len(arg) {

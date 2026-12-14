@@ -1123,7 +1123,7 @@ func larkSedScripts(args []string) ([]string, bool) {
 			}
 			key, val, inline := strings.Cut(a, "=")
 			switch key {
-			case "--quiet", "--silent", "--regexp-extended":
+			case "--quiet", "--silent", "--regexp-extended", "--unbuffered":
 				if inline {
 					return nil, false
 				}
@@ -1152,7 +1152,7 @@ func larkSedScripts(args []string) ([]string, bool) {
 			}
 			for j := 1; j < len(a); j++ {
 				switch a[j] {
-				case 'n', 'E', 'r':
+				case 'n', 'E', 'r', 'u':
 				case 'e':
 					val := a[j+1:]
 					if j+1 == len(a) {

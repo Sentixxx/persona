@@ -1458,3 +1458,64 @@ func TestInboxReadOnlyBashGitTagBranchAndInspectionSubcommands(t *testing.T) {
 		})
 	}
 }
+
+func TestInboxReadOnlyBashSedUnbuffered(t *testing.T) {
+	needsLarkGate(t)
+	f := newInboxReadOnlyFixture(t, true, proto.ModeDefault)
+	cleanDir := filepath.Join(f.home, "clean_sed_unbuffered_repo")
+	if err := os.MkdirAll(cleanDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cleanDir, "README.md"), []byte("hello world\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	allowed := []struct {
+		name string
+		cmd  string
+	}{
+		{"sed -u file", "sed -u 's/hello/hi/g' README.md"},
+		{"sed -nu file", "sed -nu '1,5p' README.md"},
+		{"sed --unbuffered file", "sed --unbuffered 's/hello/hi/g' README.md"},
+		{"sed -u piped", "cat README.md | sed -u -n '1p'"},
+	}
+	for _, tc := range allowed {
+		t.Run("allow/"+tc.name, func(t *testing.T) {
+			before := len(f.fh.interactions())
+			dec, reason, err := f.n.larkCheck(context.Background(), testThread, cleanDir, tc.cmd,
+				proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if dec != "allow" {
+				t.Fatalf("read-only sed cmd=%q was falsely rejected: dec=%q reason=%q", tc.cmd, dec, reason)
+			}
+			if len(f.fh.interactions()) != before {
+				t.Fatalf("cmd=%q unexpectedly opened a permission card", tc.cmd)
+			}
+		})
+	}
+
+	rejected := []struct {
+		name string
+		cmd  string
+	}{
+		{"sed -ui in-place", "sed -ui 's/a/b/' README.md"},
+		{"sed --unbuffered=1 inline", "sed --unbuffered=1 's/a/b/' README.md"},
+		{"sed -u exec flag", "sed -u 's/a/b/e' README.md"},
+		{"sed -u secret path", "sed -u '1,5p' ~/.ssh/id_rsa"},
+		{"sed -u flag after operand", "sed '1,5p' README.md -u"},
+	}
+	for _, tc := range rejected {
+		t.Run("reject/"+tc.name, func(t *testing.T) {
+			dec, reason, err := f.n.larkCheck(context.Background(), testThread, cleanDir, tc.cmd,
+				proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if dec == "allow" {
+				t.Fatalf("unsafe sed cmd=%q was unexpectedly allowed (reason=%q)", tc.cmd, reason)
+			}
+		})
+	}
+}

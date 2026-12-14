@@ -382,3 +382,59 @@ func TestLarkInlineScriptFalsePositivesAndControls(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) { assertAssistantBypassClassification(t, tc.command, tc.cards) })
 	}
 }
+
+func TestLarkReadOnlyNodeAndSedUnbufferedFalsePositives(t *testing.T) {
+	needsLarkGate(t)
+
+	for _, tc := range []struct {
+		name  string
+		words []string
+		want  bool
+	}{
+		{name: "sed -u", words: []string{"sed", "-u", "s/foo/bar/g"}, want: true},
+		{name: "sed -nu", words: []string{"sed", "-nu", "1,10p"}, want: true},
+		{name: "sed --unbuffered", words: []string{"sed", "--unbuffered", "s/foo/bar/g"}, want: true},
+
+		// Adversarial controls stay rejected.
+		{name: "node -pe require rejected", words: []string{"node", "-pe", `require("child_process")`}, want: false},
+		{name: "node --eval= eval rejected", words: []string{"node", `--eval=eval("x")`}, want: false},
+		{name: "node -r preload with -pe rejected", words: []string{"node", "-r", "preload.js", "-pe", "1 + 2"}, want: false},
+		{name: "node -pe missing code rejected", words: []string{"node", "-pe"}, want: false},
+		{name: "node -ep invalid cluster rejected", words: []string{"node", "-ep", "1 + 2"}, want: false},
+		{name: "node --eval= after operand rejected", words: []string{"node", "script.js", "--eval=1"}, want: false},
+		{name: "sed -ui in-place rejected", words: []string{"sed", "-ui", "s/a/b/"}, want: false},
+		{name: "sed --unbuffered=1 rejected", words: []string{"sed", "--unbuffered=1", "s/a/b/"}, want: false},
+		{name: "sed -u exec flag rejected", words: []string{"sed", "-u", "s/a/b/e"}, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := selfContainedCode(tc.words); got != tc.want {
+				t.Errorf("selfContainedCode(%q) = %v, want %v", tc.words, got, tc.want)
+			}
+		})
+	}
+
+	risk := larkRisk(func(cmd []string) string {
+		if len(cmd) >= 2 && cmd[0] == "docs" && cmd[1] == "+fetch" {
+			return "read"
+		}
+		return ""
+	})
+	cwd := t.TempDir()
+	for _, tc := range []struct {
+		name, command string
+		wantUnknown   bool
+	}{
+		{name: "sed -u pipeline", command: `lark-cli docs +fetch --doc-id example | sed -u 's/foo/bar/g'`, wantUnknown: false},
+		{name: "sed --unbuffered pipeline", command: `lark-cli docs +fetch --doc-id example | sed --unbuffered -n '1,10p'`, wantUnknown: false},
+		{name: "node -pe require blocked", command: `lark-cli docs +fetch --doc-id example | node -pe 'require("child_process")'`, wantUnknown: true},
+		{name: "node --eval= eval blocked", command: `lark-cli docs +fetch --doc-id example | node --eval='eval("x")'`, wantUnknown: true},
+		{name: "sed -ui blocked", command: `lark-cli docs +fetch --doc-id example | sed -ui 's/a/b/' /tmp/x`, wantUnknown: true},
+	} {
+		t.Run("classify/"+tc.name, func(t *testing.T) {
+			v := classifyLark(tc.command, nil, cwd, risk)
+			if v.unknown != tc.wantUnknown {
+				t.Errorf("classifyLark(%q).unknown = %v, want %v (verdict=%+v)", tc.command, v.unknown, tc.wantUnknown, v)
+			}
+		})
+	}
+}
