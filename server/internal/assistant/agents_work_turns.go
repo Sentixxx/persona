@@ -335,6 +335,9 @@ func (s *Service) triageTurn(ctx context.Context, v *workView, machine string, c
 		s.work.mu.Unlock()
 	}()
 
+	if s.supervisedWorkerLauncherFailure(ctx, machine, c) && !turnErrorTransient(c) {
+		return
+	}
 	start := time.Now()
 	var same bool // the model says it still waits on the step the user approved
 	w, by, skip := triageRules(c, s.location(ctx), s.lang(ctx))

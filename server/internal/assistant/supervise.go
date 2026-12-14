@@ -123,10 +123,11 @@ func (v *Supervision) assigned() bool {
 // what it said in a line, and when. Line and Detail are for the apps only (#3181): no prompt, supervision message,
 // briefing, card or push reads them.
 type TaskProgress struct {
-	Kind  string `json:"kind"`
-	Step  int    `json:"step,omitempty"`
-	Steps int    `json:"steps,omitempty"`
-	Text  string `json:"text"`
+	Evidence []string `json:"-"`
+	Kind     string   `json:"kind"`
+	Step     int      `json:"step,omitempty"`
+	Steps    int      `json:"steps,omitempty"`
+	Text     string   `json:"text"`
 	// Line: the report paraphrased in one sentence in the user's language (report_line.go), for the Progress row; ""
 	// until the model wrote it, and for good when there is no model or it failed (the apps show Text).
 	Line string `json:"line,omitempty"`
@@ -287,6 +288,7 @@ func (v *Supervision) clone() *Supervision {
 	}
 	if v.Progress != nil && !isCodexRouteProgress(v.Progress) {
 		p := *v.Progress
+		p.Evidence = slices.Clone(p.Evidence)
 		out.Progress = &p
 	} else {
 		out.Progress = nil

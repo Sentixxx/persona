@@ -3,6 +3,7 @@ package assistantwire
 import (
 	"context"
 	"encoding/json"
+	"regexp"
 	"strings"
 	"time"
 
@@ -289,6 +290,8 @@ var APIErrorMarkers = []string{"API Error:", "There's an issue with the selected
 // list. Only as the start of the answer, never inside one (a reply may quote them).
 var refusalMarkers = []string{"Please run /login", "Login expired ·", "OAuth token revoked ·", "Login reached its time limit ·"}
 
+var unsupportedAccountModel = regexp.MustCompile(`^The '[^'\r\n]+' model is not supported when using [^\r\n]+$`)
+
 // InterruptedSummary is what is said of a turn the model service cut off, instead of its last words (the error is no
 // conclusion, #1516): an interrupted task's receipt, the push.
 const InterruptedSummary = "模型服务出错，中断了"
@@ -304,7 +307,7 @@ func CutOff(answer string) bool {
 		return true
 	}
 	return startsWithAny(answer, APIErrorMarkers) || startsWithAny(answer, refusalMarkers) ||
-		UsageLimitText(answer) || ContextTooLongCanonicalLine(answer)
+		UsageLimitText(answer) || ContextTooLongCanonicalLine(answer) || unsupportedAccountModel.MatchString(answer)
 }
 
 func startsWithAny(s string, prefixes []string) bool {

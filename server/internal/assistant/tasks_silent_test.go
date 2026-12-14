@@ -21,6 +21,7 @@ import (
 // nothing), is interrupted too: no "done", no done notice, nothing judged or closed.
 func TestTaskTurnEndWithoutOutputIsInterrupted(t *testing.T) {
 	prompt := proto.Item{Kind: proto.KindText, Role: "user", Text: "修登录崩溃"}
+	providerSummary := i18n.T(i18n.Default, "assistant-tasks.supervised_launcher_failure")
 	for _, c := range []struct {
 		name      string
 		agent     string
@@ -45,16 +46,16 @@ func TestTaskTurnEndWithoutOutputIsInterrupted(t *testing.T) {
 			state: "done", summary: "修好了，提了 https://github.com/o/r/pull/901",
 			notice: []string{"待逐项复核，不代表完成", "修好了"}, judged: true},
 		{name: "a model API error", items: []proto.Item{prompt}, turnError: "API Error: 529 overloaded",
-			state: "interrupted", summary: interruptedSummary, errText: "API Error: 529 overloaded",
+			state: "interrupted", summary: providerSummary, errText: "API Error: 529 overloaded",
 			notice: []string{"被模型服务出错打断了", "529 overloaded"}},
 		// The node's word counts whatever the state now: an agent gone offline after the error was still cut off.
 		{name: "a model API error, now unknown", items: []proto.Item{prompt}, turnError: "API Error: 529 overloaded", endState: proto.StateUnknown,
-			state: "interrupted", summary: interruptedSummary, errText: "API Error: 529 overloaded",
+			state: "interrupted", summary: providerSummary, errText: "API Error: 529 overloaded",
 			notice: []string{"被模型服务出错打断了", "529 overloaded"}},
 		// Claude Code without credentials answers with a message of its own: the turn never ran (docs/assistant/onboarding.md 4.4).
 		{name: "not logged in", items: []proto.Item{prompt, {Kind: proto.KindText, Role: "assistant", Text: "Not logged in · Please run /login"}},
 			lastText: "Not logged in · Please run /login",
-			state:    "interrupted", summary: interruptedSummary, errText: "Not logged in · Please run /login",
+			state:    "interrupted", summary: providerSummary, errText: "Not logged in · Please run /login",
 			notice: []string{"被模型服务出错打断了", "Not logged in"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {

@@ -90,6 +90,8 @@
   "machine_offline": "「{name}」现在离线，等它连上再重试",
   "silent_turn": "这一轮没有任何输出：Agent 没有回复，也没有调用工具（模型服务可能返回了空内容）",
   "interrupted": "模型服务出错，中断了",
+  "supervised_launcher_failure": "模型服务暂时无法执行此任务，Persona 正在处理。",
+  "launcher_recovery": "请选择可用的启动器。如果当前默认的编程启动器不同且可用，也可以选择它。",
   "stopped": "随对话一起停下了",
   "stopped_turn": "随对话一起停下了，这一轮还没有任何输出",
   "check_agy_unlinked": "agy 终端尚未关联到对应的会话。",

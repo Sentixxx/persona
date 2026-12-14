@@ -736,6 +736,10 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 		where := [2]string{cut.MachineID, cut.SessionID}
 		body := receiptBody{Title: t.Title, State: "interrupted", Summary: i18n.T(s.lang(cctx), "assistant-tasks.interrupted"), Machine: name,
 			Error: clip(strings.TrimSpace(cut.TurnError), 300)}
+		providerFailure := t.Supervision != nil && launcherTurnFailed(cut)
+		if providerFailure {
+			body.Summary = i18n.T(s.lang(cctx), "assistant-tasks.supervised_launcher_failure")
+		}
 		s.appendInterrupted(cctx, t, SessionRef{MachineID: cut.MachineID, SessionID: cut.SessionID}, body, false)
 		if s.closedWhileRead(t.ID) {
 			return settleTaken
@@ -743,8 +747,13 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 		if read && silentTurn(items) && s.taskInboxTurnEnded(cctx, t, last, items, true) {
 			return settleTaken
 		}
-		s.taskNotice(cctx, t, name, "interrupted", "", body.Error)
-		s.taskReport(t, reportInterrupted, name, where, body.Error, nil)
+		if providerFailure {
+			body.Summary += " " + i18n.T(s.lang(cctx), "assistant-tasks.launcher_recovery")
+			s.taskNoticeOfStart(cctx, t, name, "interrupted", "", strings.TrimSpace(body.Summary+" "+body.Error), 0, nil, nil, true)
+		} else {
+			s.taskNotice(cctx, t, name, "interrupted", "", body.Error)
+			s.taskReport(t, reportInterrupted, name, where, body.Error, nil)
+		}
 		return settleTaken
 	}
 	if read && taskTurnAwaitingAnswer(items) && quiet == "" {

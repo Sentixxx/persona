@@ -1317,7 +1317,7 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 	}
 	if project.ProjectID != "" {
 		s.progressReported(machine, session, len(evidence), step, now)
-		progress := TaskProgress{Kind: a.Kind, Step: step, Steps: steps, Text: clip(oneLine(text), 200), At: now.UTC(), machine: machine, session: session}
+		progress := TaskProgress{Kind: a.Kind, Step: step, Steps: steps, Text: clip(oneLine(text), 200), At: now.UTC(), machine: machine, session: session, Evidence: slices.Clone(evidence)}
 		if progress.Text != text {
 			progress.Detail = text
 		}
@@ -1444,7 +1444,7 @@ func (s *Service) reportNow(ctx context.Context, t Todo, machine, session, kind,
 		s.signal(g)
 	}
 	progress := TaskProgress{Kind: kind, Step: step, Steps: steps, Text: clip(oneLine(text), 200), At: now.UTC(),
-		machine: machine, session: session}
+		machine: machine, session: session, Evidence: slices.Clone(evidence)}
 	if text != progress.Text {
 		progress.Detail = text
 	}

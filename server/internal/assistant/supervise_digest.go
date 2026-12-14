@@ -1274,6 +1274,12 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 			return prompts.SuperviseEntry{}, false // progress came, or it was parked or reviewed, meanwhile
 		}
 	case sigIdle, sigUnjudged, sigStalled:
+		if g.JudgeDown {
+			if turn, ok := s.turnOf(ctx, t.ID); ok && turn.Work.UTC().Format(time.RFC3339Nano) == g.Key &&
+				turn.Judged != nil && turn.Judged.Err == "" {
+				return prompts.SuperviseEntry{}, false
+			}
+		}
 		if g.reportedBlock() {
 			if b := t.currentRuntimeBlock(); b == nil || b.key() != g.Key {
 				return prompts.SuperviseEntry{}, false
@@ -1488,6 +1494,19 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 	}
 	if g.Kind == sigReport { // what it said is the report itself, not a reason in brackets
 		e.Detail, e.Report, e.Said, e.Evidence, e.Step, e.Steps = "", g.Report, g.Detail, g.Evidence, g.Step, g.Steps
+	}
+	if g.Kind == sigUnjudged || g.Kind == sigOutageRecovery {
+		work, err := time.Parse(time.RFC3339Nano, g.Key)
+		if g.Outage != nil {
+			for _, key := range g.Outage.TurnKeys {
+				if candidate, parseErr := time.Parse(time.RFC3339Nano, key.Key); key.Kind == sigUnjudged && parseErr == nil && candidate.After(work) {
+					work, err = candidate, nil
+				}
+			}
+		}
+		if err == nil {
+			e.Said, e.Evidence = s.completionFallbackReport(ctx, t, work)
+		}
 	}
 	// Progress reports stay quiet. Their persisted evidence accompanies the next
 	// real supervision event, even after restart or a report of a different kind.

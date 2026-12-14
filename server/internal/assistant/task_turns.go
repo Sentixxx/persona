@@ -121,6 +121,7 @@ type taskTurn struct {
 // turnJudged is the judgment written for a turn: the judge's check, the error when it could not say (the supervisor
 // was told unjudged), or why the hub does not judge the task at all (Skip, autoDoneSkip).
 type turnJudged struct {
+	RetryAt   time.Time           `json:"retry_at,omitzero"`
 	Deferred  *deferredTaskAction `json:"deferred,omitempty"`
 	Check     taskDoneCheck       `json:"check"`
 	Run       *db.TodoRun         `json:"run,omitempty"`
@@ -129,6 +130,18 @@ type turnJudged struct {
 	Err       string              `json:"err,omitempty"`
 	Skip      string              `json:"skip,omitempty"`
 	At        time.Time           `json:"at"`
+}
+
+func (e taskTurn) judgmentRetryDue(now time.Time) bool {
+	if e.Judged == nil {
+		return false
+	}
+	if !e.Judged.RetryAt.IsZero() {
+		return !now.Before(e.Judged.RetryAt)
+	}
+	// Older ledgers have the outage marker but no recovery deadline.
+	return e.Judged.Err != "" && e.Signal != nil && e.Signal.JudgeDown &&
+		!now.Before(e.Judged.At.Add(taskDoneRecoveryInterval))
 }
 
 // turnSignal is the supervision signal a turn's outcome raised, and when a supervision message carried it (nil: not yet).
@@ -719,6 +732,9 @@ func (s *Service) turnJudged(ctx context.Context, todo string, c taskDoneCheck, 
 	j := &turnJudged{Check: c, Run: c.run, ReasonKey: c.reasonKey, Unlinked: c.unlinked, Skip: skip, At: time.Now().UTC()}
 	if err != nil {
 		j.Err = clip(oneLine(err.Error()), 300) // only that it failed is used again; a model service's error can be a page
+		if c.Verdict != verdictNeedsUser && skip == "" {
+			j.RetryAt = j.At.Add(taskDoneRecoveryInterval)
+		}
 	}
 	e.Judged, e.restoreUnlinked = j, false
 	b.doc.Turns[todo] = e
@@ -1172,6 +1188,14 @@ func (s *Service) watchTurn(ctx context.Context, t Todo, agents []proto.Session)
 			b.mu.Unlock()
 		}()
 		recoveryCtx := context.WithoutCancel(ctx)
+		if known && e.judgmentRetryDue(now) && taskAgentsSettled(t, probe) {
+			for _, row := range probe {
+				if e.Machine == row.MachineID && e.Session == row.SessionID {
+					s.retryFailedTaskJudgment(recoveryCtx, t, e, row)
+					break
+				}
+			}
+		}
 		if e.restoreUnlinked && slices.ContainsFunc(agents, func(row proto.Session) bool {
 			return row.MachineID == e.Machine && row.SessionID == e.Session && row.Rev == e.Rev &&
 				(row.Rev != 0 || row.UpdatedAt.Equal(e.Seen))

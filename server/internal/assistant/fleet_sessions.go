@@ -698,6 +698,15 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 		if list[i].StartErrorCode != "" {
 			list[i].StartError = startErrorText(lang, cmp.Or(m.Name, machine), list[i])
 		}
+		launcherFailure := false
+		if launcherTurnFailed(list[i]) {
+			s.fleet.rep.mu.RLock()
+			launcherFailure = s.fleet.rep.links[[2]string{machine, list[i].SessionID}].Supervised
+			s.fleet.rep.mu.RUnlock()
+		}
+		if launcherFailure && list[i].Status == proto.StatusBlocked {
+			list[i].Status = proto.StatusDone
+		}
 		list[i].State, list[i].BackgroundWorking = stateWithBackground(agentState(list[i], list[i].SeenAt), list[i])
 		if waiting[list[i].SessionID] && list[i].PendingInteractions == 0 && list[i].State == proto.StateNeedsYou {
 			list[i].State = proto.StateWorking
@@ -727,6 +736,9 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 			}
 		}
 		s.decorateWork(machine, &list[i], asking, finishedSince)
+		if launcherFailure && list[i].Work != nil && list[i].Work.On == proto.WaitUser {
+			list[i].Work = nil
+		}
 		decorateAwaits(&list[i], asks)
 		archiveread.Settle(&list[i])
 		if list[i].SessionID == mainSession && list[i].MachineID == mainMachine && mainConversationAttentionCandidate(list[i].Assistant, list[i].Status, list[i].State, list[i].Starting, list[i].PendingInteractions) {

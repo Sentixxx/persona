@@ -462,6 +462,34 @@ func turnError(sess proto.Session) (text, kind string) {
 	return latestTurnError(sess)
 }
 
+func (s *Service) supervisedWorkerLauncherFailure(ctx context.Context, machine string, sess proto.Session) bool {
+	if !launcherTurnFailed(sess) {
+		return false
+	}
+	task, ok := s.taskOf(ctx, machine, sess.SessionID)
+	return ok && task.Supervision != nil
+}
+
+func launcherTurnFailed(sess proto.Session) bool {
+	if sess.Assistant || sess.PendingInteractions > 0 || sess.Status == proto.StatusWorking || sess.Starting {
+		return false
+	}
+	text, kind := latestTurnError(sess)
+	if proto.SilentTurnKind(kind) {
+		return false
+	}
+	sess.TurnError = text
+	switch sessionTurnErrorCode(sess) {
+	case proto.TurnErrorNotLoggedIn, proto.TurnErrorAuthFailed, proto.TurnErrorModelRoute,
+		proto.TurnErrorModelFallbackUnavailable, proto.TurnErrorUpstreamUnavailable, proto.TurnErrorCapacityUnavailable:
+		return true
+	case "":
+		return text != "" && modelretry.UpstreamServerError(text)
+	default:
+		return false
+	}
+}
+
 // latestTurnError is turnError whatever sess's state now: the node's word (including a structured kind even without
 // error prose), else its last words when they are the error.
 func latestTurnError(sess proto.Session) (text, kind string) {

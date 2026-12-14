@@ -29,7 +29,7 @@ func (s *Service) taskStartFailed(ctx context.Context, t Todo, machine string, s
 	if start != nil {
 		attempt = start.Attempt
 	}
-	s.taskNoticeOfStart(ctx, t, machine, "failed", "", reason, attempt, nil, start)
+	s.taskNoticeOfStart(ctx, t, machine, "failed", "", reason, attempt, nil, start, false)
 }
 
 // failedStartLauncher snapshots what actually failed, including a launcher selected by a tier or policy and recorded
@@ -51,11 +51,11 @@ func (s *Service) failedStartLauncher(ctx context.Context, t Todo) string {
 // taskNoticeOf is taskNotice; attempt is a failed start's retries so far, and files what a done turn handed over to
 // its conversation's computer (task_files.go, #10511), which a notice lists outside its text's clip.
 func (s *Service) taskNoticeOf(ctx context.Context, t Todo, machine, state, ask, text string, attempt int, files []taskFile) {
-	s.taskNoticeOfStart(ctx, t, machine, state, ask, text, attempt, files, nil)
+	s.taskNoticeOfStart(ctx, t, machine, state, ask, text, attempt, files, nil, false)
 }
 
 // taskNoticeOfStart also carries the failed start's remedy state; every other task notice passes nil.
-func (s *Service) taskNoticeOfStart(ctx context.Context, t Todo, machine, state, ask, text string, attempt int, files []taskFile, start *StartRemedy) {
+func (s *Service) taskNoticeOfStart(ctx context.Context, t Todo, machine, state, ask, text string, attempt int, files []taskFile, start *StartRemedy, launcherFailure bool) {
 	// A reporting conversation keeps its own quiet notice even though main now supervises the task (#5732). Main's own
 	// quiet tasks use only the supervision digest, so they are not told twice.
 	if t.Quiet && t.Origin != "" {
@@ -99,7 +99,7 @@ func (s *Service) taskNoticeOfStart(ctx context.Context, t Todo, machine, state,
 		}
 	case "interrupted":
 		g.Kind, g.Key = sigInterrupted, time.Now().UTC().Format(time.RFC3339)
-		s.signalOutageAware(ctx, t, g, nil, s.isOutageCausedInterrupted(ctx, t, g))
+		s.signalOutageAware(ctx, t, g, nil, !launcherFailure && s.isOutageCausedInterrupted(ctx, t, g))
 		return
 	case "needs":
 		b := &s.supervise
@@ -196,6 +196,8 @@ func (s *Service) superviseJudged(ctx context.Context, t Todo, work time.Time, c
 		}
 		if ai.IsNotConfigured(err) {
 			detail = "判定模型未配置" // i18n-ignore: the supervision message is the assistant's prompt
+		} else {
+			detail += "。请根据现有报告和证据复核。当前回合仍有效时，Persona 会自动补判。" // i18n-ignore: supervisor prompt
 		}
 		g := superviseSignal{Todo: t.ID, Kind: sigUnjudged, Key: key, Detail: detail, JudgeDown: true}
 		s.signalOutageAware(ctx, t, g, err, s.isOutageCausedUnjudged(ctx, t, c, err))
@@ -206,7 +208,7 @@ func (s *Service) superviseJudged(ctx context.Context, t Todo, work time.Time, c
 		detail += "：" + c.Reason
 	}
 	if c.Verdict == verdictUnsure { // no word on it either way: not "stopped short" (#3111)
-		if len(c.unlinked) != 0 {
+		if c.reasonKey == checkReasonNoReply || len(c.unlinked) != 0 {
 			detail = c.Reason
 		}
 		g := superviseSignal{Todo: t.ID, Kind: sigUnjudged, Key: key, Detail: detail, Unlinked: c.unlinked}

@@ -90,6 +90,8 @@
   "machine_offline": "“{name}” is offline. Try again once it’s connected.",
   "silent_turn": "This turn had no output: the agent didn’t reply or call any tools (the model service may have returned nothing)",
   "interrupted": "Interrupted by a model service error",
+  "supervised_launcher_failure": "The model service could not run this task. Persona is handling the interruption.",
+  "launcher_recovery": "Choose a healthy alternative, such as the current Coding default if it is different and available.",
   "stopped": "Stopped along with its conversation",
   "stopped_turn": "Stopped with its conversation before it had any output",
   "check_agy_unlinked": "The agy terminal pane isn't linked to its conversation.",

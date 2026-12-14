@@ -161,6 +161,9 @@ func (s *Service) actOn(ctx context.Context, v *workView, machine string, c prot
 	if unsupportedUserWait(w) {
 		return
 	}
+	if s.supervisedWorkerLauncherFailure(ctx, machine, c) {
+		return
+	}
 	// On the user: a card. Without the triage none: the session shows its error and the apps' Retry as before.
 	if w.On != proto.WaitUser || !sw.Enabled || !sw.Decide || v.isMuted(machine, c.SessionID) {
 		if w.On == proto.WaitUser && sw.Enabled && !sw.Decide && w.Link == nil && !v.isMuted(machine, c.SessionID) {
