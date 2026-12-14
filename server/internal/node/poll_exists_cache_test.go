@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 
@@ -39,19 +40,351 @@ func TestPollListPassWiring(t *testing.T) {
 	poll := n.newPollListPass()
 	after := time.Now()
 	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
-		if poll.pollExists != &n.pollExists || poll.lstatPath == nil {
-			t.Fatal("poll pass did not attach the node's existence cache and lstat")
+		if poll.pollExists != &n.pollExists || poll.lstatPath == nil ||
+			poll.pollDirNames != &n.pollDirNames || poll.readDirNames == nil {
+			t.Fatal("poll pass did not attach the node's filesystem caches and readers")
 		}
 		// A zero pass time would make every directory look unsettled, so the cache would never answer.
 		if poll.pollExistsAt.Before(before) || poll.pollExistsAt.After(after) {
 			t.Fatalf("poll pass time = %v, want between %v and %v", poll.pollExistsAt, before, after)
 		}
-	} else if poll.pollExists != nil || poll.lstatPath != nil {
+	} else if poll.pollExists != nil || poll.lstatPath != nil || poll.pollDirNames != nil || poll.readDirNames != nil {
 		t.Fatal("poll pass enabled caching on a platform without directory change times")
 	}
 	direct := newCodexListPass()
-	if direct.pollExists != nil || direct.lstatPath != nil {
-		t.Fatal("ordinary list pass enabled poll existence caching")
+	if direct.pollExists != nil || direct.lstatPath != nil || direct.pollDirNames != nil || direct.readDirNames != nil {
+		t.Fatal("ordinary list pass enabled poll filesystem caching")
+	}
+}
+
+func countedPollDirNamesPass(t *testing.T, n *Node, at time.Time) (*codexListPass, map[string]int, map[string]int) {
+	t.Helper()
+	pass, stats := countedPollExistsPass(t, n, at)
+	reads := map[string]int{}
+	pass.readDirNames = func(dir string) ([]string, error) {
+		if stats[dir] != 1 {
+			t.Fatalf("directory read started after %d stats, want one", stats[dir])
+		}
+		reads[dir]++
+		return readDirNames(dir)
+	}
+	return pass, stats, reads
+}
+
+func TestSubagentMetaPathsMatchGlob(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"agent-z.meta.json", "agent-.hidden.meta.json", ".agent-hidden.meta.json", "agent-a.meta.json", "agent-a.jsonl", "other.json"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nested := filepath.Join(dir, "agent-dir.meta.json")
+	if err := os.Mkdir(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, "agent-nested.meta.json"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The old Glob also interpreted the directory component as a pattern, including invalid syntax.
+	if err := os.Mkdir(filepath.Join(dir, "["), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "[", "agent-literal.meta.json"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n := &Node{}
+	cold, warm := n.newPollListPass(), n.newPollListPass()
+	cold.pollExistsAt = time.Now().Add(time.Hour)
+	warm.pollExistsAt = cold.pollExistsAt.Add(time.Second)
+	for _, path := range []string{dir, filepath.Join(dir, "agent-*"), filepath.Join(dir, "["), dir + string(filepath.Separator) + "."} {
+		want, _ := filepath.Glob(filepath.Join(path, "agent-*.meta.json"))
+		for _, pass := range []*codexListPass{nil, newCodexListPass(), cold, warm} {
+			if got := subagentMetaPaths(path, pass); !slices.Equal(got, want) {
+				t.Errorf("meta paths in %q = %q, want Glob order %q", path, got, want)
+			}
+		}
+	}
+}
+
+func BenchmarkSubagentsListPass(b *testing.B) {
+	if !pollExistsOn {
+		b.Skip("the poll cache requires directory change times")
+	}
+	const sessionCount = 20
+	const agentsPerSession = 3
+	const meta = `{"agentType":"Explore"}`
+	root, err := filepath.Abs(b.TempDir())
+	if err != nil {
+		b.Fatal(err)
+	}
+	type session struct {
+		parent, dir string
+	}
+	var sessions [2 * sessionCount]session
+	old := time.Now().Add(-time.Hour)
+	for i := range sessions {
+		parent := fmt.Sprintf("00000000-0000-4000-8000-%012x", i)
+		path := filepath.Join(root, parent)
+		dir := filepath.Join(path, "subagents")
+		sessions[i] = session{parent: parent, dir: dir}
+		if err := os.Mkdir(path, 0o700); err != nil {
+			b.Fatal(err)
+		}
+		if i >= sessionCount {
+			continue // This session has no subagents directory.
+		}
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			b.Fatal(err)
+		}
+		for agent := range agentsPerSession {
+			writeSubagent(b, dir, fmt.Sprintf("a%d", agent), meta, time.Minute)
+		}
+		if err := os.Chtimes(dir, old, old); err != nil {
+			b.Fatal(err)
+		}
+	}
+	// Chtimes also updates ctime. Start the simulated poll clock after the directory stamps have settled.
+	base := time.Now().Add(pollExistsSettle + time.Minute)
+	for _, mode := range []struct {
+		name  string
+		cache bool
+	}{{"cache", true}, {"nocache", false}} {
+		b.Run(mode.name, func(b *testing.B) {
+			n := &Node{}
+			newPass := func(at time.Time) *codexListPass {
+				pass := n.newPollListPass()
+				pass.pollExistsAt = at
+				if !mode.cache {
+					pass.pollDirNames = nil
+				}
+				return pass
+			}
+
+			// Warm the directory, meta and transcript caches before b.Loop starts timing.
+			pass := newPass(base)
+			for i, s := range sessions {
+				want := 0
+				if i < sessionCount {
+					want = agentsPerSession
+				}
+				got := subagentsInPass(s.parent, s.dir, pass)
+				if len(got) != want {
+					b.Fatalf("%s: listed %d subagents, want %d", s.dir, len(got), want)
+				}
+				for _, agent := range got {
+					if agent.StartedAt.IsZero() {
+						b.Fatalf("%s: no transcript start time for %s", s.dir, agent.ID)
+					}
+				}
+			}
+			if entries := n.pollDirNames.entries; mode.cache && (entries == nil || entries.len() != sessionCount) {
+				b.Fatal("the warmup did not cache all subagent directories")
+			}
+
+			// Replay seconds 1 through 50 after warmup, keeping checkedAt at the warmup time
+			// so each measured pass is within the 60-second cache lifetime, even after wrapping.
+			round := 0
+			for b.Loop() {
+				pass := newPass(base.Add(time.Duration(round%50+1) * time.Second))
+				for _, s := range sessions {
+					subagentsInPass(s.parent, s.dir, pass)
+				}
+				round++
+			}
+		})
+	}
+}
+
+func TestPollDirNamesDirectReads(t *testing.T) {
+	for _, pass := range []*codexListPass{nil, newCodexListPass()} {
+		dir := filepath.Join(t.TempDir(), "subagents")
+		if _, err := pass.dirNames(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("missing directory returned %v", err)
+		}
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		const name = "agent-a.meta.json"
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if names, err := pass.dirNames(dir); err != nil || !slices.Equal(names, []string{name}) {
+			t.Fatalf("directory created after the first lookup returned (%q, %v)", names, err)
+		}
+	}
+}
+
+func TestPollDirNamesHitAndExpiry(t *testing.T) {
+	n := &Node{}
+	dir := t.TempDir()
+	const name = "agent-a.meta.json"
+	if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(time.Hour)
+	for _, tc := range []struct {
+		elapsed time.Duration
+		reads   int
+	}{
+		{0, 1},
+		{time.Second, 0},
+		{pollExistsMaxAge - time.Second, 0},
+		{pollExistsMaxAge, 1},
+		{pollExistsMaxAge + time.Second, 0},
+		{pollExistsMaxAge - time.Second, 1}, // A pass older than the last read cannot use it.
+	} {
+		pass, stats, reads := countedPollDirNamesPass(t, n, at.Add(tc.elapsed))
+		got, err := pass.dirNames(dir)
+		if err != nil || !slices.Equal(got, []string{name}) || stats[dir] != 1 || reads[dir] != tc.reads {
+			t.Fatalf("at %v: names = (%q, %v) with %d stats and %d reads, want [%q] with one stat and %d reads",
+				tc.elapsed, got, err, stats[dir], reads[dir], name, tc.reads)
+		}
+	}
+}
+
+func TestPollDirNamesOnlyCachesCleanAbsolutePaths(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	n := &Node{}
+	at := time.Now().Add(time.Hour)
+	for _, path := range []string{".", dir + string(filepath.Separator) + "."} {
+		for round := range 2 {
+			pass, _, reads := countedPollDirNamesPass(t, n, at.Add(time.Duration(round)*time.Second))
+			if names, err := pass.dirNames(path); err != nil || len(names) != 0 || reads[path] != 1 {
+				t.Fatalf("scan of %q returned (%q, %v) with %d reads, want no entries after one read", path, names, err, reads[path])
+			}
+		}
+	}
+	if n.pollDirNames.entries != nil {
+		t.Fatal("a relative or unclean directory path was cached")
+	}
+}
+
+func TestPollDirNamesDirectoryChanges(t *testing.T) {
+	const first, second = "agent-a.meta.json", "agent-b.meta.json"
+	for _, tc := range []struct {
+		name   string
+		change func(string) error
+		want   []string
+	}{
+		{"create", func(dir string) error { return os.WriteFile(filepath.Join(dir, second), nil, 0o600) }, []string{first, second}},
+		{"delete", func(dir string) error { return os.Remove(filepath.Join(dir, first)) }, nil},
+		{"rename", func(dir string) error { return os.Rename(filepath.Join(dir, first), filepath.Join(dir, second)) }, []string{second}},
+		{"replace_with_symlink", func(dir string) error {
+			path := filepath.Join(dir, first)
+			if err := os.Remove(path); err != nil {
+				return err
+			}
+			return os.Symlink("missing-target", path)
+		}, []string{first}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := &Node{}
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, first), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// Keep the mutation visible even when two changes share a timestamp tick.
+			old := time.Now().Add(-time.Hour)
+			if err := os.Chtimes(dir, old, old); err != nil {
+				t.Fatal(err)
+			}
+			at := time.Now().Add(time.Hour)
+			check := func(at time.Time, want []string, wantReads int) {
+				t.Helper()
+				pass, _, reads := countedPollDirNamesPass(t, n, at)
+				got, err := pass.dirNames(dir)
+				if err != nil || !slices.Equal(got, want) || reads[dir] != wantReads {
+					t.Fatalf("names = (%q, %v) with %d reads, want %q with %d reads", got, err, reads[dir], want, wantReads)
+				}
+			}
+			check(at, []string{first}, 1)
+			if err := tc.change(dir); err != nil {
+				t.Fatal(err)
+			}
+			check(at.Add(time.Second), tc.want, 1) // The symlink has the same name, but must trigger a reread.
+			check(at.Add(2*time.Second), tc.want, 0)
+		})
+	}
+}
+
+func TestPollDirNamesUnsettled(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mtime  time.Duration
+		change func(os.FileInfo) time.Time
+	}{
+		{"mtime", time.Hour, os.FileInfo.ModTime},
+		{"ctime", -time.Hour, fileChangeTime},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := &Node{}
+			dir := t.TempDir()
+			mtime := time.Now().Add(tc.mtime)
+			if err := os.Chtimes(dir, mtime, mtime); err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Stat(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			changed := tc.change(info)
+			check := func(age time.Duration, want []string, wantReads int) {
+				t.Helper()
+				pass, stats, reads := countedPollDirNamesPass(t, n, changed.Add(age))
+				// Model a filesystem reporting the same directory stamp after the change.
+				pass.statPath = func(path string) (os.FileInfo, error) {
+					stats[path]++
+					return info, nil
+				}
+				got, err := pass.dirNames(dir)
+				if err != nil || !slices.Equal(got, want) || reads[dir] != wantReads {
+					t.Fatalf("at %v: names = (%q, %v) with %d reads, want %q with %d reads", age, got, err, reads[dir], want, wantReads)
+				}
+			}
+			check(pollExistsSettle/2, nil, 1)
+			const name = "agent-a.meta.json"
+			if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			check(pollExistsSettle, []string{name}, 1)
+			if n.pollDirNames.entries != nil {
+				t.Fatal("an unsettled directory was cached")
+			}
+			check(pollExistsSettle+time.Second, []string{name}, 1)
+			check(pollExistsSettle+2*time.Second, []string{name}, 0)
+		})
+	}
+}
+
+func TestPollDirNamesPartialRead(t *testing.T) {
+	n := &Node{}
+	dir := t.TempDir()
+	want := []string{"agent-a.meta.json", "agent-b.meta.json"}
+	for _, name := range want {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := time.Now().Add(time.Hour)
+	pass, _, _ := countedPollDirNamesPass(t, n, at)
+	read := pass.readDirNames
+	pass.readDirNames = func(path string) ([]string, error) {
+		names, err := read(path)
+		if err != nil || !slices.Equal(names, want) {
+			t.Fatalf("directory fixture returned (%q, %v), want %q", names, err, want)
+		}
+		return names[:1], os.ErrPermission
+	}
+	if got, err := pass.dirNames(dir); !slices.Equal(got, want[:1]) || !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("partial read returned (%q, %v), want %q and the read error", got, err, want[:1])
+	}
+	if n.pollDirNames.entries != nil {
+		t.Fatal("a partial read was cached")
+	}
+	pass, _, reads := countedPollDirNamesPass(t, n, at.Add(time.Second))
+	if got, err := pass.dirNames(dir); !slices.Equal(got, want) || err != nil || reads[dir] != 1 {
+		t.Fatalf("next pass returned (%q, %v) after %d reads, want %q after one read", got, err, reads[dir], want)
 	}
 }
 

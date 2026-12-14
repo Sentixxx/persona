@@ -752,7 +752,7 @@ func (n *Node) codexSharedReadOnlyReason(home, endpoint string) string {
 // stat per part of the path, a readlink per link), stat'ed its rollout up to three times, looked for the Codex App's
 // socket and rebuilt the assistant's project name with a regexp: about 19 stat calls per rollout per pass. Every Claude
 // row's decoration (ultracodeRow) also resolved the data directory and rebuilt that name. The lookup results live for
-// one pass, with a node cache for existence checks when polling. A nil pass looks everything up each time.
+// one pass, with node caches for existence checks and directory names when polling. A nil pass looks everything up each time.
 type codexListPass struct {
 	unavailable      map[string]bool             // previously observed rows whose filesystem is unavailable on this pass
 	unavailableHomes map[string]bool             // Codex homes whose index or filesystem reads were unavailable on this pass
@@ -769,6 +769,8 @@ type codexListPass struct {
 	lstatPath        func(string) (os.FileInfo, error)
 	pollExists       *pollExistsCache
 	pollExistsAt     time.Time
+	pollDirNames     *pollDirNamesCache
+	readDirNames     func(string) ([]string, error)
 	desktop          map[string]bool   // Codex home → codexDesktopBusAvailable
 	desktopQueue     map[string]string // Codex home → queue CLI, including a missing route
 	desktopRun       map[string]bool   // Codex home → desktop App process or bus running

@@ -338,7 +338,7 @@ func (n *Node) claudeSessionsIn(procs []claudeProc, seen map[string]bool, livePa
 		n.setBackground(&s, m)  // as for a pane's session
 		n.setBackgroundWait(&s) // bgwait.go (#6045, #13744)
 		s.Loop, s.Goal, s.Plan = m.loop, m.goal, m.plan
-		s.Subagents = n.subagents(id)
+		s.Subagents = n.subagentsInPass(id, pass)
 		if source == proto.SourceClaudeDesktop {
 			n.decorateClaudeDesktop(&s, *desktop, projects)
 		}
