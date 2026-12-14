@@ -655,7 +655,7 @@ func (n *Node) updateModes(ctx context.Context, id, mode, effort string, pending
 					params["env"] = env
 				}
 				if h.agent() == agyAgent && st.Launcher != "" {
-					ch, err := n.agyChannelFor(ctx, st.Launcher)
+					ch, err := n.agyChannelForRuntime(ctx, h, st.Launcher)
 					if err != nil {
 						return err
 					}

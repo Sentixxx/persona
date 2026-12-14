@@ -54,9 +54,12 @@ var assistantCall = map[string]bool{
 var gateToolTimeout = 6 * time.Minute
 
 // assistantRuntime is the runtime offering launcher as an assistant launcher (caps.assistant), nil when none does or
-// the login shell has a launcher of that name (it runs instead, as for session.start).
+// the login shell owns the name, except for a static proxy-only agy wrapper.
 func (n *Node) assistantRuntime(launcher string) *runtimeConn {
 	if launcher == "" || shellLauncherNames()[launcher] {
+		if hasDiscoveredAgyWrapperEnv(launcher) {
+			return n.runtimes.discoveredAgyAssistant()
+		}
 		return nil
 	}
 	if m, ok := n.managedLauncher(launcher); ok && m.AgentType() == "agy" {
@@ -69,6 +72,15 @@ func (n *Node) assistantRuntime(launcher string) *runtimeConn {
 		return nil
 	}
 	return h
+}
+
+func (registry *runtimeRegistry) discoveredAgyAssistant() *runtimeConn {
+	companion := registry.launcherRuntime(agyAgent)
+	if companion == nil || companion.id() != agyAgent || companion.agent() != agyAgent || companion.isDaemon() ||
+		companion.remoteAgent() || !companion.assistant() {
+		return nil
+	}
+	return companion
 }
 
 // runtimeAssistant: id is an assistant conversation a runtime runs.
@@ -308,7 +320,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	localAgy := isAgy && localAgyCompactionRuntime(h)
 	if isAgy {
 		var err error
-		agyChannel, err = n.agyChannelFor(ctx, launcher)
+		agyChannel, err = n.agyChannelForRuntime(ctx, h, launcher)
 		if err != nil {
 			return "", err
 		}

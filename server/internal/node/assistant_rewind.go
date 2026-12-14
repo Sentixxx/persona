@@ -110,7 +110,7 @@ func (n *Node) rewindRuntimeAssistant(ctx context.Context, id string, o rewindOp
 	cctx, cancel := context.WithTimeout(ctx, rewindTotalLimit)
 	defer cancel()
 	if h.agent() == agyAgent && st.Launcher != "" {
-		ch, err := n.agyChannelFor(cctx, st.Launcher)
+		ch, err := n.agyChannelForRuntime(cctx, h, st.Launcher)
 		if err != nil {
 			return nil, err
 		}

@@ -157,6 +157,16 @@ func (n *Node) agyChannelFor(ctx context.Context, launcher string) (*agyChannelS
 	}, nil
 }
 
+func (node *Node) agyChannelForRuntime(ctx context.Context, runtime *runtimeConn, launcher string) (*agyChannelSpec, error) {
+	if env, ok := discoveredAgyWrapperEnv(launcher); ok {
+		if runtime == nil || runtime != node.runtimes.discoveredAgyAssistant() {
+			return nil, nil
+		}
+		return &agyChannelSpec{ID: launcher, AuthMode: "oauth", Rev: agyChannelEnvHash(env), Env: env}, nil
+	}
+	return node.agyChannelFor(ctx, launcher)
+}
+
 func agyChannelEnvHash(env map[string]string) string {
 	keys := make([]string, 0, len(env))
 	for k := range env {

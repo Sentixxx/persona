@@ -221,6 +221,18 @@ func (b *runtimeRegistry) withShell(runtime, shell []proto.Launcher) []proto.Lau
 				out[i] = l
 				continue
 			}
+			if l.Name == agyAgent && l.Source == agyAgent && l.Agent == agyAgent && l.Assistant &&
+				shell[i].Source == "zshrc" && shell[i].Agent == agyAgent && !shell[i].RemoteAgent &&
+				hasDiscoveredAgyWrapperEnv(l.Name) && b.discoveredAgyAssistant() != nil {
+				out[i].Assistant = true
+				if out[i].Model == "" {
+					out[i].Model = l.Model
+				}
+				if out[i].PermissionModes == 0 {
+					out[i].PermissionModes = l.PermissionModes
+				}
+				continue
+			}
 			b.mu.Lock()
 			b.warnOnce("shell launcher "+l.Name, "runtime %s: launcher %q has the name of a launcher in the login shell, which a start in a terminal host "+
 				"runs instead; a start whose host is %s runs its own", l.Source, l.Name, l.Source)

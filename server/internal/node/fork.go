@@ -316,7 +316,7 @@ func (n *Node) forkOnRuntime(ctx context.Context, h *runtimeConn, source proto.S
 		}
 	}
 	if h.agent() == agyAgent && st.Launcher != "" {
-		ch, err := n.agyChannelFor(ctx, st.Launcher)
+		ch, err := n.agyChannelForRuntime(ctx, h, st.Launcher)
 		if err != nil {
 			return "", err
 		}
