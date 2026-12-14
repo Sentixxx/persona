@@ -343,6 +343,10 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 			mainMachine = before.MachineID
 		}
 	}
+	if minutes := in.HerdrTerminalGraceMinutes; minutes != nil && (*minutes < 1 || *minutes > 1440) {
+		apierr.Write(w, http.StatusBadRequest, errors.New("herdr_terminal_grace_minutes must be between 1 and 1440"))
+		return
+	}
 	guideChanged := false
 	errGuideChanged := errors.New("work guide setting changed")
 	errTodosV2Changed := errors.New("todos_v2 setting changed")
@@ -446,6 +450,12 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if in.StartRequestedTasks != nil {
 			v.StartRequestedTasks = in.StartRequestedTasks
+		}
+		if in.HerdrTerminalReclaim != nil {
+			v.HerdrTerminalReclaim = in.HerdrTerminalReclaim
+		}
+		if in.HerdrTerminalGraceMinutes != nil {
+			v.HerdrTerminalGraceMinutes = in.HerdrTerminalGraceMinutes
 		}
 		if in.TaskWorkspacePreference != "" {
 			v.TaskWorkspacePreference = in.TaskWorkspacePreference

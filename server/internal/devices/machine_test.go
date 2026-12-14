@@ -13,8 +13,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
+
+func TestTerminalReclaimRequiresManager(t *testing.T) {
+	machine := newMachine(newTestDevices(t), MachineConfig{ID: "test"})
+	if _, err := machine.passOn(t.Context(), assistantwire.NodeTerminalReclaim, json.RawMessage(`{}`)); err == nil ||
+		!strings.Contains(err.Error(), "requires a manager decision") {
+		t.Fatalf("unhandled terminal reclaim = %v", err)
+	}
+}
 
 // TestFakeNode is not a test: run as a subprocess (PERSONA_FAKE_NODE=1) it is a node on stdio answering every call.
 func TestFakeNode(t *testing.T) {

@@ -1359,6 +1359,9 @@ func (m *Machine) passOn(ctx context.Context, method string, params json.RawMess
 			return out, err
 		}
 	}
+	if method == assistantwire.NodeTerminalReclaim {
+		return nil, errors.New("terminal reclaim requires a manager decision")
+	}
 	if len(params) > maxForward {
 		return nil, errTooLarge
 	}

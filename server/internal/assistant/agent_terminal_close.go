@@ -2,7 +2,9 @@ package assistant
 
 import (
 	"context"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -142,4 +144,67 @@ func (s *Service) closeEndedAgentTerminals(ctx context.Context, seen endedSeen) 
 			delete(seen, k)
 		}
 	}
+}
+
+func herdrTerminalGraceMinutes(prefs Settings) int {
+	if n := prefs.HerdrTerminalGraceMinutes; n != nil && *n >= 1 && *n <= 1440 {
+		return *n
+	}
+	return 30
+}
+
+func (s *Service) terminalReclaimAllowed(ctx context.Context, machine string, q assistantwire.TerminalReclaimQuery, now time.Time) bool {
+	if q.GraceSeconds <= 0 {
+		return false
+	}
+	prefs, ok := s.savedSettings(ctx)
+	if !ok || !quietOn(prefs.HerdrTerminalReclaim) {
+		return false
+	}
+	if !q.GraceOverride && prefs.HerdrTerminalGraceMinutes != nil {
+		q.GraceSeconds = int64(herdrTerminalGraceMinutes(prefs)) * 60
+	}
+	if q.IdleSeconds != nil && *q.IdleSeconds < q.GraceSeconds {
+		return false
+	}
+	if q.SessionID == "" {
+		return true // The node found a Persona-owned pane with no associated session.
+	}
+	sessionID := string(q.SessionID)
+	raw, listed := s.nodeSession(machine, sessionID)
+	row, found := s.listedSession(machine, sessionID)
+	protected := func(session proto.Session) bool {
+		return agentCloseBusy(session) || wakePending(session) || sessionHasUnresolvedCard(session) ||
+			now.Unix()-session.UpdatedAt.Unix() < q.GraceSeconds
+	}
+	if listed && protected(raw) || found && protected(row) {
+		return false
+	}
+	ids := sessionCandidateIDs(sessionID, row, found, raw, listed)
+	if s.sessionHasPendingInteraction(machine, ids) || s.sessionHasOpenResponsibleTodo(machine, ids) {
+		return false
+	}
+	links := s.sessionLinks()
+	for _, id := range ids {
+		node, err := s.hierarchy().FindNode(ctx, machine, id)
+		if err != nil || node != nil && (!node.State.Terminal() || node.Hibernating || node.HandoverPending ||
+			node.Resident || !node.RetryAfter.IsZero() || now.Unix()-node.UpdatedAt.Unix() < q.GraceSeconds) {
+			return false
+		}
+		if node != nil && node.TodoID != "" {
+			task, ok := s.todoNow(node.TodoID)
+			if !ok || task.DoneAt == nil || now.Unix()-task.DoneAt.Unix() < q.GraceSeconds {
+				return false
+			}
+		}
+		open, _, _, doneAt := links.link(machine, id)
+		if open || !doneAt.IsZero() && now.Unix()-doneAt.Unix() < q.GraceSeconds {
+			return false
+		}
+		archived, _, err := s.archivedRow(ctx, machine, id)
+		if err != nil || archived.ArchiveChangedAt != nil && now.Unix()-archived.ArchiveChangedAt.Unix() < q.GraceSeconds {
+			return false
+		}
+	}
+	return true
 }
