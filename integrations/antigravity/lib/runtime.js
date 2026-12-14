@@ -3178,7 +3178,15 @@ function send(params){return sendTurn(params,!1)}async function sendTurn(params,
     if (forking.has(pid)) throw new RpcError("The conversation is being forked", "busy");
     const hadQueued = queuedTurns.has(pid), autonomous = autonomousTurns.has(pid), hadNative = nativeWorking(withoutStaleWorking(rawId, readConversationStates().get(rawId))), running = await cancelTurn(rawId);
     if (!running?.promise) {
-      if (!hadQueued && !autonomous && !hadNative) {
+      if (hadNative) {
+        const native = withoutStaleWorking(rawId, readConversationStates().get(rawId));
+        if (nativeWorking(native)) {
+          staleWorkingAt.set(rawId, Number.isInteger(native.step_count) ? native.step_count : -1);
+          rt.sessionsChanged(0);
+        }
+        return { settled: true };
+      }
+      if (!hadQueued && !autonomous) {
         const native = withoutStaleWorking(rawId, readConversationStates().get(rawId)), bg = sessionBackground(rawId, exportedTranscriptOf(rawId).steps, native, "");
         if (bg.background?.length) throw new RpcError("This turn had already ended, so nothing was interrupted. Its background work is still running; stop it in the terminal on that computer.", "turn_over_background", { delivered: "none" });
       }
