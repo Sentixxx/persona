@@ -39,3 +39,27 @@ const (
 // ReadOnlyAgyTerminal: an Antigravity conversation agy has open in a terminal no Persona engine runs (node/agyexited.go,
 // #22517). Like the sentences above, the hub rewrites it in the app's language (assistant/fleet_text.go).
 const ReadOnlyAgyTerminal = "这个 Antigravity 对话正在电脑终端里的 agy 中打开，Persona 连不到那个终端：手机上只能看，回复请在那个终端里，或先在那边退出 agy"
+
+// IsUnanswerableClaudeBg reports a blocked Claude background session with no pending interaction,
+// no way to answer, and no active background work, subagents, or workflows.
+func (s Session) IsUnanswerableClaudeBg() bool {
+	if s.SourceKind != SourceClaudeBg || s.Status != StatusBlocked || s.PendingInteractions != 0 ||
+		len(s.Queued) > 0 || s.Undelivered != nil && len(*s.Undelivered) > 0 ||
+		(s.Capabilities != nil && (s.Capabilities.Terminal || s.Capabilities.Approve)) {
+		return false
+	}
+	if s.Starting || s.State == StateWorking || s.BackgroundWorking || s.BackgroundWaiting || len(s.Background) > 0 {
+		return false
+	}
+	for _, child := range s.Subagents {
+		if child.Running {
+			return false
+		}
+	}
+	for _, workflow := range s.Workflows {
+		if workflow.Running {
+			return false
+		}
+	}
+	return true
+}

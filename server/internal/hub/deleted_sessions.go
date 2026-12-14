@@ -99,7 +99,7 @@ func (h *Hub) deletedAt(machine string) map[string]time.Time {
 // interrupted. What counts is a turn running (working, blocked) or a newer updated_at, the session's last real exchange.
 func stillDeleted(s proto.Session, at time.Time) bool {
 	finished := s.Status == proto.StatusOffline || s.Status == proto.StatusDone || s.Status == proto.StatusIdle ||
-		s.Status == proto.StatusUnknown || s.Status == proto.StatusInterrupted
+		s.Status == proto.StatusUnknown || s.Status == proto.StatusInterrupted || s.IsUnanswerableClaudeBg()
 	return finished && !s.Starting && !s.Assistant && s.PendingInteractions == 0 && !s.UpdatedAt.After(at)
 }
 
@@ -155,7 +155,7 @@ func (h *Hub) deleteSession(w http.ResponseWriter, r *http.Request, m *Machine) 
 	case s.Assistant:
 		writeErr(w, http.StatusBadRequest, errDeleteAssistant)
 		return
-	case s.Starting || s.Status == proto.StatusWorking || s.Status == proto.StatusBlocked:
+	case s.Starting || s.Status == proto.StatusWorking || (s.Status == proto.StatusBlocked && !s.IsUnanswerableClaudeBg()):
 		writeErr(w, http.StatusConflict, errDeleteRunning)
 		return
 	case holdsMessages(s):

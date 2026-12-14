@@ -7,6 +7,33 @@ import (
 	"testing"
 )
 
+func TestSessionIsUnanswerableClaudeBg(t *testing.T) {
+	base := Session{SourceKind: SourceClaudeBg, Status: StatusBlocked, State: StateNeedsYou}
+	for _, tc := range []struct {
+		name   string
+		change func(*Session)
+		want   bool
+	}{
+		{"no capabilities", func(*Session) {}, true},
+		{"no terminal or approval", func(s *Session) { s.Capabilities = &SessionCapabilities{Read: true, Send: true} }, true},
+		{"ordinary session", func(s *Session) { s.SourceKind = "" }, false},
+		{"other source", func(s *Session) { s.SourceKind = SourceRuntime }, false},
+		{"working", func(s *Session) { s.Status = StatusWorking }, false},
+		{"idle needs you", func(s *Session) { s.Status = StatusIdle }, false},
+		{"pending interaction", func(s *Session) { s.PendingInteractions = 1 }, false},
+		{"terminal", func(s *Session) { s.Capabilities = &SessionCapabilities{Terminal: true} }, false},
+		{"approval", func(s *Session) { s.Capabilities = &SessionCapabilities{Approve: true} }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := base
+			tc.change(&s)
+			if got := s.IsUnanswerableClaudeBg(); got != tc.want {
+				t.Fatalf("IsUnanswerableClaudeBg = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestSessionDeletedRareFieldWireAndCopies(t *testing.T) {
 	base := Session{SessionID: "ordinary", BypassPending: true}
 	base.SetParentAgentID("parent")

@@ -14,6 +14,114 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+func TestSessionHiddenByDeletionUnanswerableClaudeBg(t *testing.T) {
+	at := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+	base := proto.Session{SessionID: "claude-bg", SourceKind: proto.SourceClaudeBg, Status: proto.StatusBlocked,
+		State: proto.StateNeedsYou, UpdatedAt: at.Add(-time.Hour)}
+	deleted := map[string]time.Time{base.SessionID: at}
+	for _, tc := range []struct {
+		name   string
+		change func(*proto.Session)
+		hidden bool
+	}{
+		{"unchanged blocked poll", func(*proto.Session) {}, true},
+		{"explicit capabilities", func(s *proto.Session) { s.Capabilities = &proto.SessionCapabilities{} }, true},
+		{"equal timestamp", func(s *proto.Session) { s.UpdatedAt = at }, true},
+		{"new activity", func(s *proto.Session) { s.UpdatedAt = at.Add(time.Second) }, false},
+		{"working", func(s *proto.Session) { s.Status = proto.StatusWorking }, false},
+		{"starting", func(s *proto.Session) { s.Starting = true }, false},
+		{"assistant", func(s *proto.Session) { s.Assistant = true }, false},
+		{"pending interaction", func(s *proto.Session) { s.PendingInteractions = 1 }, false},
+		{"approval", func(s *proto.Session) { s.Capabilities = &proto.SessionCapabilities{Approve: true} }, false},
+		{"terminal", func(s *proto.Session) { s.Capabilities = &proto.SessionCapabilities{Terminal: true} }, false},
+		{"ordinary blocked", func(s *proto.Session) { s.SourceKind = "" }, false},
+		{"explicit restore", func(s *proto.Session) {
+			later := at.Add(time.Second)
+			s.ArchiveChangedAt = &later
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := base
+			tc.change(&s)
+			if got := sessionHiddenByDeletion(s, deleted); got != tc.hidden {
+				t.Fatalf("SessionHiddenByDeletion = %v, want %v", got, tc.hidden)
+			}
+		})
+	}
+}
+
+func TestDeleteSessionUnanswerableClaudeBg(t *testing.T) {
+	base := proto.Session{SessionID: "claude-bg", Cwd: "/code/app", SourceKind: proto.SourceClaudeBg,
+		Status: proto.StatusBlocked, State: proto.StateNeedsYou, UpdatedAt: time.Now().UTC().Add(-time.Hour)}
+	for _, tc := range []struct {
+		name   string
+		change func(*proto.Session)
+		want   int
+	}{
+		{"no capabilities", func(*proto.Session) {}, http.StatusOK},
+		{"no terminal or approval", func(s *proto.Session) { s.Capabilities = &proto.SessionCapabilities{} }, http.StatusOK},
+		{"ordinary blocked", func(s *proto.Session) { s.SourceKind = "" }, http.StatusConflict},
+		{"other source blocked", func(s *proto.Session) { s.SourceKind = proto.SourceRuntime }, http.StatusConflict},
+		{"approval", func(s *proto.Session) { s.Capabilities = &proto.SessionCapabilities{Approve: true} }, http.StatusConflict},
+		{"terminal", func(s *proto.Session) { s.Capabilities = &proto.SessionCapabilities{Terminal: true} }, http.StatusConflict},
+		{"pending interaction", func(s *proto.Session) { s.PendingInteractions = 1 }, http.StatusConflict},
+		{"queued input", func(s *proto.Session) { s.Queued = []string{"next"} }, http.StatusConflict},
+		{"held input", func(s *proto.Session) { s.Undelivered = &[]proto.UndeliveredMessage{{Computer: "desk"}} }, http.StatusConflict},
+		{"starting", func(s *proto.Session) { s.Starting = true }, http.StatusConflict},
+		{"working", func(s *proto.Session) { s.Status = proto.StatusWorking }, http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTestHub(t)
+			h.store = &settingsStore{vals: map[string][]byte{}}
+			m := newMachine(h, MachineConfig{ID: "desk"})
+			registerMachine(h, m)
+			row := base
+			tc.change(&row)
+			editSessions(m, func([]proto.Session) []proto.Session { return []proto.Session{row} })
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodDelete, "/api/v1/sessions/desk/"+row.SessionID, nil)
+			r.SetPathValue("sid", row.SessionID)
+			h.deleteSession(w, r, m)
+			if w.Code != tc.want {
+				t.Fatalf("delete: %d %s, want %d", w.Code, w.Body, tc.want)
+			}
+			at, deleted := h.deletedAt("desk")[row.SessionID]
+			if tc.want != http.StatusOK {
+				if deleted {
+					t.Fatal("refused deletion wrote a tombstone")
+				}
+				return
+			}
+			if !deleted {
+				t.Fatal("successful deletion did not write a tombstone")
+			}
+			for range 2 {
+				editSessions(m, func([]proto.Session) []proto.Session { return []proto.Session{row} })
+				if got := h.shown("desk", h.decorated(m)); len(got) != 0 {
+					t.Fatalf("unchanged blocked poll revived deletion: %+v", got)
+				}
+			}
+			restarted := newTestHub(t)
+			restarted.store = h.store
+			if got := restarted.shown("desk", h.decorated(m)); len(got) != 0 {
+				t.Fatalf("restart revived deletion: %+v", got)
+			}
+			for _, activity := range []string{"working", "timestamp"} {
+				active := row
+				if activity == "working" {
+					active.Status, active.State = proto.StatusWorking, proto.StateWorking
+				} else {
+					active.UpdatedAt = at.Add(time.Second)
+				}
+				editSessions(m, func([]proto.Session) []proto.Session { return []proto.Session{active} })
+				if got := h.shown("desk", h.decorated(m)); len(got) != 1 {
+					t.Fatalf("%s activity did not revive deletion: %+v", activity, got)
+				}
+			}
+		})
+	}
+}
+
 // Deleting a conversation takes an offline one out of what the apps get (the list, the pushes), kept across a
 // restart; a running one, the assistant's and an unknown one can't be deleted; used again, it is listed again.
 func TestDeleteSessions(t *testing.T) {
