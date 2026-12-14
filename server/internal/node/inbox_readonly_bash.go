@@ -25,6 +25,7 @@ var (
 	inboxNumericFlagRe  = lazyre.New(`^[-+][0-9]+$`)
 	inboxCountArgRe     = lazyre.New(`^[+-]?[0-9]+[bBkKmMgGtTpPeEzZyY]*$`)
 	inboxGitShortNumRe  = lazyre.New(`^-[0-9]+$`)
+	inboxGitAtRevRe     = lazyre.New(`^@(?:(?:\{(?:[0-9]+|u|upstream|push)\})?(?:[~^][0-9]*)*)$`)
 	inboxPlainDigitsRe  = lazyre.New(`^[0-9]+$`)
 	inboxGitSimPctRe    = lazyre.New(`^[0-9]+%?$`)
 	inboxFindOptLevelRe = lazyre.New(`^-O[0-3]$`)
@@ -82,7 +83,7 @@ func (n *Node) inboxLocalReadOnlyBash(command, cwd, launchCwd string, cfg proto.
 				return false
 			}
 		case *syntax.Stmt:
-			if x.Background || x.Coprocess || x.Negated || x.Cmd == nil {
+			if x.Background || x.Coprocess || x.Cmd == nil {
 				astSafe = false
 				return false
 			}
@@ -127,17 +128,68 @@ func (n *Node) inboxLocalReadOnlyBash(command, cwd, launchCwd string, cfg proto.
 		if !ok || len(words) == 0 {
 			return false
 		}
-		if words[0] == "timeout" {
-			if len(words) < 3 || !timeoutArg.MatchString(words[1]) {
-				return false
-			}
-			words = words[2:]
+		words, lookupOnly, ok := inboxUnwrapCommandWrappers(words, cfg.Gates)
+		if !ok {
+			return false
+		}
+		if lookupOnly {
+			continue
 		}
 		if !n.inboxReadOnlySimpleCommand(words, baseCwd, pipedCalls[call], cfg, v) {
 			return false
 		}
 	}
 	return true
+}
+
+// inboxUnwrapCommandWrappers strips bounded read-only timeout/command wrappers or handles
+// read-only POSIX lookup forms (`command -v`/`-V <name>...`).
+func inboxUnwrapCommandWrappers(words []string, gates []proto.CommandGate) (inner []string, lookupOnly bool, ok bool) {
+	usedTimeout, usedCommand := false, false
+	for len(words) > 0 {
+		switch words[0] {
+		case "timeout":
+			if usedTimeout || gateOf(gates, "timeout") >= 0 || len(words) < 3 || !timeoutArg.MatchString(words[1]) {
+				return nil, false, false
+			}
+			usedTimeout = true
+			words = words[2:]
+		case "command":
+			if usedCommand || gateOf(gates, "command") >= 0 || len(words) < 2 {
+				return nil, false, false
+			}
+			usedCommand = true
+			rest := words[1:]
+			if rest[0] == "-v" || rest[0] == "-V" {
+				rest = rest[1:]
+				if len(rest) > 0 && rest[0] == "--" {
+					rest = rest[1:]
+				}
+				if len(rest) == 0 || len(rest) > 16 {
+					return nil, false, false
+				}
+				for _, op := range rest {
+					if !inboxBareCmdRe.MatchString(op) {
+						return nil, false, false
+					}
+				}
+				return nil, true, true
+			}
+			if rest[0] == "-p" {
+				rest = rest[1:]
+			}
+			if len(rest) > 0 && rest[0] == "--" {
+				rest = rest[1:]
+			}
+			if len(rest) == 0 || strings.HasPrefix(rest[0], "-") {
+				return nil, false, false
+			}
+			words = rest
+		default:
+			return words, false, true
+		}
+	}
+	return nil, false, false
 }
 
 // inboxReadOnlyRedirAllowed accepts only inert stderr/stdout duplication (2>&1, 1>&2) and discarding output to
@@ -2707,6 +2759,9 @@ func (n *Node) inboxGitSingleTokenAllowed(tok, gitCwd string, recursive bool) bo
 	if larkMentionsConfigPath(checkTok) || inboxHasCredentialSegment(checkTok) {
 		return false
 	}
+	if inboxGitAtRevRe.MatchString(checkTok) {
+		checkTok = "./" + checkTok
+	}
 	if !n.inboxReadOnlyPathAllowed(checkTok, gitCwd, recursive) {
 		return false
 	}
@@ -2727,7 +2782,7 @@ func (n *Node) inboxGitSingleTokenAllowed(tok, gitCwd string, recursive bool) bo
 // magic pathspecs cannot bypass the credential guard.
 func (n *Node) inboxGitOperandAllowed(arg, gitCwd string, recursive bool) bool {
 	trimmed := strings.TrimSpace(arg)
-	if trimmed == "" || strings.ContainsRune(trimmed, 0) || truncatedCommandNoteRe.MatchString(trimmed) {
+	if trimmed == "" || trimmed != arg || strings.ContainsRune(trimmed, 0) || truncatedCommandNoteRe.MatchString(trimmed) {
 		return false
 	}
 	if strings.ContainsAny(trimmed, "*?[]\\") {
@@ -2744,7 +2799,12 @@ func (n *Node) inboxGitOperandAllowed(arg, gitCwd string, recursive bool) bool {
 		if larkMentionsConfigPath(trimmed) || inboxHasCredentialSegment(trimmed) {
 			return false
 		}
-		if !n.inboxReadOnlyPathAllowed(trimmed, gitCwd, recursive) {
+		revPart, pathPart, _ := strings.Cut(trimmed, ":")
+		checkPath := trimmed
+		if inboxGitAtRevRe.MatchString(revPart) {
+			checkPath = "./" + checkPath
+		}
+		if !n.inboxReadOnlyPathAllowed(checkPath, gitCwd, recursive) {
 			return false
 		}
 		if strings.HasPrefix(trimmed, ":") {
@@ -2758,7 +2818,6 @@ func (n *Node) inboxGitOperandAllowed(arg, gitCwd string, recursive bool) bool {
 			}
 			return n.inboxGitPathspecAllowed(pathPart, gitCwd, recursive)
 		}
-		revPart, pathPart, _ := strings.Cut(trimmed, ":")
 		if revPart == "" || pathPart == "" || strings.Contains(pathPart, ":") {
 			return false
 		}
@@ -2867,13 +2926,45 @@ func (n *Node) inboxCheckGitLogShowDiff(sub string, args []string, gitCwd string
 				"--all-match", "--no-walk", "--patch-with-stat", "--compact-summary", "--histogram", "--patience",
 				"--unified", "--abbrev", "--pretty", "--submodule", "--color-moved":
 				// Optional-value flags accept inline "=value" only so they cannot swallow a following pathspec.
+			case "--notes", "--color-words", "--author-date-order", "--left-only", "--right-only", "--parents", "--children",
+				"--full-history", "--dense", "--sparse", "--no-abbrev", "--no-notes",
+				"--minimal", "--renames", "--ignore-space-at-eol":
+				if inline {
+					return false
+				}
+			case "--ignore-submodules":
+				if inline && val != "none" && val != "untracked" && val != "dirty" && val != "all" {
+					return false
+				}
+			case "--diff-algorithm":
+				if sub == "shortlog" {
+					return false
+				}
+				if !inline {
+					if i+1 >= len(args) {
+						return false
+					}
+					i++
+					val = args[i]
+				}
+				switch val {
+				case "myers", "minimal", "patience", "histogram":
+				default:
+					return false
+				}
+			case "--ignore-matching-lines":
+				if sub == "shortlog" || !inline || val == "" {
+					return false
+				}
 			case "--relative":
 				if inline && val != "" {
 					if !n.inboxGitPathspecAllowed(val, gitCwd, false) {
 						return false
 					}
 				}
-			case "--max-count", "--skip", "--inter-hunk-context":
+			case "--max-count", "--skip", "--inter-hunk-context",
+				"--min-parents", "--max-parents",
+				"--stat-width", "--stat-name-width", "--stat-graph-width", "--stat-count":
 				if !inline {
 					if i+1 >= len(args) {
 						return false
@@ -2905,6 +2996,21 @@ func (n *Node) inboxCheckGitLogShowDiff(sub string, args []string, gitCwd string
 			for j := 1; j < len(arg); j++ {
 				switch arg[j] {
 				case 'p', 'u', 's', 'w', 'b', 'q', 'm', 'c', 'i', 'E', 'F', 'e', 'g':
+				case 'R':
+					if sub == "shortlog" {
+						return false
+					}
+				case 'I':
+					if sub == "shortlog" {
+						return false
+					}
+					if j+1 == len(arg) {
+						if i+1 >= len(args) || args[i+1] == "" || strings.HasPrefix(args[i+1], "-") {
+							return false
+						}
+						i++
+					}
+					j = len(arg)
 				case 'n':
 					var num string
 					if j+1 == len(arg) {

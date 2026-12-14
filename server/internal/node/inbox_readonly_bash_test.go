@@ -1519,3 +1519,144 @@ func TestInboxReadOnlyBashSedUnbuffered(t *testing.T) {
 		})
 	}
 }
+
+func TestInboxReadOnlyBashGitAtRefFlagsCommandAndNegation(t *testing.T) {
+	needsLarkGate(t)
+	f := newInboxReadOnlyFixture(t, true, proto.ModeDefault)
+	cleanDir := filepath.Join(f.home, "clean_git_at_command_repo")
+	if err := os.MkdirAll(cleanDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cleanDir, "README.md"), []byte("hello world\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	allowed := []struct {
+		name string
+		cmd  string
+	}{
+		// Git @ revision shorthand
+		{"git log @", "git log -1 @"},
+		{"git show @~1", "git show @~1"},
+		{"git diff @~1..@", "git diff @~1..@"},
+		{"git rev-parse @", "git rev-parse @"},
+		{"git rev-parse @{u}", "git rev-parse --abbrev-ref '@{u}'"},
+		{"git rev-list @{upstream}..HEAD", "git rev-list --count '@{upstream}..HEAD'"},
+		{"git log @{push}..@", "git log --oneline '@{push}..@'"},
+		{"git show @:README.md", "git show '@:README.md'"},
+		{"git show @~1:README.md", "git show '@~1:README.md'"},
+		{"git log negated @", "git log --oneline HEAD ^@~3"},
+		// Read-only git log/show/diff flags
+		{"git log rev-list parity flags", "git log --author-date-order --left-only --parents --full-history --no-abbrev --no-notes -n 5"},
+		{"git log min/max parents space and inline", "git log --max-parents 1 --min-parents=1 --right-only --notes -n 5"},
+		{"git diff algorithm histogram inline", "git diff --diff-algorithm=histogram --minimal --renames HEAD~1 HEAD"},
+		{"git diff algorithm patience space", "git diff --diff-algorithm patience --ignore-space-at-eol --ignore-submodules=dirty HEAD~1 HEAD"},
+		{"git diff ignore-matching-lines and -I/-R", "git diff -R -I '^//' --ignore-matching-lines='^#' --color-words HEAD~1 HEAD"},
+		{"git diff stat width flags", "git diff --stat --stat-width=120 --stat-name-width 80 --stat-graph-width=20 --stat-count=50 HEAD~1 HEAD"},
+		{"git show -R and --notes", "git show -R --notes --children --dense --sparse HEAD"},
+		// POSIX command wrapper and lookup forms
+		{"command git status", "command git status"},
+		{"command -- ls -la", "command -- ls -la"},
+		{"command -p rg needle", "command -p rg hello"},
+		{"command -p -- cat file", "command -p -- cat README.md"},
+		{"timeout + command", "timeout 5s command git status"},
+		{"command + timeout", "command timeout 5s git status"},
+		{"command -v git", "command -v git"},
+		{"command -V git rg", "command -V git rg"},
+		// Pipeline exit-status negation (!)
+		{"negated grep", "! grep -q missing README.md"},
+		{"negated git diff --quiet", "! git diff --quiet"},
+		{"negated pipeline with && pwd", "! grep -q missing README.md && pwd"},
+	}
+	for _, tc := range allowed {
+		t.Run("allow/"+tc.name, func(t *testing.T) {
+			before := len(f.fh.interactions())
+			dec, reason, err := f.n.larkCheck(context.Background(), testThread, cleanDir, tc.cmd,
+				proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if dec != "allow" {
+				t.Fatalf("read-only cmd=%q was falsely rejected: dec=%q reason=%q", tc.cmd, dec, reason)
+			}
+			if len(f.fh.interactions()) != before {
+				t.Fatalf("cmd=%q unexpectedly opened a permission card", tc.cmd)
+			}
+		})
+	}
+
+	rejected := []struct {
+		name string
+		cmd  string
+	}{
+		// Git @ ref guards preserved
+		{"git show @:.env", "git show '@:.env'"},
+		{"git show @~1:.env", "git show '@~1:.env'"},
+		{"git show @:~/.ssh/id_rsa", "git show '@:~/.ssh/id_rsa'"},
+		{"git log @paths.list", "git log @paths.list"},
+		{"git log @/etc/passwd", "git log @/etc/passwd"},
+		{"git show @{10:00}:.env", "git show '@{10:00}:.env'"},
+		{"cat @file still blocked", "cat @README.md"},
+		{"strings @list still blocked", "strings @paths.list"},
+		// Git flag validation guards
+		{"git diff invalid algorithm", "git diff --diff-algorithm=custom HEAD~1 HEAD"},
+		{"git diff --diff-algorithm missing value", "git diff --diff-algorithm"},
+		{"git log --max-parents non-numeric", "git log --max-parents=abc"},
+		{"git diff --stat-width non-numeric", "git diff --stat-width=abc"},
+		{"git diff --ignore-matching-lines missing value", "git diff --ignore-matching-lines"},
+		{"git shortlog -R rejected", "git shortlog -R"},
+		{"git shortlog -I rejected", "git shortlog -I foo"},
+		{"git diff --minimal inline value rejected", "git diff --minimal=1 HEAD"},
+		{"git diff unknown submodule mode", "git diff --ignore-submodules=any"},
+		{"git diff flag as pattern", "git diff -I --output=out"},
+		{"git show path after end", "git show HEAD -- @"},
+		// POSIX command guards
+		{"command mutating rm", "command rm -rf README.md"},
+		{"command mutating git push", "command git push"},
+		{"command unknown flag", "command -x ls"},
+		{"command empty", "command --"},
+		{"command -v secret path", "command -v ~/.ssh/id_rsa"},
+		{"command -v missing arg", "command -v"},
+		{"command -pv combined rejected", "command -pv git"},
+		{"command cat secret", "command cat ~/.ssh/id_rsa"},
+		// Negation guards
+		{"negated mutating command", "! rm README.md"},
+		{"negated secret read", "! grep -q token ~/.ssh/id_rsa"},
+		{"negated pipeline with unapproved echo", "! grep -q missing README.md && echo absent"},
+	}
+	for _, tc := range rejected {
+		t.Run("reject/"+tc.name, func(t *testing.T) {
+			dec, reason, err := f.n.larkCheck(context.Background(), testThread, cleanDir, tc.cmd,
+				proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if dec == "allow" {
+				t.Fatalf("unsafe cmd=%q was unexpectedly allowed (reason=%q)", tc.cmd, reason)
+			}
+		})
+	}
+}
+
+func TestInboxGitAtRefAndCommandKeepGuards(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	if err := os.Mkdir(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	node := &Node{home: home, dir: filepath.Join(home, ".persona")}
+	for _, name := range []string{"@", "@:README.md"} {
+		if err := os.Symlink(filepath.Join(home, ".ssh", "id_rsa"), filepath.Join(repo, name)); err != nil {
+			t.Fatal(err)
+		}
+		if node.inboxGitOperandAllowed(name, repo, false) {
+			t.Fatalf("accepted a credential symlink named %q", name)
+		}
+	}
+	for _, gate := range []string{"command", "timeout", "git"} {
+		cfg := proto.AssistantLark{Gates: []proto.CommandGate{{Command: gate}}}
+		if node.inboxLocalReadOnlyBash("command timeout 5s git status", repo, repo, cfg, larkVerdict{}) {
+			t.Fatalf("skipped configured gate %q", gate)
+		}
+	}
+}
