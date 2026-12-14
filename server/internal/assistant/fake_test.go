@@ -1598,10 +1598,18 @@ func storelessService(t testing.TB, f *fakeHub) *Service {
 // newServiceOn is an assistant on f with st as its database.
 func newServiceOn(t testing.TB, f *fakeHub, st Store) *Service {
 	t.Helper()
+	return newServiceOnOpts(t, f, st, Options{})
+}
+
+func newServiceOnOpts(t testing.TB, f *fakeHub, st Store, opts Options) *Service {
+	t.Helper()
 	if database, ok := st.(*db.DB); ok {
 		st = repositorystore.New(database)
 	}
-	return withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)}))
+	opts.Hub = f
+	opts.Store = func() Store { return st }
+	opts.Logf = testLogf(t)
+	return withSettings(t, f, New(opts))
 }
 
 // withSettings saves f.settings as s's own (none: s keeps what it has), and gives the hub's hello the fake model.

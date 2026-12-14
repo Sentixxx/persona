@@ -140,6 +140,60 @@ type SelfCheckRecommendation struct {
 	Message  string           `json:"message"`
 }
 
+// SelfCheckMachineThroughput summarizes bounded 24h and 7d token and turn throughput for one machine.
+type SelfCheckMachineThroughput struct {
+	MachineID   wireids.MachineID `json:"machine_id"`
+	MachineName string            `json:"machine_name,omitempty"`
+	Tokens24h   int64             `json:"tokens_24h"`
+	Tokens7d    int64             `json:"tokens_7d"`
+	Turns24h    int64             `json:"turns_24h"`
+	Turns7d     int64             `json:"turns_7d"`
+}
+
+// SelfCheckEngineThroughput summarizes bounded 24h and 7d token and turn throughput for one agent engine.
+type SelfCheckEngineThroughput struct {
+	Engine    string `json:"engine"`
+	Tokens24h int64  `json:"tokens_24h"`
+	Tokens7d  int64  `json:"tokens_7d"`
+	Turns24h  int64  `json:"turns_24h"`
+	Turns7d   int64  `json:"turns_7d"`
+}
+
+// SelfCheckDayNightSplit compares daytime (09:00-22:59 local) vs nighttime (23:00-08:59 local) turns and tokens.
+type SelfCheckDayNightSplit struct {
+	DayTurns        int64   `json:"day_turns"`
+	NightTurns      int64   `json:"night_turns"`
+	DayTokens       int64   `json:"day_tokens"`
+	NightTokens     int64   `json:"night_tokens"`
+	NightTurnRatio  float64 `json:"night_turn_ratio"`
+	NightTokenRatio float64 `json:"night_token_ratio"`
+}
+
+// SelfCheckThroughput is the read-only, observational 24h/7d throughput dashboard attached to SelfCheckReport.
+// It never affects SelfCheckReport.Actionable().
+type SelfCheckThroughput struct {
+	Timezone                   string                       `json:"timezone"`
+	UsageUnknown               bool                         `json:"usage_unknown,omitempty"`
+	WorkersUnknown             bool                         `json:"workers_unknown,omitempty"`
+	InterventionsUnknown       bool                         `json:"interventions_unknown,omitempty"`
+	TotalTokens24h             int64                        `json:"total_tokens_24h"`
+	TotalTokens7d              int64                        `json:"total_tokens_7d"`
+	AvgDailyTokens7d           int64                        `json:"avg_daily_tokens_7d"`
+	ByMachine                  []SelfCheckMachineThroughput `json:"by_machine"`
+	ByEngine                   []SelfCheckEngineThroughput  `json:"by_engine"`
+	DayNight24h                SelfCheckDayNightSplit       `json:"day_night_24h"`
+	DayNight7d                 SelfCheckDayNightSplit       `json:"day_night_7d"`
+	PeakConcurrentWorkers24h   int                          `json:"peak_concurrent_workers_24h"`
+	PeakConcurrentWorkers7d    int                          `json:"peak_concurrent_workers_7d"`
+	CurrentActiveWorkers       int                          `json:"current_active_workers"`
+	HumanInterventions24h      int                          `json:"human_interventions_24h"`
+	HumanInterventions7d       int                          `json:"human_interventions_7d"`
+	TotalTurns24h              int64                        `json:"total_turns_24h"`
+	TotalTurns7d               int64                        `json:"total_turns_7d"`
+	InterventionsPer1kTurns24h float64                      `json:"interventions_per_1k_turns_24h"`
+	InterventionsPer1kTurns7d  float64                      `json:"interventions_per_1k_turns_7d"`
+}
+
 // SelfCheckReport is the structured daily self-check payload and its localized summary lines.
 type SelfCheckReport struct {
 	WindowHours     int                       `json:"window_hours"`
@@ -150,6 +204,7 @@ type SelfCheckReport struct {
 	Hotspots        SelfCheckHotspots         `json:"hotspots"`
 	Recommendations []SelfCheckRecommendation `json:"recommendations"`
 	Lines           []string                  `json:"lines"`
+	Throughput      *SelfCheckThroughput      `json:"throughput,omitempty"`
 }
 
 // Actionable reports whether the self-check observed interventions, failing background purposes, stalled tasks, or
