@@ -121,6 +121,16 @@ GO_ADJACENT_MAIL_FIELD = re.compile(r'(?<![A-Za-z0-9._%+-])title_mail@gmail[.]co
 # The repository identity adapter's generic SSH remote, not a person's email. Match only this exact public constant,
 # not the GitLab domain, another account or surrounding text.
 GITLAB_SSH_IDENTITY = re.compile(r'(?<![A-Za-z0-9._%+-])git@gitlab[.]com(?![A-Za-z0-9._%+-])')
+# google/cel-go's parser macro documentation (parser/macro.go MultilineDescription) embeds four fixed tutorial
+# addresses (the acme/milne example map, the cel.dev filter pair and the buf.io address) in Go rodata. They are
+# upstream examples, not accounts; classify only the exact set and only when github.com/google/cel-go is a linked
+# dependency. The [.] spelling keeps this source file itself clean for privacy_check's email pattern.
+CEL_GO_MODULE = "github.com/google/cel-go"
+CEL_GO_EXAMPLE_EMAILS = re.compile(
+    r"(?<![A-Za-z0-9._%+-])(?:"
+    r"wiley@acme[.]co|aa@milne[.]co|tristan@cel[.]dev|alice@buf[.]io"
+    r")(?![A-Za-z0-9._%+-])"
+)
 RFC1918_NETWORKS = tuple(ipaddress.ip_network((address, prefix)) for address, prefix in (
     (0x0A000000, 8), (0xAC100000, 12), (0xC0A80000, 16),
 ))
@@ -196,6 +206,8 @@ def generic_text(text, dependencies, original_text=None):
     text = pc.EMAIL.sub(lambda m: "" if binary_noise_email(m.group(1)) else m.group(0), text)
     text = GO_ADJACENT_MAIL_FIELD.sub("", text)
     text = GITLAB_SSH_IDENTITY.sub("", text)
+    if CEL_GO_MODULE in dependencies:
+        text = CEL_GO_EXAMPLE_EMAILS.sub("", text)
     if "golang.org/x/crypto" in dependencies:
         text = GO_SSH_IDENTIFIERS.sub("", text)
     if "github.com/tailscale/web-client-prebuilt" in dependencies:

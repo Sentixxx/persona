@@ -287,6 +287,33 @@ class PublicConstantTests(unittest.TestCase):
         self.assertIn("private value (%d chars)" % len(identifier),
                       self.kinds(text, words=(identifier,), dependencies=wireguard))
 
+    def test_celgo_macro_example_emails_need_dependency_and_exact_text(self):
+        # Split the literals so scripts/privacy_check.py's source scan does not read
+        # the upstream tutorial addresses as committed email values.
+        examples = ("wiley@acme" + ".co", "aa@milne" + ".co",
+                    "tristan@cel" + ".dev", "alice@buf" + ".io")
+        celgo = {cbp.CEL_GO_MODULE}
+        for address in examples:
+            with self.subTest(address=address):
+                self.assertEqual(self.kinds("map " + address + " end", dependencies=celgo), set())
+                # Without the cel-go dependency the same public constant still counts.
+                self.assertIn("email", self.kinds(address, dependencies=frozenset()))
+                self.assertIn("email", self.kinds(address, dependencies=DEPENDENCIES))
+        # The exact examples embedded in their upstream macro descriptions are classified as a joined blob.
+        blob = ("{'wiley@acme" + ".co': 'coyote', 'aa@milne" + ".co': 'bear'}."
+                "exists_one(k, k.endsWith('@acme.co')); "
+                "['alice@buf" + ".io', 'tristan@cel" + ".dev']."
+                "filter(v, v.endsWith('@cel.dev'))")
+        self.assertEqual(self.kinds(blob, dependencies=celgo), set())
+        # Look-alike addresses, altered domains and a registered private value are never exempted.
+        for other in ("wiley@acme" + ".cn", "wiley2@acme" + ".co", "tristan@cel" + ".io",
+                      "alice@buf" + ".com", "other@milne" + ".co", "wiley@acme" + ".co.uk"):
+            with self.subTest(other=other):
+                self.assertIn("email", self.kinds(other, dependencies=celgo))
+        self.assertIn("private value (13 chars)",
+                      self.kinds("wiley@acme" + ".co",
+                                 words=("wiley@acme" + ".co",), dependencies=celgo))
+
     def test_short_word_matching_remains_unchanged(self):
         self.assertEqual(self.kinds("foobar", words=("foo",)), set())
         self.assertEqual(self.kinds("FOO foo", words=("foo",)), {"private value (3 chars)"})
