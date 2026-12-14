@@ -96,7 +96,7 @@ export function ConnectionPill({ deps }: { deps?: ConnectionPillDeps } = {}) {
   return <DefaultStoreConnectionPill deps={deps} />;
 }
 
-function DefaultStoreConnectionPill({ deps }: { deps?: ConnectionPillDeps }) {
+export function DefaultStoreConnectionPill({ deps }: { deps?: ConnectionDetailsDeps }) {
   const conn = useStore((s) => s.conn);
   const link = useStore((s) => s.link);
   return <ConnectionPillBody conn={conn} link={link} deps={deps} />;

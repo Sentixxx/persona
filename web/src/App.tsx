@@ -31,7 +31,7 @@ import { agentChatKey, noteChatShown, personaChatKey } from "./lib/recent-chats"
 import { ago, sessionTitle, shortPath } from "./lib/format";
 import type { Session } from "./lib/types";
 import { useTabLookup } from "./lib/tab-lookup";
-import { ConnectionPill } from "./views/ConnectionPill";
+import { DefaultStoreConnectionPill as ConnectionPill } from "./views/ConnectionPill";
 import { NARROW, useKeyboardFrame, useMedia } from "./lib/viewport";
 import { usePhoneNavMode } from "./lib/phone-nav";
 import { connect, disconnect, getState, reset, subscribe, type State, useHubUnreachable, useStore } from "./lib/store";
