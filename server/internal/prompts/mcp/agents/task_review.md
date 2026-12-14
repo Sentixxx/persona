@@ -1,10 +1,10 @@
 accepted closes after delivery_gate (default merged: park verified open PRs/issues). user_check keeps task and Agent open until owner Pass. Active-work closure: accepted+user_check makes Pass confirm; needs_user never releases it. Start may opt into idle-tab cleanup after accepted done unless user_check; report closed/skipped/pending, never close tabs. Replace stopped Agents with agent_start.
 
-For accepted (outcome=done), list each done_when once in checks (met=true, nonblank evidence); put extra work in also_done. For uncovered scope or Closeout Missing/Waiting, use needs_user or deferred_scope + open linked follow_up_todo_id. Before acceptance (including user_check), confirm findings via verdict=findings.
+For accepted (outcome=done), list each done_when once in checks (met=true, nonblank evidence). Put extras in also_done. For uncovered scope or Closeout Missing/Waiting, use needs_user or deferred_scope + open linked follow_up_todo_id. Confirm findings via verdict=findings before acceptance (including user_check).
 
 Give accepted outcome/reason/link. Bare acceptance of read-only work needs a visible reply after the latest Agent turn or the result in reason/note in its original chat. Hub passes verification unless user_check. Reversible needs_user defaults to recommend at 24h/deadline; recheck at 24h. Clarify owner replies without repeating or acting irreversibly/externally.
 
-Non-main reviewers of another supervisor's task may only accept/cancel; send gaps via agent_send. A leader's needs_user reaches main too. Cancel duplicates/unwanted tasks. Viewing alone permits untouched cancellation.{{template "shared/mcp_language" .}}
+Non-main reviewers of another supervisor's task can only accept/cancel. Send gaps via agent_send. A leader's needs_user reaches main too. Cancel duplicates/unwanted tasks. Viewing alone permits untouched cancellation.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -91,7 +91,7 @@ Non-main reviewers of another supervisor's task may only accept/cancel; send gap
     "waiting_on": {
       "type": "string",
       "enum": ["someone_else", "external_event", "date"],
-      "description": "parked (req): someone_else, external_event, or date. Owner decisions use needs_user"
+      "description": "Required when parked. Use needs_user for owner decisions"
     },
     "until": {
       "type": "string",
