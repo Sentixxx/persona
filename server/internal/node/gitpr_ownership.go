@@ -67,7 +67,10 @@ func (n *Node) gitPROwnership(ctx context.Context, cwd string, requested string)
 		return nil, fmt.Errorf("GitHub did not return a valid PR URL")
 	}
 	if explicit && pr.URL != selector {
-		return nil, fmt.Errorf("GitHub returned a different pull request")
+		_, returned, err := repositorywire.ParseTaskLink(pr.URL)
+		if err != nil || returned.CanonicalURL != selector || !strings.EqualFold(pr.URL, selector) {
+			return nil, fmt.Errorf("GitHub returned a different pull request")
+		}
 	}
 	if explicit || pr.HeadRepository.Name != "" {
 		names, e := git(ctx, dir, "remote")

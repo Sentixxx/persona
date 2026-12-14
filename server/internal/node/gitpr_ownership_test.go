@@ -76,6 +76,39 @@ func TestGitPROwnershipForkURLAndTrackedBranch(t *testing.T) {
 	}
 }
 
+func TestGitPROwnershipExplicitMixedCaseURL(t *testing.T) {
+	for _, tc := range []struct {
+		name, address string
+		want          bool
+	}{
+		{"mixed case owner and repository", "https://github.com/Acme/Web/pull/42", true},
+		{"different repository", "https://github.com/Acme/Other/pull/42", false},
+		{"different review", "https://github.com/Acme/Web/pull/43", false},
+		{"different instance", "https://ghe.example.test/Acme/Web/pull/42", false},
+		{"extra query", "https://github.com/Acme/Web/pull/42?view=1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newPullFixture(t)
+			runPullGit(t, fixture.local, "remote", "add", "fork", "https://github.com/contributor/web.git")
+			head := strings.TrimSpace(runPullGit(t, fixture.local, "rev-parse", "HEAD"))
+			fakePRGh(t, "", fmt.Sprintf(`{"url":%q,"author":{"login":"contributor"},"headRefName":"main","headRefOid":%q,"headRepository":{"name":"web"},"headRepositoryOwner":{"login":"contributor"}}`, tc.address, head))
+			result, err := fixture.node.gitPROwnership(t.Context(), fixture.local, "https://github.com/acme/web/pull/42")
+			if !tc.want {
+				if err == nil || !strings.Contains(err.Error(), "different pull request") {
+					t.Fatalf("unexpected identity verdict for %q: %v", tc.address, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result["viewer"] != "contributor" || result["head_oid"] != head || result["pr"].(map[string]string)["url"] != tc.address {
+				t.Fatal(result)
+			}
+		})
+	}
+}
+
 func TestGitPROwnershipRejectsUnrelatedForkHeadRepository(t *testing.T) {
 	f := newPullFixture(t)
 	fakePRGh(t, "", `{"url":"https://github.com/acme/web/pull/42","headRepository":{"name":"other"},"headRepositoryOwner":{"login":"stranger"}}`)
