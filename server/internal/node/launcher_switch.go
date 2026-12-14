@@ -303,6 +303,10 @@ func (n *Node) planSwitch(ctx context.Context, id string, ps proto.PendingSwitch
 // botmux's session, a Codex thread an app-server or another program runs, an agent in a terminal only (opencode, pi
 // without its extension).
 func (n *Node) switchSession(ctx context.Context, id string, engine bool) (host.Agent, host.Host, host.PaneRef, error) {
+	return n.switchSessionTarget(ctx, id, engine, false)
+}
+
+func (n *Node) switchSessionTarget(ctx context.Context, id string, engine, modeRestart bool) (host.Agent, host.Host, host.PaneRef, error) {
 	var a host.Agent
 	var ref host.PaneRef
 	if !validID(id) && (!engine || !n.validSwitchID(id)) {
@@ -328,12 +332,38 @@ func (n *Node) switchSession(ctx context.Context, id string, engine bool) (host.
 	if _, ok := n.terminalOnly(id); ok {
 		return a, nil, ref, unsupported("another agent runs in this terminal")
 	}
-	if _, err := n.paneFor(ctx, id); err != nil {
+	pane, err := n.paneFor(ctx, id)
+	if err != nil {
 		return a, nil, ref, n.noPaneForModes(id)
 	}
 	a, live := n.agent(id)
 	if !live {
-		return a, nil, ref, n.noPaneForModes(id) // a claude in a terminal Persona does not drive
+		if !modeRestart {
+			return a, nil, ref, n.noPaneForModes(id)
+		}
+		h, _, hostErr := n.paneHost(pane)
+		if hostErr != nil || h.Kind() == host.Tmux {
+			return a, nil, ref, n.noPaneForModes(id) // a claude in a terminal Persona does not drive
+		}
+		p, paneErr := n.listedPane(ctx, pane)
+		if paneErr != nil {
+			return a, nil, ref, n.noPaneForModes(id)
+		}
+		if sid := p.SessionID(); sid != "" && sid != id {
+			return a, nil, ref, n.noPaneForModes(id)
+		}
+		proc := n.liveClaudeProcessInfo(ctx, id)
+		if !proc.known() || (proc.pane != "" && proc.pane != pane) {
+			return a, nil, ref, n.noPaneForModes(id)
+		}
+		a = host.Agent{
+			PaneID:      pane,
+			TabID:       p.TabID,
+			WorkspaceID: p.WorkspaceID,
+			Cwd:         paneDir(p),
+			Agent:       "claude",
+			AgentStatus: proto.StatusIdle,
+		}
 	}
 	if a.Agent != "" && a.Agent != "claude" && (!engine || !isSwitchEngine(a.Agent)) {
 		return a, nil, ref, unsupported(a.Agent + " runs in this terminal")

@@ -151,6 +151,11 @@ func (n *Node) serveSock(ctx context.Context, c net.Conn) {
 	if json.Unmarshal(line, &req) != nil {
 		return
 	}
+	if req.Kind == "hook" && req.AgentPID > 0 {
+		if peer, err := peerPID(c); err == nil && peer > 0 {
+			req.AgentPID, req.AgentStart = translatePeerPID(peer, req.AgentPID, req.AgentStart)
+		}
+	}
 	if strings.HasPrefix(req.Kind, "net.") {
 		n.serveNetSock(ctx, c, r, line)
 		return
