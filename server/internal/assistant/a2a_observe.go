@@ -70,6 +70,23 @@ func a2aTurn(items []proto.Item, id string) a2aTurnView {
 	return a2aReadTurn(items[start:], true)
 }
 
+// a2aEpisodeCurrent reports whether the task input remains the latest owner-authored episode. Tool results and
+// system Wake notices do not start a new owner episode, so an agent can raise a second permission after a background
+// update. Any later user line (including a Persona-injected follow-up) is a new episode and must not absorb this card.
+func a2aEpisodeCurrent(items []proto.Item, id string) bool {
+	start := a2aInputStart(items, id)
+	if start < 0 {
+		return false
+	}
+	for i := start + 1; i < len(items); i++ {
+		item := items[i]
+		if item.Role == "user" && item.Kind != proto.KindToolResult {
+			return false
+		}
+	}
+	return true
+}
+
 func a2aReadTurn(items []proto.Item, current bool) a2aTurnView {
 	end, _ := transcript.LastTurnEnd(items)
 	out := a2aTurnView{echo: true, current: current, closed: end != "", end: end}
@@ -244,6 +261,9 @@ func ObserveTask(taskState, taskID, inputID string, items []proto.Item, sess pro
 	stale, clearAt = storedStale, storedClearAt
 	captured := len(interactionIDs) > 0
 	original := a2aTurn(items, inputID)
+	// Session-scope pending is trusted across system Wake splits inside the same owner episode;
+	// a later user line, including an injected follow-up (a2aEpisodeCurrent false), must not be absorbed.
+	episodeCurrent := a2aEpisodeCurrent(items, inputID)
 	approvalTurn, approvalState, hasApproval := approvalContinuation(items, inputID, interactionIDs)
 	if hasApproval {
 		if failure, failed := approvalFailure(approvalState); failed {
@@ -254,7 +274,14 @@ func ObserveTask(taskState, taskID, inputID string, items []proto.Item, sess pro
 	if hasApproval {
 		turn = approvalTurn
 	}
-	pending := (original.current && PendingInteraction(sess.Status, sess.State, sess.PendingInteractions)) || trackedPending
+	sessionPending := PendingInteraction(sess.Status, sess.State, sess.PendingInteractions)
+	pending := (original.current && sessionPending) || trackedPending
+	if !pending && !original.closed && episodeCurrent && sessionPending {
+		// A system Wake notice can split the strict turn view while the same open owner turn is still
+		// running (e.g. a second permission after the first was approved). Tool results also remain in
+		// the episode; any later user line ends it. A closed segment is a later episode.
+		pending = true
+	}
 	if pending && taskState == "auth_required" {
 		key := AuthStaleKey(turn.end, turn.reply)
 		if key == stale && clearAt.IsZero() {
@@ -278,7 +305,7 @@ func ObserveTask(taskState, taskID, inputID string, items []proto.Item, sess pro
 	staleHold := staleReply && !clearAt.IsZero() && time.Since(clearAt) <= confirmFor
 	idle := a2aIdle(sess)
 	switch {
-	case !hasApproval && turn.echo && !turn.closed && (!turn.current || turn.reply == "" || turn.failed) &&
+	case !pending && !hasApproval && turn.echo && !turn.closed && (!turn.current || turn.reply == "" || turn.failed) &&
 		idle && time.Since(attempted) > confirmFor:
 		state, text = "failed", "Persona could not find the receiving session's finished task turn."
 	case !captured && !turn.echo && idle && time.Since(attempted) > confirmFor:
