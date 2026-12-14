@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -61,15 +62,92 @@ func TestResidentListenerHandoverRetainsBacklogAndLock(t *testing.T) {
 	if err != nil || !os.SameFile(before, after) {
 		t.Fatal("socket was replaced instead of handed over")
 	}
-	next.sockets.attach.ln.SetDeadline(time.Now().Add(time.Second))
-	accepted, err := next.sockets.attach.ln.Accept()
-	if err != nil {
-		t.Fatalf("queued connection was not inherited: %v", err)
+	binding := next.sockets.binding(AttachSocketPath())
+	_ = binding.ln.SetDeadline(time.Now().Add(time.Second))
+	if _, err := fmt.Fprintln(client, queuedAttach); err != nil {
+		t.Fatal(err)
 	}
-	_ = accepted.Close()
+	if got := acceptLine(t, binding.ln); got != queuedAttach+"\n" {
+		t.Fatalf("queued connection read %q, want %q", got, queuedAttach+"\n")
+	}
 	if release, err := link.LockFile(AttachSocketPath()+".run", false); err == nil {
 		release()
 		t.Fatal("another resident could steal the listener during exec")
+	}
+}
+
+func TestResidentListenerHandoverRepairsReplacedAttachSocket(t *testing.T) {
+	shortHome(t)
+	transport := openTestResident(t)
+	path := AttachSocketPath()
+	files, err := transport.PrepareExec(nodeupdate.Check{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer files.Close()
+
+	// An older sender could exec with these descriptors after the path was replaced.
+	stale := replaceWithDeadSocket(t, path)
+	t.Setenv(residentHandoverEnv, fmt.Sprintf("%d:%d:%d", os.Getpid(), dupForExec(t, files.listener), dupForExec(t, files.lock)))
+	t.Setenv(residentSocketsEnv, "")
+	transport.Close()
+
+	next := openTestResident(t)
+	binding := next.sockets.binding(path)
+	if binding == nil || !binding.matchesPath() {
+		t.Fatal("resident attach binding does not match its path after handover")
+	}
+	if os.SameFile(stale, socketFile(t, path)) {
+		t.Fatal("handover kept the dead attach socket at its path")
+	}
+	client := sendLine(t, path, queuedAttach)
+	defer client.Close()
+	if got := acceptLine(t, binding.ln); got != queuedAttach+"\n" {
+		t.Fatalf("repaired attach binding read %q, want %q", got, queuedAttach+"\n")
+	}
+}
+
+func TestResidentListenerHandoverKeepsBacklogWhenAttachRepairFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can remove sockets from a read-only directory")
+	}
+	shortHome(t)
+	transport := openTestResident(t)
+	path := AttachSocketPath()
+	client := queueSocketClient(t, path)
+	files, err := transport.PrepareExec(nodeupdate.Check{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer files.Close()
+
+	stale := replaceWithDeadSocket(t, path)
+	dir := filepath.Dir(path)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Setenv(residentHandoverEnv, fmt.Sprintf("%d:%d:%d", os.Getpid(), dupForExec(t, files.listener), dupForExec(t, files.lock)))
+	t.Setenv(residentSocketsEnv, "")
+	transport.Close()
+
+	next := openTestResident(t)
+	binding := next.sockets.binding(path)
+	if binding == nil || binding.boundFileInfo != nil || binding.matchesPath() {
+		t.Fatal("handover recorded an attach path identity after failed repair")
+	}
+	if !os.SameFile(stale, socketFile(t, path)) {
+		t.Fatal("failed repair changed the attach socket path")
+	}
+	if _, err := fmt.Fprintln(client, queuedAttach); err != nil {
+		t.Fatal(err)
+	}
+	if got := acceptLine(t, binding.ln); got != queuedAttach+"\n" {
+		t.Fatalf("inherited attach binding read %q, want %q", got, queuedAttach+"\n")
 	}
 }
 

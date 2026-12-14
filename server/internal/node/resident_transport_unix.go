@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -169,8 +170,24 @@ func inheritedResidentTransport(path string) (*ResidentTransport, bool, error) {
 		_ = lock.Close()
 		return nil, true, err
 	}
+	if binding != nil {
+		conn, probeErr := net.DialTimeout("unix", path, socketProbeWait)
+		if probeErr == nil {
+			_ = conn.Close()
+		} else if connectionRefused(probeErr) {
+			binding = nil
+		}
+	}
 	t := newResidentTransport(&socketBinding{path: path, ln: ul, boundFileInfo: binding}, lock)
 	t.sockets.inheritedSockets(sockets, listenerFD, lockFD)
+	if binding == nil {
+		t.sockets.mu.Lock()
+		_, repairErr := t.sockets.attachForExecLocked("after handover")
+		t.sockets.mu.Unlock()
+		if repairErr != nil {
+			fmt.Fprintf(os.Stderr, "node: %v\n", repairErr)
+		}
+	}
 	return t, true, nil
 }
 
