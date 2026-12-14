@@ -15,6 +15,44 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+func TestWaitingSkipRecordKeepsSkippedRunAndDedups(t *testing.T) {
+	hub := newFakeHub().withMachine()
+	service := newStorelessService(t, hub)
+	task := Task{ID: "task", Title: "Report", RunMachineID: "server", RunSessionID: "report", Repeat: repeatInterval}
+	setTasks(service, task)
+	device := Device{ID: "server"}
+	now := time.Now().UTC()
+	service.recordRun(ScheduleRun{ID: "previous", RefID: task.ID, SessionID: task.RunSessionID, MachineID: device.ID, At: now.Add(-time.Hour), Status: runOK})
+	wait := func(at time.Time) {
+		hub.setSessions(device.ID, proto.Session{SessionID: task.RunSessionID, Status: proto.StatusBlocked, State: proto.StateNeedsYou, StateSince: at})
+	}
+	wait(now)
+	if err := service.skipOwnSessionBusy(t.Context(), task, ScheduleRun{RefID: task.ID, At: now}, device, false); !errors.Is(err, errTaskBusy) {
+		t.Fatal(err)
+	}
+	_, runs := scheduleState(service)
+	first := runs[len(runs)-1]
+	wait(now.Add(time.Minute))
+	service.tellWaitingSkipRun(t.Context(), task, device, first.ID)
+	wait(now.Add(2 * time.Minute))
+	service.settleBusyDispatch(t.Context(), task, scheduledDispatch{Machine: device.ID, Session: task.RunSessionID, Due: now, StartedAt: now}, errTaskBusy)
+	_, runs = scheduleState(service)
+	second := runs[len(runs)-1]
+	service.notifs.mu.Lock()
+	defer service.notifs.mu.Unlock()
+	items := service.notifs.items
+	if first.ID == "" || first.ID == second.ID || len(items) != 2 {
+		t.Fatalf("expected two distinct skipped runs and one record per run: %+v %+v", runs, items)
+	}
+	for index, run := range []ScheduleRun{first, second} {
+		record := items[index]
+		if string(record.RunID) != run.ID || record.RunStatus != assistantwire.NotificationRunStatusSkipped ||
+			string(record.ID) != waitingSkipNotifID(run.ID) || run.Status != runSkipped {
+			t.Fatalf("skip attached to the wrong run: %+v %+v", record, run)
+		}
+	}
+}
+
 type notificationsReadFailStore struct {
 	memStore
 	mu       sync.Mutex

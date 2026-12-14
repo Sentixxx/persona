@@ -1250,7 +1250,11 @@ func (s *Service) push(ctx context.Context, n Notification) {
 // pushResult is push with the hub's answer: Held/reason say ln mode kept the notice for the briefing instead of
 // alerting the phone (notify_user shows that to the model).
 func (s *Service) pushResult(ctx context.Context, n Notification) (NotifyResult, error) {
-	n.ID, n.Kind = "ntf_"+randomHex(8), NotifyPush
+	return s.pushResultWithID(ctx, n, "ntf_"+randomHex(8))
+}
+
+func (s *Service) pushResultWithID(ctx context.Context, n Notification, id string) (NotifyResult, error) {
+	n.ID, n.Kind = id, NotifyPush
 	if n.CardID != "" {
 		n.ID = "card:" + n.CardID // a card's push asked for again replaces the one the phone shows (managerPushCollapseID)
 	}

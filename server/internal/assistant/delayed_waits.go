@@ -672,9 +672,9 @@ func (s *Service) wakeBusySchedules(machine string, sessions []proto.Session) {
 
 func (s *Service) skipOwnSessionBusy(ctx context.Context, task Task, run ScheduleRun, device Device, manual bool) error {
 	run.MachineID, run.SessionID = task.RunMachineID, task.RunSessionID
-	err := s.skipRun(run, errTaskBusy)
+	runID, err := s.skipRunID(run, errTaskBusy)
 	if !manual {
-		s.tellWaitingSkip(ctx, task, device)
+		s.tellWaitingSkipRun(ctx, task, device, runID)
 	}
 	return err
 }
@@ -751,10 +751,10 @@ func (s *Service) settleBusyDispatch(ctx context.Context, task Task, dispatch sc
 		s.oneOffFailed(ctx, task, run)
 		return
 	}
-	s.skipRun(run, errTaskBusy)
+	runID, _ := s.skipRunID(run, errTaskBusy)
 	if device, ok := s.device(ctx, dispatch.Machine); ok {
 		task.RunSessionID = dispatch.Session
-		s.tellWaitingSkip(ctx, task, device)
+		s.tellWaitingSkipRun(ctx, task, device, runID)
 	}
 }
 

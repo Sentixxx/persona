@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -2874,6 +2876,18 @@ func (s *Service) sessionBusy(ctx context.Context, machine, id string) bool {
 // muted conversation is not pushed. A quiet task (pushesOnlyAsked) is pushed all the same, as its failed runs are
 // (run_failed): this says it did not run, not what it found.
 func (s *Service) tellWaitingSkip(ctx context.Context, t Task, m Device) {
+	s.tellWaitingSkipRun(ctx, t, m, "")
+}
+
+func waitingSkipNotifID(runID string) string {
+	if runID == "" {
+		return "ntf_" + randomHex(8)
+	}
+	sum := sha256.Sum256([]byte("schedule-waiting-skip:" + runID))
+	return "ntf_skip_" + hex.EncodeToString(sum[:12])
+}
+
+func (s *Service) tellWaitingSkipRun(ctx context.Context, t Task, m Device, runID string) {
 	if t.PageID != "" {
 		s.pageChanged(t.PageID, pageStatus)
 		return
@@ -2907,9 +2921,12 @@ func (s *Service) tellWaitingSkip(ctx context.Context, t Task, m Device) {
 	}
 	skipTitle := i18n.T(l, "assistant-schedule.waiting_skipped", i18n.Args{"name": name})
 	skipBody := i18n.T(l, "assistant-schedule.waiting_skipped_body")
-	s.push(withCard(ctx, cardScheduleSkipped), Notification{Subtitle: m.Name, DeviceID: m.ID, SessionID: t.RunSessionID,
-		Title: skipTitle, Body: skipBody})
+	id := waitingSkipNotifID(runID)
+	_, _ = s.pushResultWithID(withCard(ctx, cardScheduleSkipped), Notification{Subtitle: m.Name, DeviceID: m.ID, SessionID: t.RunSessionID,
+		Title: skipTitle, Body: skipBody}, id)
 	s.recordNotification(ctx, notificationEntry{
+		id:        id,
+		runID:     runID,
 		kind:      assistantwire.NotificationKindRoutinePush,
 		source:    cardScheduleSkipped,
 		title:     skipTitle,
@@ -2947,10 +2964,14 @@ func (s *Service) waitKey(machine, session string, c proto.Session) string {
 }
 
 func (s *Service) skipRun(run ScheduleRun, why error) error {
+	_, err := s.skipRunID(run, why)
+	return err
+}
+
+func (s *Service) skipRunID(run ScheduleRun, why error) (string, error) {
 	run.Status, run.Error = runSkipped, i18n.Localize(why, s.lang(context.Background())) // the history keeps it in the user's language
 	run.NotReady = errors.Is(why, errNotReady)
-	s.recordRun(run)
-	return why
+	return s.recordRun(run), why
 }
 
 const runWatchTimeout = 30 * time.Minute
