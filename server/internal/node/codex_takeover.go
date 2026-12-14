@@ -663,9 +663,14 @@ func (n *Node) takeoverWriters(src codexSource) ([]codexWriter, error) {
 func (n *Node) sharedTakeoverCodex(ctx context.Context, src codexSource) ([]string, error) {
 	socket := filepath.Join(src.home, "app-server-control", "app-server-control.sock")
 	if _, err := codexSocketPath(socket); err != nil {
+		dir := n.codexDaemonDir()
+		if dir == "" {
+			return nil, takeoverRefusal("shared_unavailable")
+		}
 		start, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(start, "codex", "app-server", "daemon", "start")
+		cmd.Dir = dir
 		cmd.Env = append(withoutEnv(os.Environ(), []string{"CODEX_HOME"}), "CODEX_HOME="+src.home)
 		// Output may contain local account/configuration details; it must not reach the API.
 		if err := cmd.Run(); err != nil {

@@ -15,12 +15,27 @@ import (
 
 const codexDaemonRestartInterval = time.Minute
 
-func codexDaemonRestart(ctx context.Context, home string) error {
+// The shared daemon can outlive every task worktree. Codex creates its own home if needed.
+func (n *Node) codexDaemonDir() string {
+	for _, dir := range []string{n.home, n.dir} {
+		if filepath.IsAbs(dir) && dirExists(dir) {
+			return dir
+		}
+	}
+	return ""
+}
+
+func (n *Node) restartCodexDaemon(ctx context.Context, home string) error {
+	dir := n.codexDaemonDir()
+	if dir == "" {
+		return errors.New("no stable working directory for the Codex daemon")
+	}
 	cli := codexAppCLIOnDisk()
 	if cli == "" {
 		return exec.ErrNotFound
 	}
 	cmd := exec.CommandContext(ctx, cli, "app-server", "daemon", "restart")
+	cmd.Dir = dir
 	for _, entry := range os.Environ() {
 		if !strings.HasPrefix(entry, "CODEX_HOME=") {
 			cmd.Env = append(cmd.Env, entry)
@@ -58,7 +73,7 @@ func (n *Node) healCodexDaemonSocket(ctx context.Context, home string) error {
 	}
 	restart := n.codexDaemonRestart
 	if restart == nil {
-		restart = codexDaemonRestart
+		restart = n.restartCodexDaemon
 	}
 	rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

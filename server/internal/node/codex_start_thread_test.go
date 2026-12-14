@@ -397,7 +397,7 @@ exit 1
 `)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	if remote := n.startEffortRemote(ctx, home, "", exe, home, nil); remote != nil {
+	if remote := n.startEffortRemote(ctx, home, "", exe, nil); remote != nil {
 		t.Fatal("a failed daemon start must leave the terminal fallback available")
 	}
 	args, err := os.ReadFile(filepath.Join(home, "start-args"))
