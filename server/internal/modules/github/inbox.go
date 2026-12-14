@@ -549,11 +549,11 @@ func (c *Connector) describe(ctx context.Context, n notification, me string) (co
 			}
 			message := move{id: fmt.Sprintf("review:%d", r.ID), who: who(r.User), verb: verb, text: strings.TrimSpace(r.Body), at: r.SubmittedAt, bot: isBot(r.User), state: r.State}
 			messages = append(messages, message)
+			if me != "" && strings.EqualFold(r.User.Login, me) {
+				reviewed = true
+			}
 			if r.State == "COMMENTED" && strings.TrimSpace(r.Body) == "" {
 				continue
-			}
-			if strings.EqualFold(r.User.Login, me) {
-				reviewed = true
 			}
 			moves = append(moves, message)
 		}
