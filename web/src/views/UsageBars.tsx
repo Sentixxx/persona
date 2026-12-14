@@ -4,7 +4,7 @@ import { Fragment, useState, type ReactNode } from "react";
 import { t as tr } from "../i18n";
 import { togglePanel, usePanel } from "../lib/panel";
 import { useSidebarUsageMode, useUsageAlertAt } from "../lib/sidebar-usage";
-import { isBalanceAccount, isHistoricalCodexReading, liveAccounts, protectReserve, remainingPercent, remainingTone, selectSidebarUsageItems, sidebarUsageNeedsAttention, sidebarWindowTitle, sourceNames, tightestRemaining, usePinnedUsageAccounts, useUsageWindows, type RemainingTone, type UnconnectedProvider, type UsageAccount } from "../lib/usage-windows";
+import { isBalanceAccount, isHistoricalCodexReading, liveAccounts, protectReserve, remainingPercent, remainingTone, selectSidebarUsageItems, sidebarUsageNeedsAttention, sidebarWindowTitle, sourceNames, tightestRemaining, usedPercent, usePinnedUsageAccounts, useUsagePercentScale, useUsageWindows, type RemainingTone, type UnconnectedProvider, type UsageAccount } from "../lib/usage-windows";
 import { cx } from "../ui/atoms";
 import { UsageUnconnectedLoader } from "./UsageUnconnectedLoader";
 
@@ -17,12 +17,12 @@ const ITEM_NAME = "min-w-0 flex-1 truncate text-submeta text-ink-2";
 const ITEM_VALUE = "shrink-0 text-submeta tabular-nums";
 
 /** Inline circular ring for the single-row sidebar strip (#19559); popover/panel meters stay in the lazy chunk. */
-function StripRing({ remaining, tone, stale, label }: { remaining?: number; tone?: RemainingTone; stale?: boolean; label?: string }) {
-  if (remaining === undefined || !tone) {
+function StripRing({ value, tone, stale, label }: { value?: number; tone?: RemainingTone; stale?: boolean; label?: string }) {
+  if (value === undefined || !tone) {
     return <span className="inline-block h-4 w-4 shrink-0 rounded-full border border-dashed border-ink-3" aria-hidden="true" />;
   }
-  const r = clamp(remaining);
-  const track = r === 0 && !stale ? "color-mix(in srgb, var(--red) 35%, transparent)" : "var(--line-strong)";
+  const r = clamp(value);
+  const track = r === 0 && tone === "red" && !stale ? "color-mix(in srgb, var(--red) 35%, transparent)" : "var(--line-strong)";
   return (
     <span
       role="progressbar"
@@ -44,6 +44,7 @@ const EMPTY_UNCONNECTED: readonly UnconnectedProvider[] = [];
 export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Date.now(), attentionOnly = false }: { accounts: UsageAccount[]; unconnected?: readonly UnconnectedProvider[]; now?: number; attentionOnly?: boolean }) {
   const open = usePanel()?.kind === "usage";
   const pinnedIds = usePinnedUsageAccounts();
+  const showUsed = useUsagePercentScale() === "used";
   const live = liveAccounts(accounts, now);
   const { items } = selectSidebarUsageItems(live, pinnedIds, attentionOnly);
   const notices = live.filter((a) => !isBalanceAccount(a) && a.windows.length === 0 && Boolean(a.notice?.trim() || a.headline?.trim())).slice(0, 2);
@@ -72,14 +73,18 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Dat
     const name = w ? sidebarWindowTitle(a, w) : a.name;
     const fullName = w ? `${name} ${w.label}` : a.name;
     const from = sourceNames(a);
-    const title = [fullName, tr("usage.left_short", { percent: shown(remaining) }), from.length ? tr("usage.sources_title", { sources: from.join(" · ") }) : "", a.stale ? tr("usage.stale_title") : ""].filter(Boolean).join(" · ");
+    const value = showUsed ? usedPercent(w?.used_percent ?? 100 - remaining) : remaining;
+    const percent = shown(value);
+    const metric = showUsed ? tr("usage.used_short", { percent }) : tr("usage.left_short", { percent });
+    const label = showUsed ? tr("usage.used_label", { name: fullName, percent }) : tr("usage.remaining_label", { name: fullName, percent });
+    const title = [fullName, metric, from.length ? tr("usage.sources_title", { sources: from.join(" · ") }) : "", a.stale ? tr("usage.stale_title") : ""].filter(Boolean).join(" · ");
     return [
       item.key,
-      <span data-usage-window={w ? item.key : undefined} className={cx("flex min-w-0 flex-1 items-center gap-1", dense && "justify-center", a.stale && "opacity-60")} title={title}>
-        <StripRing remaining={remaining} tone={tone} stale={a.stale} label={tr("usage.remaining_label", { name: fullName, percent: shown(remaining) })} />
+      <span data-usage-item="quota" data-usage-window={w ? item.key : undefined} className={cx("flex min-w-0 flex-1 items-center gap-1", dense && "justify-center", a.stale && "opacity-60")} title={title}>
+        <StripRing value={value} tone={tone} stale={a.stale} label={label} />
         <span className={dense ? "sr-only" : ITEM_NAME}>{name}</span>
         {w && <span className={dense ? "sr-only" : "shrink-0 whitespace-nowrap text-submeta text-ink-3"}>{w.label}</span>}
-        <span className={cx(ITEM_VALUE, "font-medium", a.stale ? "text-ink-2" : TONE_TEXT[tone])}>{shown(remaining)}</span>
+        <span className={cx(ITEM_VALUE, "font-medium", a.stale ? "text-ink-2" : TONE_TEXT[tone])}>{percent}</span>
       </span>,
     ];
   });

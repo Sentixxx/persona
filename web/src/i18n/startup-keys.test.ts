@@ -33,6 +33,13 @@ import workgroupLibMessages from "./locales/en/lib-work-groups.json";
 describe("startupMatcher", () => {
   const inStartup = startupMatcher(["common", "settings.avatar", "todos.stage_"]);
 
+  it("loads usage scale controls and labels with the usage views", () => {
+    const configured = startupMatcher(startup);
+    for (const suffix of ["used_short", "used_label", "window_used_label", "window_model_used_label", "card_sort_subtitle_used", "protect_flag_used", "protect_label_used", "scale_label", "scale_remaining", "scale_used"]) {
+      expect(configured(`usage.${suffix}`)).toBe(false);
+    }
+  });
+
   it("takes a whole namespace", () => {
     expect(inStartup("common.ok")).toBe(true);
     expect(inStartup("commons.ok")).toBe(false);
