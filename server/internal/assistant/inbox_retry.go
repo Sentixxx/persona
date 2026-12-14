@@ -224,7 +224,7 @@ func inboxLookingReason(sess proto.Session) string {
 	if proto.UnrecoverableTurnErrorCode(text) != "" || kind == proto.TurnErrorUnrecoverable ||
 		kind == proto.TurnErrorUser || kind == proto.TurnErrorUsageLimit || assistantwire.UsageLimitText(text) || inboxQuotaLine.MatchString(text) ||
 		sess.TurnErrorResumes || (sess.TurnErrorResetsAt != nil && !sess.TurnErrorResetsAt.IsZero()) ||
-		code == "upstream_invalid_argument" || isPermanentTurnErrorCode(code, text) ||
+		code == proto.TurnErrorUpstreamInvalidArgument || isPermanentTurnErrorCode(code, text) ||
 		safetyRefusalText(text) ||
 		assistantwire.ImageLimitErrorText(text) || assistantwire.ContextTooLongErrorText(text) || assistantwire.ToolSearchRefused(text) {
 		return inboxTurnFailed

@@ -395,6 +395,20 @@ func TestReadinessModelErrorNamesLauncher(t *testing.T) {
 	}
 }
 
+func TestReadinessIgnoresRuntimeVouchedTurnErrors(t *testing.T) {
+	for _, sample := range []struct{ code, text string }{
+		{proto.TurnErrorUpstreamInvalidArgument, "INVALID_ARGUMENT (code 400): Request contains an invalid argument. (not run: run_command)"},
+		{proto.TurnErrorRuntimeStepDesync, desyncText},
+	} {
+		_, service, _ := readyMachine(t, proto.Session{SessionID: "m1", State: proto.StateIdle, TurnError: sample.text,
+			TurnErrorKind: proto.TurnErrorTransient, TurnErrorCode: sample.code, UpdatedAt: time.Now()})
+		model := readinessStep(t, getReadiness(t, service, "", "en"), StepModel)
+		if model.State == StepProblem || model.Code != "model_unverified" {
+			t.Fatalf("%s: model step = %+v, want it unverified", sample.code, model)
+		}
+	}
+}
+
 // An answer in the main conversation: all ready, and the first message stays done after a later failure.
 func TestReadinessAnswered(t *testing.T) {
 	f, s, _ := readyMachine(t, proto.Session{SessionID: "m1", State: proto.StateIdle, LastText: "你好，我是 Persona。",

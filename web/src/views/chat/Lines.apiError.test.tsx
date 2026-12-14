@@ -118,6 +118,28 @@ describe("a gateway that refused on-demand tools (tool_search_unsupported)", () 
   });
 });
 
+it("offers Retry for a generic model refusal and keeps model setup errors separate", () => {
+  const bare = "API Error: INVALID_ARGUMENT (code 400): Request contains an invalid argument. (not run: run_command)";
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const onRetry = vi.fn();
+  const fix = turnErrorFix("upstream_invalid_argument");
+  act(() => root.render(<ErrorBanner line={line(bare)} assistant fix={fix} onRetry={onRetry} onDismiss={() => {}} />));
+  expect(host.textContent).toContain(fix!.title);
+  expect(host.textContent).toContain(fix!.detail);
+  const buttons = [...host.querySelectorAll("button")];
+  expect(buttons.some((button) => button.textContent === "修复")).toBe(false);
+  act(() => buttons.find((button) => button.textContent === "重试")!.click());
+  expect(onRetry).toHaveBeenCalledTimes(1);
+  act(() => root.unmount());
+  host.remove();
+  expect(banner(bare, false, { fix })).not.toContain(fix!.title);
+  const route = banner("There's an issue with the selected model (x).", true, { fix: turnErrorFix("model_route") });
+  expect(route).toContain("修复");
+  expect(route).not.toContain(">重试</button>");
+});
+
 describe("a model the chat can't run (model_route)", () => {
   const route = "There's an issue with the selected model (x). It may not exist or you may not have access to it.";
 

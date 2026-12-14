@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -21,6 +22,47 @@ func desyncTurn(id, text string) proto.Session {
 	c := apiErrorTurn(id, text)
 	c.TurnErrorKind, c.TurnErrorCode = proto.TurnErrorTransient, proto.TurnErrorRuntimeStepDesync
 	return c
+}
+
+func TestUpstreamInvalidArgumentClassification(t *testing.T) {
+	const bare = "INVALID_ARGUMENT (code 400): Request contains an invalid argument."
+	session := apiErrorTurn("s1", bare)
+	session.TurnErrorKind, session.TurnErrorCode = proto.TurnErrorTransient, proto.TurnErrorUpstreamInvalidArgument
+	for _, text := range []string{bare, " " + bare + "\n", "Request contains an invalid argument.",
+		strings.TrimSuffix(bare, "."), bare + " (not run: run_command, call_mcp_tool)"} {
+		session.TurnError = text
+		if !upstreamInvalidArgument(session) || sessionTurnErrorCode(session) != proto.TurnErrorUpstreamInvalidArgument ||
+			turnErrorTransient(session) || sessionResumableAfterOutage(session) || upstreamInvalidArgument(apiErrorTurn("s1", text)) {
+			t.Errorf("wrong handling of generic refusal %q", text)
+		}
+	}
+	for _, text := range []string{"", bare + " (INVALID_MEDIA)", bare + " The input token count exceeds the maximum.",
+		"INVALID_ARGUMENT (code 400): Unable to process input image.",
+		"INVALID_ARGUMENT (code 400): Request contains an invalid argument: context window exceeded.",
+		"FAILED_PRECONDITION (code 400): Request contains an invalid argument.",
+		"INVALID_ARGUMENT (code 403): Request contains an invalid argument.",
+		"API Error: 400 Request contains an invalid argument.", bare + " (not run: a b)",
+		bare + " (not run: 1, 2, 3, 4, 5, 6, 7, 8, 9)", desyncText} {
+		session.TurnError = text
+		if upstreamInvalidArgument(session) {
+			t.Errorf("unexpected generic refusal %q", text)
+		}
+	}
+}
+
+func TestUpstreamInvalidArgumentWaitsForUser(t *testing.T) {
+	session := apiErrorTurn("s1", "INVALID_ARGUMENT (code 400): Request contains an invalid argument. (not run: run_command)")
+	session.TurnErrorKind, session.TurnErrorCode = proto.TurnErrorTransient, proto.TurnErrorUpstreamInvalidArgument
+	service, hub := workService(t)
+	hub.setSessions("box", session)
+	triage(t, service, "s1")
+	service.workTick(context.Background(), time.Now().Add(time.Hour))
+	entry := entryOf(t, service, "s1")
+	want := workT(service.lang(context.Background()), "upstream_invalid_argument_ask", i18n.Args{"error": session.TurnError})
+	if entry.WakeAt != nil || entry.Work.On != proto.WaitUser || len(entry.Work.Questions) != 1 ||
+		entry.Work.Questions[0].Question != want || len(hub.sentToAgents()) != 0 {
+		t.Fatalf("got %+v, sent %v, want a prompt without automatic retry", entry, hub.sentToAgents())
+	}
 }
 
 func TestRuntimeStepDesyncIsTransientOnlyWithItsCode(t *testing.T) {

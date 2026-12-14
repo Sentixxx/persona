@@ -25,6 +25,13 @@ var desyncCancelled = lazyre.New(`^agent executor error: expected (?:pending )?t
 // desyncNotRun is the names of the tool steps that did not run, as the runtime appends them to the error: names only.
 var desyncNotRun = lazyre.New(`\(not run: ([\w.:-]{1,80}(?:, [\w.:-]{1,80}){0,7})\)$`)
 
+var bareInvalidArgument = lazyre.New(`^(?:INVALID_ARGUMENT \(code 400\): )?Request contains an invalid argument\.?(?: \(not run: [\w.:-]{1,80}(?:, [\w.:-]{1,80}){0,7}\))?$`)
+
+func upstreamInvalidArgument(session proto.Session) bool {
+	return session.TurnErrorCode == proto.TurnErrorUpstreamInvalidArgument && session.TurnErrorKind == proto.TurnErrorTransient &&
+		bareInvalidArgument.MatchString(strings.TrimSpace(session.TurnError))
+}
+
 // runtimeStepDesync: c's turn ended in a runtime step desync its runtime vouches for.
 func runtimeStepDesync(c proto.Session) bool {
 	return c.TurnErrorCode == proto.TurnErrorRuntimeStepDesync && c.TurnErrorKind == proto.TurnErrorTransient &&

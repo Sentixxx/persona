@@ -143,6 +143,9 @@ describe("turn errors", () => {
     expect(turnErrorFix("auth_failed")?.action).toBe("edit_provider");
     expect(turnErrorFix("model_route")?.action).toBe("pick_model");
     expect(turnErrorFix("tool_search_unsupported")?.action).toBe("retry");
+    expect(turnErrorFix("upstream_invalid_argument")?.action).toBe("retry");
+    expect(turnErrorFix("upstream_invalid_argument")?.detail).toBeTruthy();
+    expect(turnErrorFix("upstream_invalid_argument")?.title).not.toBe(turnErrorFix("model_route")?.title);
     expect(turnErrorFix("rate_limited")).toBeNull();
     expect(turnErrorFix(undefined)).toBeNull();
   });

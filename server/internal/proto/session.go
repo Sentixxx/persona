@@ -606,7 +606,8 @@ const (
 	// process revived the running conversation, #18239). The runtime sets it only when it did not cancel the turn itself
 	// and the error follows the turn's last input, with TurnErrorKind transient: the cancelled steps never ran, so the
 	// manager continues the conversation once per input (docs/assistant/agent-work.md "Runtime step desync").
-	TurnErrorRuntimeStepDesync = "runtime_step_desync"
+	TurnErrorRuntimeStepDesync       = "runtime_step_desync"
+	TurnErrorUpstreamInvalidArgument = "upstream_invalid_argument"
 )
 
 // Codes a call refuses with when the assistant's conversation cannot start on a machine (docs/assistant/onboarding.md 4.6, 5.2):

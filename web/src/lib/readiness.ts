@@ -282,6 +282,8 @@ export function turnErrorFix(code: string | undefined, launcher?: string): TurnF
       return { title: title("lib-readiness.turn_model_route"), detail: t("lib-readiness.turn_model_route_detail"), action: "pick_model", launcher: name };
     case "tool_search_unsupported":
       return { title: t("lib-readiness.turn_tool_search_unsupported"), detail: t("lib-readiness.turn_tool_search_unsupported_detail"), action: "retry" };
+    case "upstream_invalid_argument":
+      return { title: t("lib-readiness.turn_upstream_invalid_argument"), detail: t("lib-readiness.turn_upstream_invalid_argument_detail"), action: "retry" };
   }
   return null;
 }

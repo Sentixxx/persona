@@ -508,6 +508,9 @@ func sessionTurnErrorCode(c proto.Session) string {
 	if code == "" && runtimeStepDesync(c) {
 		return proto.TurnErrorRuntimeStepDesync
 	}
+	if upstreamInvalidArgument(c) {
+		return proto.TurnErrorUpstreamInvalidArgument
+	}
 	if code == proto.TurnErrorCapacityUnavailable {
 		if c.TurnErrorCode == proto.TurnErrorRateLimited || c.TurnErrorCode == proto.TurnErrorRuntimeStepDesync || userTurnError(c.TurnErrorCode) {
 			return c.TurnErrorCode

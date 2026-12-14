@@ -612,7 +612,7 @@ func (s *Service) readinessModel(ctx context.Context, lang i18n.Lang, d Device, 
 	if newest != nil && newest.ok {
 		return ReadinessStep{ID: StepModel, State: StepOK, Machine: d.ID, Launcher: launcher}, true
 	}
-	if newest != nil {
+	if newest != nil && newest.code != proto.TurnErrorUpstreamInvalidArgument {
 		code := newest.code
 		if code == proto.TurnErrorRuntimeStepDesync {
 			code = "" // the runtime cancelled its own tool steps: nothing about the model's setup (#18239)
