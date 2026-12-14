@@ -458,6 +458,7 @@ case"session.send":case"session.send_unseen":{need(driver.send,"send"),drivenBy(
       }
       return [...kept, ...always, ...rest.slice(0, Math.max(0, max - always.length))].sort((a, b) => at(b) - at(a));
     },
+    listNow,
 get connected(){return peer!==void 0},get ready(){return readyPeer!==void 0},nodeHas:feature=>peer!==void 0&&nodeFeatures.includes(feature),get hubConnected(){return peer!==void 0&&hubConnected},
 async tools({ assistant = false, leaderOnly = false, sessionId, signal } = {}) {
   const p = peer;

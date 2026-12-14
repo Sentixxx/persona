@@ -2518,3 +2518,111 @@ test('desktop preserves hub cascadeId casing in send, interrupt and waiting, per
   const page = await node.peer.call('session.items', { session_id: 'desktop-agy-' + diskOnlyLower })
   assert.equal(page.items[0]?.text, 'Disk only mixed case')
 })
+
+test('desktop clears stale archivedIds when a conversation is unarchived directly in Antigravity Desktop', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'desktop-agy-unarchive-sync-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const node = await startFakeNode(t)
+  const convId = 'aaaaaaaa-1111-4222-8333-444444444444'
+  const sessionId = 'desktop-agy-' + convId
+  const nowIso = new Date().toISOString()
+  let archived = false
+  let omitFromListPage1 = false
+  let running = false
+  let steps = []
+
+  const runtime = createDesktopRuntime({
+    dir,
+    socketPath: node.path,
+    refreshMs: 0,
+    workingPollMs: 0,
+    hubCacheMs: 0,
+    discover: async () => ({ pid: 5300, httpPort: 51236, csrfToken: 'tok' }),
+    conversationCall: async (_hub, method, params) => {
+      if (method === 'ListConversations') {
+        const includeArchived = Boolean(params?.includeArchived)
+        if (!includeArchived && (archived || omitFromListPage1)) return { conversations: [] }
+        return {
+          conversations: [{
+            id: convId,
+            annotations: { title: 'Unarchive Me', archived },
+            metadata: { createTime: nowIso },
+            state: { runState: running ? 'RUN_STATE_RUNNING' : 'RUN_STATE_IDLE', updateTime: nowIso },
+          }],
+        }
+      }
+      if (method === 'GetConversation' && params?.conversationId === convId) {
+        return {
+          conversation: {
+            id: convId,
+            annotations: { title: 'Unarchive Me', archived },
+            metadata: { createTime: nowIso },
+            state: { runState: running ? 'RUN_STATE_RUNNING' : 'RUN_STATE_IDLE', updateTime: nowIso },
+          },
+        }
+      }
+      if (method === 'UpdateConversation' && params?.conversationId === convId) {
+        if (typeof params?.annotations?.archived === 'boolean') archived = params.annotations.archived
+        return { ok: true }
+      }
+      if (method === 'ListModels') return { models: [] }
+      return {}
+    },
+    call: async (_hub, method, params) => {
+      if (method === 'GetAllCascadeTrajectories') {
+        return {
+          trajectorySummaries: {
+            [convId]: {
+              summary: 'Unarchive Me',
+              status: running ? 'CASCADE_RUN_STATUS_RUNNING' : 'CASCADE_RUN_STATUS_IDLE',
+              lastModifiedTime: nowIso,
+              stepCount: Math.max(1, steps.length),
+            },
+          },
+        }
+      }
+      if (method === 'GetCascadeTrajectorySteps' && params?.cascadeId === convId) {
+        return { steps }
+      }
+      return {}
+    },
+  })
+  t.after(() => runtime.stop())
+  await runtime.start()
+  await node.ready
+  await waitUntil('initial listed', () => node.last('runtime.sessions')?.sessions?.some(s => s.session_id === sessionId))
+
+  await node.peer.call('session.archive', { session_id: sessionId })
+  await waitUntil('archived removed from runtime.sessions', () => !node.last('runtime.sessions')?.sessions?.some(s => s.session_id === sessionId))
+  assert.equal(archived, true)
+  archived = false
+  const history = () => node.peer.call('sessions.history', { since: new Date(Date.now() - 86400e3).toISOString(), until: new Date(Date.now() + 86400e3).toISOString(), limit: 10 })
+  await history()
+  assert.ok(node.last('runtime.sessions')?.sessions?.some(s => s.session_id === sessionId))
+
+  await node.peer.call('session.archive', { session_id: sessionId })
+  await waitUntil('re-archived removed', () => !node.last('runtime.sessions')?.sessions?.some(s => s.session_id === sessionId))
+  archived = false
+
+  const hist = await history()
+  const histRow = hist.rows.find(s => s.session_id === sessionId)
+  assert.ok(histRow, 'expected conversation in sessions.history')
+  assert.equal(histRow.archived, undefined)
+
+  await node.peer.call('session.archive', { session_id: sessionId })
+  await waitUntil('re-archived removed again', () => !node.last('runtime.sessions')?.sessions?.some(s => s.session_id === sessionId))
+  archived = false
+  await runtime.pushNow()
+  await waitUntil('restored in runtime.sessions', () => node.last('runtime.sessions')?.sessions?.some(s => s.session_id === sessionId))
+
+  omitFromListPage1 = true
+  running = true
+  archived = true
+  await runtime.pushNow()
+  await waitUntil('trajectory excluded by GetConversation', () => !node.last('runtime.sessions')?.sessions?.some(s => s.session_id === sessionId))
+  archived = false
+  await history()
+  const restored = node.last('runtime.sessions').sessions.filter(s => s.session_id === sessionId)
+  assert.equal(restored.length, 1)
+  assert.equal(restored[0].status, 'working')
+})
