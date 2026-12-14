@@ -477,7 +477,7 @@ func builtinCode(ctx context.Context, cfg *Config) (string, time.Time, error) {
 	}
 	defer database.Close()
 	h := &Hub{cfg: cfg, store: database, logger: log.New(io.Discard, "", 0)}
-	return h.newInstallCode(ctx, assistantwire.AssistantID, "助手") // i18n-ignore: its identity's name, as assistant-token gives it
+	return h.newInstallCode(ctx, assistantwire.AssistantID, defaultBuiltinMgrName)
 }
 
 // voidBuiltinCode voids the built-in manager's code when it is still good (not traded): ExpireManagerInstallCode.

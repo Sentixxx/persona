@@ -27,6 +27,8 @@ import (
 // unit, its Docker image and deploy.sh stay as they are. An assistant run elsewhere gets its token from
 // `personad hub assistant-token` (docs/assistant/assistant.md "Process").
 
+const defaultBuiltinMgrName = "助手"
+
 // assistantCommand is the assistant's command line (tests run another): `<managerBinary> assistant`.
 var assistantCommand = func(ctx context.Context) (*exec.Cmd, error) {
 	self, err := runningBinary()
@@ -106,7 +108,7 @@ func (h *Hub) superviseAssistant(ctx context.Context) {
 		}
 		return
 	}
-	token, err := h.createBusToken(ctx, assistantwire.AssistantID, "助手")
+	token, err := h.createBusToken(ctx, assistantwire.AssistantID, defaultBuiltinMgrName)
 	if err != nil {
 		h.logf("assistant: no bus token, not starting it: %v", err)
 		return
@@ -197,7 +199,7 @@ func AssistantToken(ctx context.Context, out io.Writer) error {
 	}
 	defer database.Close()
 	h := &Hub{cfg: cfg, store: database, logger: log.New(io.Discard, "", 0)}
-	tok, err := h.createBusToken(ctx, assistantwire.AssistantID, "助手")
+	tok, err := h.createBusToken(ctx, assistantwire.AssistantID, defaultBuiltinMgrName)
 	if err != nil {
 		return err
 	}
