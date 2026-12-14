@@ -2,11 +2,14 @@ package assistant
 
 import (
 	"context"
+	"errors"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -65,6 +68,11 @@ func (s *Service) startBotRun(ctx context.Context, rt resolvedTarget, t botTarge
 		if run.TargetKind == targetMain || run.TargetKind == assistantwire.ChatLeader {
 			run.TargetKind = targetPersona
 		}
+		release, err := s.reserveBotRun(ctx, run)
+		if err != nil {
+			return err
+		}
+		defer release()
 		id := channel.ClientMsgID(channel.Feishu, source)
 		run.MsgIDs = []string{id}
 		applySessionBase(run, s.lastBase(ctx, rt.machine, sid))
@@ -74,7 +82,6 @@ func (s *Service) startBotRun(ctx context.Context, rt resolvedTarget, t botTarge
 		}
 		if !t.Agent() {
 			s.UserSpoke(ctx, SessionRef{MachineID: rt.machine, SessionID: sid})
-			var err error
 			if p, err = s.SendParams(ctx, SendParams{MachineID: rt.machine, SessionID: sid, Params: p}); err != nil {
 				return err
 			}
@@ -85,6 +92,36 @@ func (s *Service) startBotRun(ctx context.Context, rt resolvedTarget, t botTarge
 	}
 	s.startChannelRun(run)
 	return nil
+}
+
+func (s *Service) reserveBotRun(ctx context.Context, run *channel.Run) (func(), error) {
+	conflicts := func(other *channel.Run) bool {
+		return other.Channel == channel.Feishu && !other.Recalled && other.MachineID == run.MachineID && other.SessionID == run.SessionID &&
+			(other.Ext["bot"] != "" || run.Ext["bot"] != "") && !sameBotDestination(other, run)
+	}
+	book := &s.chans
+	book.mu.Lock()
+	s.loadChannelStateLocked(ctx)
+	if !book.stLoaded {
+		book.mu.Unlock()
+		return nil, errors.New(i18n.T(s.botLang(ctx), "hub-bots.settings_unavailable"))
+	}
+	if slices.ContainsFunc(book.st.Runs, conflicts) || slices.ContainsFunc(book.feishuStarting, conflicts) {
+		book.mu.Unlock()
+		return nil, errors.New(i18n.T(s.botLang(ctx), "assistant-feishu.leader_busy"))
+	}
+	book.feishuStarting = append(book.feishuStarting, run)
+	book.mu.Unlock()
+	return func() {
+		book.mu.Lock()
+		book.feishuStarting = slices.DeleteFunc(book.feishuStarting, func(other *channel.Run) bool { return other == run })
+		book.mu.Unlock()
+	}, nil
+}
+
+func sameBotDestination(first, second *channel.Run) bool {
+	return first.Ext["bot"] == second.Ext["bot"] && first.Ext["chat"] == second.Ext["chat"] &&
+		first.Ext["thread"] == second.Ext["thread"] && first.Ext[assistantwire.FeishuReadChatKey] == second.Ext[assistantwire.FeishuReadChatKey]
 }
 
 // decidingTopicRun looks up a message accepted for main-decides routing in this conversation.

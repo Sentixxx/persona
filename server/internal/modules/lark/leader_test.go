@@ -3,14 +3,104 @@ package lark
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/channel"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+type leaderTestHost struct{ *Service }
+
+func (host leaderTestHost) RunProgress(run *channel.Run) assistantwire.RunProgress {
+	return assistantwire.RunProgress{Target: botTarget{Kind: targetPersona, MachineID: run.MachineID, SessionID: run.SessionID}}
+}
+
+func (host leaderTestHost) StartRun(ctx context.Context, _ assistantwire.ChatResolved, _ botTarget, _, _ string, _ []proto.Image, _, _ string, _ map[string]string) error {
+	return errors.New(i18n.T(host.Lang(ctx), "assistant-feishu.leader_busy"))
+}
+
+func TestFeishuLeaderBusyNoticeInOriginalGroup(t *testing.T) {
+	hub := newFakeHub()
+	service := newTestService(t, hub)
+	layer := New(leaderTestHost{service})
+	event := json.RawMessage(`{"sender":{"sender_type":"user"},"message":{"message_id":"question","chat_id":"group",
+		"chat_type":"group","message_type":"text","content":"{\"text\":\"hello\"}"}}`)
+	if err := layer.Message(t.Context(), FeishuMessage{Bot: "extra", Project: "work", Event: event}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if err := layer.Wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+	notes := hub.appParams(AppFeishu, FeishuText)
+	message := i18n.T(service.Lang(ctx), "assistant-feishu.leader_busy")
+	if len(notes) != 1 || notes[0]["bot"] != "extra" || notes[0]["chat_id"] != "group" || notes[0]["reply_to"] != "question" ||
+		!strings.Contains(notes[0]["text"].(string), message) || message == "assistant-feishu.leader_busy" {
+		t.Fatalf("missing localized notice under the group message: %v", notes)
+	}
+}
+
+func TestFeishuLeaderQueuedReceiptRequired(t *testing.T) {
+	hub := newFakeHub()
+	service := newTestService(t, hub)
+	previous := make(chan struct{})
+	service.chat().fbot().extraLines = map[string]chan struct{}{"extra": previous}
+	event := json.RawMessage(`{"sender":{"sender_type":"user"},"message":{"message_id":"queued","chat_id":"dm",
+		"chat_type":"p2p","message_type":"text","content":"{\"text\":\"hello\"}"}}`)
+	if err := service.layer.Message(t.Context(), FeishuMessage{Bot: "extra", Project: "work", Event: event}); err != nil {
+		t.Fatal(err)
+	}
+	hub.answerApp(AppFeishu, FeishuReact, func(json.RawMessage) (any, error) {
+		return nil, errors.New("bot unavailable")
+	})
+	close(previous)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if err := service.layer.Wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if calls := hub.appParams(AppFeishu, FeishuReact); len(calls) != 1 || calls[0]["bot"] != "extra" || calls[0]["message_id"] != "queued" {
+		t.Fatalf("missing receipt check after queue: %v", calls)
+	}
+	if len(service.ch().started) != 0 || len(hub.appParams(AppFeishu, FeishuText)) != 0 {
+		t.Fatal("a rejected receipt started a run or sent a notice")
+	}
+	var primary botcard.MessageEvent
+	primary.Message.MessageID = "primary"
+	if err := service.chat().botSend(ctx, &primary, botcard.Content{Text: "hello"}, botTarget{Kind: targetMain}); err != nil ||
+		len(service.ch().started) != 1 || service.ch().started[0].messageID != "primary" {
+		t.Fatalf("a receipt failure blocked the primary bot: %v", err)
+	}
+}
+
+func TestFeishuLeaderProgressHidesStopTarget(t *testing.T) {
+	for _, bot := range []string{"extra", ""} {
+		service, posts, _ := cotHub(t, false)
+		run, _ := cotRun(service)
+		run.MachineID, run.SessionID = "private-machine", "private-session"
+		if bot != "" {
+			run.Ext = map[string]string{"bot": bot, "chat": "dm"}
+		}
+		layer := New(leaderTestHost{service})
+		layer.TurnProgress(t.Context(), run, time.Second, nil, "working")
+		if len(*posts) != 1 {
+			t.Fatalf("missing progress card for bot %q", bot)
+		}
+		card := (*posts)[0]["card"].(string)
+		for _, field := range []string{`"stop"`, run.MachineID, run.SessionID} {
+			if strings.Contains(card, field) != (bot == "") {
+				t.Errorf("unexpected stop target %q for bot %q", field, bot)
+			}
+		}
+	}
+}
 
 func TestFeishuLeaderMessageIgnoresPrimaryRouting(t *testing.T) {
 	hub := newFakeHub()

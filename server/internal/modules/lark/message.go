@@ -50,6 +50,15 @@ func (s core) FeishuMessage(ctx context.Context, p FeishuMessage) error {
 	if err != nil {
 		return &rpc.Error{Code: CodeTryAgain, Message: "the bot's status: " + err.Error()}
 	}
+	// The pairing check (feishuReconcile) runs only on a state that was read. Were the read to fail here and pass on
+	// a later look, a new owner's first message would be routed with the previous owner's target unchecked: the hub
+	// tries the message again instead.
+	b.mu.Lock()
+	loaded := b.loaded
+	b.mu.Unlock()
+	if !loaded {
+		return &rpc.Error{Code: CodeTryAgain, Message: "the chat's state is not read yet"}
+	}
 	// This is the internal, paired Feishu bot handover. Other extensions enter through channelReceive.
 	// The bound chat check was made at the bot, before it called this method.
 	// The core decides whether a project review takes it (Host.ProjectReviewOwnerInput).
@@ -243,6 +252,9 @@ func (s core) botSendIn(ctx context.Context, ev *botcard.MessageEvent, content b
 	reaction, err := s.botReact(ctx, msg.MessageID, "OnIt")
 	if err != nil {
 		s.logf("bots: react: %v", err)
+		if s.extra.Bot != "" {
+			return nil
+		}
 	}
 	started := false
 	defer func() {

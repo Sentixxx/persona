@@ -2,7 +2,6 @@ package extmgr
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -70,7 +69,7 @@ func redactSecret(secret string) func(string) string {
 }
 
 func redactLine(line, secret string) string {
-	if len(secret) < 4 {
+	if secret == "" {
 		return line
 	}
 	return strings.ReplaceAll(line, secret, "[redacted]")
@@ -277,18 +276,26 @@ func (bots *extraBotSet) client(appID, secret, domain string) botport.Client {
 }
 
 func (h *Manager) loadExtraBotInfo(live *extraBotRuntime, id string) {
-	ctx, cancel := context.WithTimeout(live.ctx, 15*time.Second)
-	defer cancel()
-	info, err := live.api.BotInfo(ctx)
-	if err != nil {
-		if !errors.Is(err, context.Canceled) {
-			h.logf("bots[%s]: bot identity unavailable", id)
+	for delay := 15 * time.Second; live.ctx.Err() == nil; delay = min(2*delay, 5*time.Minute) {
+		ctx, cancel := context.WithTimeout(live.ctx, 15*time.Second)
+		info, err := live.api.BotInfo(ctx)
+		cancel()
+		if live.ctx.Err() != nil {
+			return
 		}
-		return
-	}
-	h.bots.mu.Lock()
-	defer h.bots.mu.Unlock()
-	if h.extraBots.live[id] == live {
-		live.info = info
+		if err == nil && info.OpenID != "" {
+			h.bots.mu.Lock()
+			if h.extraBots.live[id] == live {
+				live.info = info
+			}
+			h.bots.mu.Unlock()
+			return
+		}
+		h.logf("bots[%s]: bot identity unavailable, retrying in %s", id, delay)
+		select {
+		case <-live.ctx.Done():
+			return
+		case <-time.After(delay):
+		}
 	}
 }

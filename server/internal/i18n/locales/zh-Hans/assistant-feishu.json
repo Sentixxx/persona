@@ -2,6 +2,7 @@
   "project_missing": "找不到此机器人绑定的项目。",
   "project_inactive": "此机器人绑定的项目已归档或已合并。",
   "leader_unavailable": "无法打开项目主管的对话，请检查项目设置。",
+  "leader_busy": "这位主管正在回复另一处的消息，请等它答完再发。",
   "general_unavailable": "无法打开总管的对话，请检查总管设置。",
   "forward_error": "（读不到转发的内容：{error}）",
   "forward_image": "[image] [图片]",

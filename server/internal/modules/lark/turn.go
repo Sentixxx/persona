@@ -104,7 +104,11 @@ func (f feishuSink) progress(ctx context.Context, r *channel.Run, took time.Dura
 	case f.cotProgressNow(ctx, r):
 		return
 	}
-	c := progressCard(s.botLang(ctx), r.Label, took, steps, live, s.h.RunProgress(r))
+	progress := s.h.RunProgress(r)
+	if to.Bot != "" {
+		progress.Target = assistantwire.ChatTarget{}
+	}
+	c := progressCard(s.botLang(ctx), r.Label, took, steps, live, progress)
 	prog := s.live(r.ID)
 	if prog == nil {
 		prog = &runLive{} // a run not followed any more: nothing to remember

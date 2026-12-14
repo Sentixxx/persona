@@ -203,8 +203,20 @@ remove the current owner first. Changing the app ID or domain also clears the ow
 
 Only the owner can talk to the leader. In a group, the owner must mention **that bot**. The bot ignores other
 messages and skips group history. Everyone in the group can see the progress and answer under the owner's message.
-Replies use the same app and chat. The transport accepts the owner's private chat by default and checks explicit
-chat IDs and reply parents against that bot's recent messages. If the parent is unknown, the reply fails.
+While the bot's identity is unavailable, the hub retries after 15 seconds, doubling the delay up to five minutes.
+Group mentions received during that time are skipped. Progress cards omit the Stop button and its conversation IDs.
+
+While a leader is answering through an extra bot, messages to the same conversation from another chat, topic or
+bot get a notice asking the sender to try again later. The same rule applies when the primary bot is already
+waiting for that conversation's answer and an extra bot tries to use it. Follow-ups in the same chat through the
+same extra bot can share an answer. A queued message needs a successful receipt reaction before it goes to the leader.
+Removing the owner, disabling or deleting the bot, or changing apps cancels outbound requests still in progress.
+
+Replies use the same app and chat even while the event connection is reconnecting. The hub checks message IDs
+against the bot's recent messages. After a restart or cache miss, it asks the same app to verify the message's
+chat before replying. A chat outside the cache must be the owner's private chat or have a verified reply parent.
+Updates to unknown card or thinking-message IDs are refused. If a progress card cannot be edited, the bot can
+send the answer as a new reply.
 Questions, approvals, pushes, workbench cards and boards stay with the primary bot. Extra bots cannot answer
 cards, run `/read`, act for guests or perform handoffs.
 

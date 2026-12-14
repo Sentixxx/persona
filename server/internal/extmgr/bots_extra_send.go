@@ -15,12 +15,9 @@ func (live *extraBotRuntime) allows(method string, params feishuCallParams, chat
 	if chat == "" || params.Guest != "" || params.Handoff != "" || params.TodoReminderPairing != nil || params.FullAnswer {
 		return false
 	}
-	if params.ChatID != "" && !slices.ContainsFunc(live.msgChat.order, func(id string) bool {
+	if chat != live.set.Owner.ChatID && params.ReplyTo == "" && !slices.ContainsFunc(live.msgChat.order, func(id string) bool {
 		return live.msgChat.m[id] == chat
 	}) {
-		return false
-	}
-	if params.ReplyTo != "" && live.msgChat.m[params.ReplyTo] != chat {
 		return false
 	}
 	switch method {
@@ -29,10 +26,10 @@ func (live *extraBotRuntime) allows(method string, params feishuCallParams, chat
 	case assistantwire.FeishuCardUpdate, assistantwire.FeishuCardStream, assistantwire.FeishuCardSettings:
 		return live.cards.m[params.CardID] == chat
 	case assistantwire.FeishuCotAppend, assistantwire.FeishuCotComplete:
-		return live.cots.m[params.CotID] == params.MessageID && live.msgChat.m[params.MessageID] == chat
+		return params.MessageID != "" && live.cots.m[params.CotID] == params.MessageID
 	case assistantwire.FeishuReact, assistantwire.FeishuUnreact, assistantwire.FeishuUpdateCard,
 		assistantwire.FeishuMessages, assistantwire.FeishuResource, assistantwire.FeishuSave:
-		return live.msgChat.m[params.MessageID] == chat
+		return params.MessageID != ""
 	case assistantwire.FeishuUserName:
 		return params.OpenID != ""
 	}
@@ -42,25 +39,54 @@ func (live *extraBotRuntime) allows(method string, params feishuCallParams, chat
 func (h *Manager) extraFeishuCall(ctx context.Context, method string, params feishuCallParams) (any, error) {
 	h.bots.mu.Lock()
 	live := h.extraBots.live[params.Bot]
-	if live == nil || live.set.Owner == nil || !live.set.Enabled || live.ctx.Err() != nil || !live.conn.State().Connected {
+	if live == nil || live.set.Owner == nil || !live.set.Enabled || live.ctx.Err() != nil || live.delivery.Err() != nil {
 		h.bots.mu.Unlock()
 		return nil, errBotOff
 	}
-	owner := live.set.Owner
+	owner, delivery, api := live.set.Owner, live.delivery, live.api
 	chat := firstNonEmpty(params.ChatID, owner.ChatID)
-	if !live.allows(method, params, chat) {
-		h.bots.mu.Unlock()
-		return nil, &rpc.Error{Code: assistantwire.CodeChatDenied, Message: i18n.T(h.botLang(ctx), "hub-bots.extra_denied")}
+	callCtx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(delivery, cancel)
+	defer stop()
+	defer cancel()
+	currentLocked := func() bool {
+		return h.extraBots.live[params.Bot] == live && live.delivery == delivery && delivery.Err() == nil &&
+			live.set.Enabled && live.set.Owner != nil && live.set.Owner.OpenID == owner.OpenID && live.set.Owner.At.Equal(owner.At)
 	}
+	var read []botcard.Item
+	verifyMessage := func(id string) bool {
+		if id == "" {
+			return true
+		}
+		if known := live.msgChat.m[id]; known != "" {
+			return known == chat
+		}
+		h.bots.mu.Unlock()
+		items, err := api.Message(callCtx, id)
+		h.bots.mu.Lock()
+		if err != nil || !currentLocked() || callCtx.Err() != nil || !slices.ContainsFunc(items, func(item botcard.Item) bool {
+			return item.MessageID == id && item.ChatID == chat && !item.Deleted
+		}) {
+			return false
+		}
+		live.msgChat.put(id, chat)
+		if method == assistantwire.FeishuMessages && id == params.MessageID {
+			read = items
+		}
+		return true
+	}
+	allowed := live.allows(method, params, chat) && verifyMessage(params.ReplyTo) && verifyMessage(params.MessageID)
 	h.bots.mu.Unlock()
-	current := func() bool {
-		return h.extraBots.live[params.Bot] == live && live.ctx.Err() == nil && live.set.Owner != nil &&
-			live.set.Owner.OpenID == owner.OpenID && live.set.Owner.At.Equal(owner.At)
+	if err := callCtx.Err(); err != nil {
+		return nil, err
+	}
+	if !allowed {
+		return nil, &rpc.Error{Code: assistantwire.CodeChatDenied, Message: i18n.T(h.botLang(ctx), "hub-bots.extra_denied")}
 	}
 	remember := func(message, card, cot string) {
 		h.bots.mu.Lock()
 		defer h.bots.mu.Unlock()
-		if !current() {
+		if !currentLocked() {
 			return
 		}
 		if message != "" {
@@ -73,63 +99,71 @@ func (h *Manager) extraFeishuCall(ctx context.Context, method string, params fei
 			live.cots.put(cot, message)
 		}
 	}
-	api := live.api
 	var err error
+	var resource any
 	result := map[string]any{}
 	switch method {
 	case assistantwire.FeishuPost, assistantwire.FeishuText:
 		var id string
-		id, err = live.post(ctx, method, chat, params)
+		id, err = live.post(callCtx, method, chat, params)
 		if err == nil {
 			remember(id, "", "")
 		}
 		result["message_id"] = id
 	case assistantwire.FeishuUpdateCard:
-		err = api.UpdateCard(ctx, params.MessageID, params.Card)
+		err = api.UpdateCard(callCtx, params.MessageID, params.Card)
 	case assistantwire.FeishuCardCreate:
 		var card string
-		card, err = api.CardCreate(ctx, params.Card)
+		card, err = api.CardCreate(callCtx, params.Card)
 		if err == nil {
 			remember("", card, "")
 		}
 		result["card_id"] = card
 	case assistantwire.FeishuCardUpdate:
-		err = api.CardUpdate(ctx, params.CardID, params.Card, params.Sequence)
+		err = api.CardUpdate(callCtx, params.CardID, params.Card, params.Sequence)
 	case assistantwire.FeishuCardStream:
-		err = api.CardStream(ctx, params.CardID, params.Element, params.Text, params.Sequence)
+		err = api.CardStream(callCtx, params.CardID, params.Element, params.Text, params.Sequence)
 	case assistantwire.FeishuCardSettings:
-		err = api.CardSettings(ctx, params.CardID, params.Streaming, params.Sequence)
+		err = api.CardSettings(callCtx, params.CardID, params.Streaming, params.Sequence)
 	case assistantwire.FeishuCotCreate:
 		var cot, message string
-		cot, message, err = api.CotCreate(ctx, chat, params.ReplyTo, params.InThread)
+		cot, message, err = api.CotCreate(callCtx, chat, params.ReplyTo, params.InThread)
 		if err == nil {
 			remember(message, "", cot)
 		}
 		result["cot_id"], result["message_id"] = cot, message
 	case assistantwire.FeishuCotAppend:
-		err = api.CotAppend(ctx, params.CotID, params.MessageID, params.Events)
+		err = api.CotAppend(callCtx, params.CotID, params.MessageID, params.Events)
 	case assistantwire.FeishuCotComplete:
-		err = api.CotComplete(ctx, params.CotID, params.MessageID, params.Reason)
+		err = api.CotComplete(callCtx, params.CotID, params.MessageID, params.Reason)
 	case assistantwire.FeishuReact:
-		result["reaction_id"], err = api.React(ctx, params.MessageID, params.Emoji)
+		result["reaction_id"], err = api.React(callCtx, params.MessageID, params.Emoji)
 	case assistantwire.FeishuUnreact:
-		err = api.Unreact(ctx, params.MessageID, params.ReactionID)
+		err = api.Unreact(callCtx, params.MessageID, params.ReactionID)
 	case assistantwire.FeishuMessages:
-		result["items"], err = api.Message(ctx, params.MessageID)
+		if read == nil {
+			read, err = api.Message(callCtx, params.MessageID)
+		}
+		result["items"] = read
 	case assistantwire.FeishuUserName:
-		result["name"], err = api.UserName(ctx, params.OpenID)
+		result["name"], err = api.UserName(callCtx, params.OpenID)
 	case assistantwire.FeishuResource, assistantwire.FeishuSave:
-		var resource any
-		resource, err = h.feishuResource(ctx, method, params, api, func() bool {
+		resource, err = h.feishuResource(callCtx, method, params, api, func() bool {
 			h.bots.mu.Lock()
 			defer h.bots.mu.Unlock()
-			return current()
+			return currentLocked()
 		})
-		if err == nil {
-			return resource, nil
-		}
+	}
+	if err := delivery.Err(); err != nil {
+		return nil, err
+	}
+	if err := callCtx.Err(); err != nil {
+		return nil, err
 	}
 	if err == nil {
+		if resource != nil {
+			return resource, nil
+		}
 		return result, nil
 	}
 	// The caller gets a fixed line; the log keeps the platform's reason (no credentials in it), as the primary bot's does.
@@ -167,6 +201,9 @@ func (live *extraBotRuntime) post(ctx context.Context, method, chat string, para
 	}
 	id, err := send("c", botcard.TypeInteractive, params.Card)
 	if err != nil && params.Fallback != "" && botcard.CardRejected(err) {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		return send("f", botcard.TypePost, botcard.PostMarkdown(params.Fallback))
 	}
 	return id, err

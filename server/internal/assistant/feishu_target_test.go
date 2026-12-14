@@ -132,3 +132,60 @@ func TestFeishuLeaderRunsStayWithTheirBot(t *testing.T) {
 		t.Fatalf("missing app routing: %v", params)
 	}
 }
+
+func TestFeishuLeaderOneDestinationPerSession(t *testing.T) {
+	ctx := i18n.With(t.Context(), i18n.En)
+	hub := newFakeHub().withMachine()
+	store := &memStore{}
+	service := New(Options{Hub: hub, Store: func() Store { return store }})
+	target := resolvedTarget{machine: "server", session: proto.Session{SessionID: "shared"}}
+	t.Cleanup(func() {
+		service.chans.mu.Lock()
+		service.chans.st.Runs = nil
+		service.chans.mu.Unlock()
+	})
+	start := func(id, bot, chat, thread, read string) error {
+		dest := botTarget{Kind: targetPersona}
+		if bot != "" {
+			dest = botTarget{Kind: assistantwire.ChatLeader, Project: "work"}
+		}
+		return service.startBotRun(ctx, target, dest, id, "hello", nil, "", "",
+			map[string]string{"bot": bot, "chat": chat, "thread": thread, assistantwire.FeishuReadChatKey: read})
+	}
+	busy := func(err error) {
+		t.Helper()
+		if err == nil || err.Error() != i18n.T(i18n.En, "assistant-feishu.leader_busy") {
+			t.Errorf("expected the busy notice, got %v", err)
+		}
+	}
+	hub.readHooks.before = func(read int) {
+		if read == 1 {
+			busy(start("during", "second", "private", "", ""))
+		}
+	}
+	if err := start("one", "first", "private", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	busy(start("group", "first", "group", "", ""))
+	busy(start("app", "second", "private", "", ""))
+	busy(start("primary", "", "private", "", ""))
+	busy(start("thread", "first", "private", "topic", ""))
+	busy(start("read", "first", "private", "", "group"))
+	if err := start("two", "first", "private", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	runs := service.channelRuns(channel.Feishu)
+	if len(sentOnce(hub)) != 2 || len(runs) != 1 || len(runs[0].Folded) != 1 || runs[0].Folded[0].ReplyTo != "one" {
+		t.Fatalf("expected only the two private messages to fold, got %v", sentOnce(hub))
+	}
+	service.chans.mu.Lock()
+	service.chans.st.Runs[0].Recalled = true
+	service.chans.mu.Unlock()
+	if err := start("dm", "", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	busy(start("extra", "first", "private", "", ""))
+	if err := start("topic", "", "group", "topic", ""); err != nil || len(sentOnce(hub)) != 4 {
+		t.Fatalf("primary routing changed: %v, %v", sentOnce(hub), err)
+	}
+}
