@@ -352,6 +352,19 @@ func Run(ctx context.Context, o Options) error {
 	}
 }
 
+func reclaimRequest(req runnerproto.Request) bool {
+	switch req.Type {
+	case runnerproto.RequestHeartbeat:
+		return true
+	case runnerproto.RequestSignal:
+		return req.Signal == "term"
+	case runnerproto.RequestCache:
+		var control runnerproto.CacheControl
+		return json.Unmarshal(req.Data, &control) == nil && control.Action == "close"
+	}
+	return false
+}
+
 func (h *host) serve(c net.Conn) {
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
@@ -372,9 +385,11 @@ func (h *host) serve(c net.Conn) {
 		_ = send(runnerproto.Event{Type: runnerproto.EventError, Message: "runner identity or protocol mismatch"})
 		return
 	}
-	if _, _, _, err := h.journal.read(hello.LastSeq); err != nil {
-		_ = send(runnerproto.Event{Type: runnerproto.EventError, Message: err.Error()})
-		return
+	if !hello.NoReplay {
+		if _, _, _, err := h.journal.read(hello.LastSeq); err != nil {
+			_ = send(runnerproto.Event{Type: runnerproto.EventError, Message: err.Error()})
+			return
+		}
 	}
 	h.mu.Lock()
 	if h.control != nil {
@@ -409,6 +424,10 @@ func (h *host) serve(c net.Conn) {
 			var r runnerproto.Request
 			if json.Unmarshal(sc.Bytes(), &r) != nil {
 				_ = send(runnerproto.Event{Type: runnerproto.EventError, Message: "invalid control frame"})
+				return
+			}
+			if hello.NoReplay && !reclaimRequest(r) {
+				_ = send(runnerproto.Event{Type: runnerproto.EventError, Message: "runner attachment is for shutdown only"})
 				return
 			}
 			_ = c.SetReadDeadline(time.Now().Add(90 * time.Second))
@@ -496,6 +515,26 @@ func (h *host) serve(c net.Conn) {
 			}
 		}
 	}()
+	if hello.NoReplay {
+		for {
+			ended, wake := h.journal.status()
+			if ended {
+				_ = send(runnerproto.Event{Type: runnerproto.EventExit, Message: h.journal.exitStatus(), ExitCode: h.child.ProcessState.ExitCode()})
+				if h.cache != nil {
+					select {
+					case <-done:
+					case <-h.stop:
+					}
+				}
+				return
+			}
+			select {
+			case <-done:
+				return
+			case <-wake:
+			}
+		}
+	}
 	cursor := hello.LastSeq
 	var trippedCh <-chan struct{}
 	if h.cache != nil {
