@@ -3,6 +3,7 @@ package kb
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/nwverse/persona/server/internal/kbwire"
 	"os"
@@ -66,7 +67,7 @@ func taggingFieldLocked(t *Tagging, field string) bool { return kbwire.TaggingFi
 
 // putEntity rereads protected fields while holding the metadata lock. A stale pipeline object cannot
 // restore locked links or overwrite a hand edit made while a model or connector was running.
-func (s *Store) putEntity(kind, id string, v any, t *Tagging, manual bool) (err error) {
+func (s *Store) putEntity(kind, id string, v any, t *Tagging, manual bool, replay ...replayMetadataEdit) (err error) {
 	if s.readOnly {
 		return ErrReadOnly
 	}
@@ -82,6 +83,7 @@ func (s *Store) putEntity(kind, id string, v any, t *Tagging, manual bool) (err 
 		s.mu.Lock()
 	}
 	changed := false
+	summaryChanged := false
 	defer func() {
 		if kind == KindChat {
 			s.mu.Unlock()
@@ -93,6 +95,9 @@ func (s *Store) putEntity(kind, id string, v any, t *Tagging, manual bool) (err 
 		if err == nil && changed {
 			s.notify(kind, id, "metadata")
 		}
+		if err == nil && summaryChanged {
+			s.notify(kind, id, "summary")
+		}
 	}()
 	if kind == KindChat {
 		if err := s.pendingIngestLocked(id); err != nil {
@@ -101,8 +106,24 @@ func (s *Store) putEntity(kind, id string, v any, t *Tagging, manual bool) (err 
 	}
 	path := s.entityPath(kind, id)
 	current := map[string]json.RawMessage{}
-	exists, err := readJSON(path, &current)
+	var replayEdit replayMetadataEdit
+	if len(replay) != 0 {
+		replayEdit = replay[0]
+	}
+	read := readJSON
+	if replayEdit.opID != "" {
+		read = readRegularJSONStrict
+	}
+	exists, err := read(path, &current)
 	if err != nil {
+		return err
+	}
+	if applied, err := replayEdit.applied(current); err != nil || applied {
+		if applied {
+			raw, _ := json.Marshal(current)
+			restoreWrittenEntity(raw, v)
+			t.Persisted = true
+		}
 		return err
 	}
 	if !exists && t.Persisted {
@@ -127,6 +148,12 @@ func (s *Store) putEntity(kind, id string, v any, t *Tagging, manual bool) (err 
 			}
 		}
 	}
+	if replayEdit.opID != "" {
+		summaryChanged, err = s.prepareReplayMetadata(kind, id, replayEdit, incoming)
+		if err != nil {
+			return err
+		}
+	}
 	before, _ := json.Marshal(current)
 	after, _ := json.Marshal(incoming)
 	changed = !exists || !bytes.Equal(before, after)
@@ -134,24 +161,28 @@ func (s *Store) putEntity(kind, id string, v any, t *Tagging, manual bool) (err 
 		err = writeJSON(path, incoming)
 	}
 	if err == nil {
-		switch entity := v.(type) {
-		case *Chat:
-			*entity = Chat{}
-		case *Person:
-			*entity = Person{}
-		case *Project:
-			*entity = Project{}
-		case *Item:
-			*entity = Item{}
-		case *Recording:
-			*entity = Recording{}
-		case *Topic:
-			*entity = Topic{}
-		}
-		_ = json.Unmarshal(after, v)
+		restoreWrittenEntity(after, v)
 		t.Persisted = true
 	}
 	return err
+}
+
+func restoreWrittenEntity(raw json.RawMessage, value any) {
+	switch entity := value.(type) {
+	case *Chat:
+		*entity = Chat{}
+	case *Person:
+		*entity = Person{}
+	case *Project:
+		*entity = Project{}
+	case *Item:
+		*entity = Item{}
+	case *Recording:
+		*entity = Recording{}
+	case *Topic:
+		*entity = Topic{}
+	}
+	_ = json.Unmarshal(raw, value)
 }
 
 // editChat applies a hand edit to chat id under chatMu, like the pipeline's writers: it finishes an interrupted ingest,
@@ -163,18 +194,28 @@ func (s *Store) editChat(id string, edit func(c *Chat)) (*Chat, bool, error) {
 }
 
 // editChatAs is editChat for a write that may not be the user's own (manual false keeps locked fields).
-func (s *Store) editChatAs(id string, manual bool, edit func(c *Chat)) (*Chat, bool, error) {
+func (s *Store) editChatAs(id string, manual bool, edit func(c *Chat), replay ...replayMetadataEdit) (*Chat, bool, error) {
 	s.chatMu.Lock()
 	defer s.chatMu.Unlock()
 	if err := s.recoverIngest(id); err != nil {
 		return nil, false, err
 	}
-	c, ok := s.Chat(id)
+	var c *Chat
+	var ok bool
+	if len(replay) != 0 && replay[0].opID != "" {
+		var err error
+		c, ok, err = s.ChatStrict(id)
+		if err != nil {
+			return nil, false, err
+		}
+	} else {
+		c, ok = s.Chat(id)
+	}
 	if !ok {
 		return nil, false, nil
 	}
 	edit(c)
-	if err := s.putEntity(KindChat, c.ID, c, &c.Tagging, manual); err != nil {
+	if err := s.putEntity(KindChat, c.ID, c, &c.Tagging, manual, replay...); err != nil {
 		return nil, true, err
 	}
 	return c, true, nil
@@ -183,6 +224,9 @@ func (s *Store) editChatAs(id string, manual bool, edit func(c *Chat)) (*Chat, b
 // protectedEntity merges fields held by a person or extension into a pipeline write.
 func protectedEntity(v any, t *Tagging, current map[string]json.RawMessage, manual bool) map[string]json.RawMessage {
 	incoming := entityMap(v)
+	if applied := current[replayMetadataKey]; applied != nil {
+		incoming[replayMetadataKey] = applied
+	}
 	// Keep an explicit clear in metadata; omitting it makes detail clients fall back to cached tags.
 	if t.Tags != nil && len(t.Tags) == 0 {
 		incoming["tags"] = json.RawMessage(`[]`)
@@ -264,9 +308,17 @@ func (s *Store) putSummary(kind, id, text string, manual bool, writer ...string)
 	}
 	path := s.path(kind, id, "summary.md")
 	next := []byte(strings.TrimSpace(text) + "\n")
-	old, _ := os.ReadFile(path)
+	old, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		unlock()
+		return err
+	}
+	err = nil
 	changed := !bytes.Equal(old, next)
-	if changed {
+	if (kind == KindProject || kind == KindChat) && (changed || manual) {
+		err = s.beginUnkeyedSummaryWrite(kind, id)
+	}
+	if err == nil && changed {
 		err = writeFile(path, next)
 	}
 	metaChanged := false
@@ -283,7 +335,7 @@ func (s *Store) putSummary(kind, id, text string, manual bool, writer ...string)
 					p.Dirty = true
 				}
 			}
-			err = writeJSON(s.entityPath(kind, id), p)
+			err = s.writeProjectReplayMetadata(p)
 			metaChanged = err == nil
 		}
 	}
@@ -332,23 +384,23 @@ func (e *Engine) unlink(kind, id string, u Update, le linkEdit) error {
 		}
 	}
 	allowed := func(list, other string) bool { return slices.Contains(le.allow[list], other) }
-	person := func(pid string, edit func(p *Person)) error {
+	person := func(pid, step string, edit func(p *Person)) error {
 		p, _, err := e.Store.updatePerson(pid, true, nil, func(p *Person) bool {
 			edit(p)
 			return true
-		})
+		}, replayMetadataEdit{opID: le.opID, step: step})
 		if err == nil && p != nil {
-			e.WritePersonSummary(p.ID)
+			return e.writePersonSummary(p.ID)
 		}
 		return err
 	}
-	chat := func(cid string, edit func(c *Chat)) error {
-		_, _, err := e.Store.editChat(cid, edit)
+	chat := func(cid, step string, edit func(c *Chat)) error {
+		_, _, err := e.Store.editChatAs(cid, true, edit, replayMetadataEdit{opID: le.opID, step: step})
 		return err
 	}
 	if kind == KindProject {
 		for _, pid := range u.RemovePeople {
-			if err := person(pid, func(p *Person) {
+			if err := person(pid, replayUnlink, func(p *Person) {
 				p.Projects = removeStrings(p.Projects, []string{id})
 				lock(&p.Tagging, "projects")
 				le.removed(&p.Tagging, "projects", id)
@@ -357,7 +409,7 @@ func (e *Engine) unlink(kind, id string, u Update, le linkEdit) error {
 			}
 		}
 		for _, cid := range u.RemoveChats {
-			if err := chat(cid, func(c *Chat) {
+			if err := chat(cid, replayUnlink, func(c *Chat) {
 				c.Projects = removeStrings(c.Projects, []string{id})
 				lock(&c.Tagging, "projects")
 				le.removed(&c.Tagging, "projects", id)
@@ -366,12 +418,12 @@ func (e *Engine) unlink(kind, id string, u Update, le linkEdit) error {
 			}
 		}
 		for _, pid := range le.allow["people"] {
-			if err := person(pid, func(p *Person) { taggingInclude(&p.Tagging, "projects", id) }); err != nil {
+			if err := person(pid, replayAllow, func(p *Person) { taggingInclude(&p.Tagging, "projects", id) }); err != nil {
 				return err
 			}
 		}
 		for _, cid := range le.allow["chats"] {
-			if err := chat(cid, func(c *Chat) {
+			if err := chat(cid, replayAllow, func(c *Chat) {
 				taggingInclude(&c.Tagging, "projects", id)
 				c.HeldOffProjects = false
 			}); err != nil {
@@ -381,7 +433,7 @@ func (e *Engine) unlink(kind, id string, u Update, le linkEdit) error {
 	}
 	if kind == KindChat {
 		for _, pid := range u.RemovePeople {
-			if err := person(pid, func(p *Person) {
+			if err := person(pid, replayUnlink, func(p *Person) {
 				p.Chats = removeStrings(p.Chats, []string{id})
 				lock(&p.Tagging, "chats")
 				le.removed(&p.Tagging, "chats", id)
@@ -390,14 +442,14 @@ func (e *Engine) unlink(kind, id string, u Update, le linkEdit) error {
 			}
 		}
 		for _, pid := range le.allow["people"] {
-			if err := person(pid, func(p *Person) { taggingInclude(&p.Tagging, "chats", id) }); err != nil {
+			if err := person(pid, replayAllow, func(p *Person) { taggingInclude(&p.Tagging, "chats", id) }); err != nil {
 				return err
 			}
 		}
 	}
 	if kind == KindPerson {
 		for _, cid := range u.RemoveChats {
-			if err := chat(cid, func(c *Chat) {
+			if err := chat(cid, replayUnlink, func(c *Chat) {
 				c.People = removeStrings(c.People, []string{id})
 				lock(&c.Tagging, "people")
 				le.removed(&c.Tagging, "people", id)
@@ -406,16 +458,12 @@ func (e *Engine) unlink(kind, id string, u Update, le linkEdit) error {
 			}
 		}
 		for _, cid := range le.allow["chats"] {
-			if err := chat(cid, func(c *Chat) { taggingInclude(&c.Tagging, "people", id) }); err != nil {
+			if err := chat(cid, replayAllow, func(c *Chat) { taggingInclude(&c.Tagging, "people", id) }); err != nil {
 				return err
 			}
 		}
 	}
-	for _, slug := range append(slices.Clone(u.RemoveProjects), le.allow["projects"]...) {
-		p, ok := e.Store.Project(slug)
-		if !ok {
-			continue
-		}
+	return e.Store.updateLinkedProjects(append(slices.Clone(u.RemoveProjects), le.allow["projects"]...), le.opID != "", func(p *Project) error {
 		var list, member string
 		switch kind {
 		case KindChat:
@@ -425,20 +473,19 @@ func (e *Engine) unlink(kind, id string, u Update, le linkEdit) error {
 		case KindDoc, KindMeeting, KindEvent, KindRecording:
 			list, member = "items", kind+"/"+SafeID(id)
 		default:
-			continue
+			return nil
 		}
-		if allowed("projects", slug) && !slices.Contains(u.RemoveProjects, slug) {
+		step := replayUnlink
+		if allowed("projects", p.Slug) && !slices.Contains(u.RemoveProjects, p.Slug) {
+			step = replayAllow
 			taggingInclude(&p.Tagging, list, member)
 		} else {
 			*p.list(list) = removeStrings(*p.list(list), []string{member})
 			lock(&p.Tagging, list)
 			le.removed(&p.Tagging, list, member)
 		}
-		if err := e.Store.putEntity(KindProject, p.Slug, p, &p.Tagging, true); err != nil {
-			return err
-		}
-	}
-	return nil
+		return e.Store.putEntity(KindProject, p.Slug, p, &p.Tagging, true, replayMetadataEdit{opID: le.opID, step: step})
+	})
 }
 
 // list is the project's list of links by its name ("people", "chats", "items").

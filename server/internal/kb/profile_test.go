@@ -158,7 +158,7 @@ func TestUnsupportedFieldsByKind(t *testing.T) {
 	for kind, want := range map[string]string{
 		KindProject:   "profile,projects,remove_projects",
 		KindChat:      "aliases,chats,dirs,goal,log,merge_into,my_role,note,people,profile,project_kind,remove_aliases,remove_chats,source,status",
-		KindPerson:    "aliases,chats,dirs,goal,log,merge_into,my_role,name,people,project_kind,remove_aliases,remove_people,source,summary",
+		KindPerson:    "aliases,dirs,goal,log,merge_into,my_role,name,people,project_kind,remove_aliases,remove_people,source,summary",
 		KindDoc:       "aliases,chats,dirs,goal,log,merge_into,my_role,name,people,profile,project_kind,remove_aliases,remove_chats,remove_people,source,status,summary",
 		KindTopic:     "chats,dirs,goal,log,merge_into,my_role,people,profile,project_kind,projects,remove_chats,remove_people,remove_projects,source,status",
 		KindRecording: "aliases,chats,dirs,goal,log,merge_into,my_role,name,note,people,profile,project_kind,remove_aliases,remove_chats,remove_people,source,status,summary",

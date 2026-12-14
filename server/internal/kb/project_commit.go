@@ -3,7 +3,6 @@ package kb
 import (
 	"bytes"
 	"encoding/json"
-	"os"
 	"strings"
 	"time"
 
@@ -84,7 +83,13 @@ func (e *Engine) commitProject(snapshot *Project, input projectInput, d projectD
 	if strings.TrimSpace(d.Summary) != "" && !taggingFieldLocked(&current.Tagging, "summary") {
 		path := s.path(KindProject, current.Slug, "summary.md")
 		next := []byte(strings.TrimSpace("# "+current.Name+"\n\n"+stripLeadingH1(d.Summary)) + "\n")
-		old, _ := os.ReadFile(path)
+		old, _, err := readRegularFileStrict(path)
+		if err != nil {
+			return err
+		}
+		if err := s.beginUnkeyedSummaryWrite(KindProject, current.Slug); err != nil {
+			return err
+		}
 		if !bytes.Equal(old, next) {
 			if err = writeFile(path, next); err != nil {
 				return err
@@ -104,7 +109,7 @@ func (e *Engine) commitProject(snapshot *Project, input projectInput, d projectD
 		current.FieldCoverage["one_line"] = rec
 		current.OneLineNeedsReview = false
 	}
-	if err = writeJSON(s.entityPath(KindProject, current.Slug), current); err != nil {
+	if err = s.writeProjectReplayMetadata(current); err != nil {
 		return err
 	}
 	metadataChanged = true

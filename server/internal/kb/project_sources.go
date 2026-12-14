@@ -70,13 +70,27 @@ func (e *Engine) projectSourceUpdate(id string, u *UserUpdate) error {
 	if u.ProjectMode != nil && *u.ProjectMode != referenceOnly && *u.ProjectMode != "full" {
 		return fmt.Errorf("%w: project_mode must be full or reference-only", ErrInvalidProjectSource)
 	}
-	resolved := e.resolve(KindProject, id)
+	var resolved string
 	collision := false
-	if resolved == "" && u.Name != "" {
-		resolved = Slug(u.Name)
-		collision = true
+	if target := u.projectTarget; target != nil {
+		resolved = target.Slug
+	} else {
+		resolved = e.resolve(KindProject, id)
+		if resolved == "" && u.Name != "" {
+			resolved = Slug(u.Name)
+			collision = true
+		}
 	}
-	p, _ := e.Store.Project(resolved)
+	var p *Project
+	if u.projectTarget != nil {
+		var err error
+		p, _, err = e.Store.ProjectStrict(resolved)
+		if err != nil {
+			return err
+		}
+	} else {
+		p, _ = e.Store.Project(resolved)
+	}
 	if p != nil && p.referenceOnly() || u.ProjectMode != nil && *u.ProjectMode == referenceOnly {
 		var blocked []string
 		for _, field := range setFields(u.Update) {

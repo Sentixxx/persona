@@ -141,7 +141,7 @@ func (s *Store) projectTimeline(p *Project, inspect bool) projectTimeline {
 				}
 			}
 			if len(out.lines) < projectLogWindow {
-				out.lines = append(out.lines, string(line))
+				out.lines = append(out.lines, withoutReplayLogMarker(string(line)))
 				out.from = pos
 			}
 		}

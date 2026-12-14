@@ -171,7 +171,7 @@ func (e *Engine) searchText(p string, gen uint64, recording map[string]map[strin
 				return nil, fileStat{}, false
 			}
 			st := fileStat{path: p, size: int64(len(raw)), content: sha256.Sum256(raw)}
-			text := string(raw)
+			text := string(searchableReplayText(p, raw))
 			t := &findText{stat: st, raw: text, lower: fold(text)}
 			t.same = t.lower == t.raw
 			return t, st, true
@@ -203,7 +203,7 @@ func (c *findCache) text(p string, gen uint64) (*findText, fileStat, bool) {
 		return nil, st, false
 	}
 	st = read
-	s := string(raw)
+	s := string(searchableReplayText(p, raw))
 	t = &findText{stat: st, raw: s, lower: fold(s), gen: gen}
 	t.same = t.lower == t.raw
 	if !kept || settling(st) {

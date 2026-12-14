@@ -1,15 +1,21 @@
 package assistant
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge/knowledgetest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/kb"
@@ -69,6 +75,84 @@ func TestKBProjectTreeTools(t *testing.T) {
 	}
 	if got := tool("kb_get", `{"kind":"projects","id":"garden-app"}`); !strings.Contains(got, "- child: seeds · Seeds [active]") {
 		t.Fatalf("kb_get: %s", got)
+	}
+}
+
+func TestKBToolsHideOperationReplayMetadata(t *testing.T) {
+	service := newKBService(t, newFakeHub())
+	store := kbEng(t, service).Store
+	if err := store.PutChat(&kb.Chat{ID: "related", Name: "Related chat"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutProject(&kb.Project{Slug: "source", Name: "Source"}); err != nil {
+		t.Fatal(err)
+	}
+	const marker, opID = "_kb_applied_ops", "private-metadata"
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(opID)))
+	assertPublic := func(result string) {
+		t.Helper()
+		for _, token := range []string{marker, opID, digest, "kb-op:"} {
+			if strings.Contains(result, token) {
+				t.Fatalf("internal replay metadata in result: %s", result)
+			}
+		}
+	}
+	tool := func(name, args string) string {
+		t.Helper()
+		result, err := runTool(service, "example", name, json.RawMessage(args))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return result
+	}
+	assertPublic(tool("kb_update", `{"kind":"projects","id":"source","name":"Orchard search","log":"Orchard log","chats":["related"],"op_id":"private-metadata"}`))
+	assertPublic(tool("kb_update", `{"kind":"projects","id":"source","milestone":{"title":"Ordinary milestone"}}`))
+	assertPublic(tool("kb_update", `{"kind":"chats","id":"related","name":"Ordinary name"}`))
+	for _, entity := range []struct{ kind, id, expected string }{
+		{kb.KindProject, "source", "Ordinary milestone"},
+		{kb.KindChat, "related", "Ordinary name"},
+	} {
+		raw, err := os.ReadFile(store.Path(entity.kind, entity.id, "meta.json"))
+		if err != nil || !bytes.Contains(raw, []byte(marker)) {
+			t.Fatalf("missing on-disk replay metadata in %s: %s, %v", entity.id, raw, err)
+		}
+		result := tool("kb_get", fmt.Sprintf(`{"kind":%q,"id":%q}`, entity.kind, entity.id))
+		assertPublic(result)
+		if !strings.Contains(result, entity.expected) {
+			t.Fatalf("ordinary update missing for %s: %s", entity.id, result)
+		}
+	}
+	matches := func(query string) []kb.Match {
+		t.Helper()
+		w := httptest.NewRecorder()
+		service.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/kb/projects/source?q="+url.QueryEscape(query), nil))
+		var response struct {
+			Matches []kb.Match `json:"matches"`
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &response) != nil || response.Matches == nil {
+			t.Fatalf("HTTP matches for %q: %d %s", query, w.Code, w.Body)
+		}
+		assertPublic(w.Body.String())
+		return response.Matches
+	}
+	for _, query := range []string{marker, opID, digest, "kb-op:"} {
+		result := tool("kb_search", fmt.Sprintf(`{"kind":"projects","query":%q,"messages":false}`, query))
+		if strings.Contains(result, "projects/source") || strings.Contains(result, "Orchard") {
+			t.Fatalf("MCP search leaked a match for %q: %s", query, result)
+		}
+		if got := matches(query); len(got) != 0 {
+			t.Fatalf("HTTP leaked matches for %q: %+v", query, got)
+		}
+	}
+	result := tool("kb_search", `{"kind":"projects","query":"Orchard","messages":false}`)
+	assertPublic(result)
+	if !strings.Contains(result, "Orchard log") || len(matches("Orchard")) != 2 {
+		t.Fatalf("search lost visible metadata or log: %s", result)
+	}
+	result = tool("kb_get", `{"kind":"projects","id":"source","section":"log"}`)
+	assertPublic(result)
+	if !strings.Contains(result, "Orchard log") {
+		t.Fatalf("log pagination lost visible evidence: %s", result)
 	}
 }
 
@@ -195,5 +279,52 @@ func TestKBSensitiveDocsThroughTheRoot(t *testing.T) {
 		if _, err := s.toolKB(outwardCtx, "kb_get", args); !errors.Is(err, kb.ErrNotFound) {
 			t.Fatalf("outward kb_get accepted path %q: %v", id, err)
 		}
+	}
+}
+
+func TestKBUpdateEntityAndReplayMCPTool(t *testing.T) {
+	hub := newFakeHub()
+	hub.hello.KB = &KBSettings{}
+	store := &memStore{}
+	dir := t.TempDir()
+	svc := withSettings(t, hub, New(Options{Hub: hub, Store: func() Store { return store }, Logf: testLogf(t),
+		KB: &knowledge.Options{Dir: dir, KeyDir: t.TempDir()}}))
+	t.Cleanup(svc.knowledge.End)
+	project := map[string]any{"kind": "projects", "id": "sample-project", "op_id": "log-entry-1", "log": "First evidence"}
+	for _, item := range []struct {
+		args map[string]any
+		want string
+	}{
+		{project, "Saved projects/sample-project."},
+		{project, "Saved projects/sample-project."},
+		{map[string]any{
+			"kind": "topics", "id": "sample-topic", "create": true, "name": "Sample Topic", "op_id": "topic-1",
+		}, "Saved topics/sample-topic."},
+		{map[string]any{
+			"kind": "people", "id": "sample-person", "create": true, "name": "Sample Person", "op_id": "person-1",
+			"stable_identity": []kb.Handle{{Kind: kb.HandleEmail, Value: "sample@example.com"}},
+		}, "Saved people/sample-person."},
+	} {
+		out, err := runTool(svc, "conv1", "kb_update", item.args)
+		if err != nil || out != item.want {
+			t.Fatalf("kb_update = %q, %v; want %q", out, err, item.want)
+		}
+	}
+	project["log"] = "Changed evidence"
+	if _, err := runTool(svc, "conv1", "kb_update", project); err == nil || !strings.Contains(err.Error(), "different payload") {
+		t.Fatalf("same key with a changed log: %v", err)
+	}
+	state, err := kb.NewStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entries := state.Log("sample-project", 10); len(entries) != 1 || !strings.Contains(entries[0], "First evidence") {
+		t.Fatalf("project timeline: %q", entries)
+	}
+	if topic, ok := state.Topic("sample-topic"); !ok || topic.Name != "Sample Topic" {
+		t.Fatalf("topic state: %+v", topic)
+	}
+	if person, ok := state.Person("sample-person"); !ok || person.Name != "Sample Person" || len(state.PersonHandles("sample-person")) != 1 {
+		t.Fatalf("person state: %+v", person)
 	}
 }

@@ -48,9 +48,27 @@ type lookupProject struct {
 
 // ProjectLookup reads the projects now.
 func (e *Engine) ProjectLookup() *ProjectLookup {
+	lookup, _ := e.projectLookup(false)
+	return lookup
+}
+
+func (e *Engine) projectLookup(strict bool) (*ProjectLookup, error) {
 	l := &ProjectLookup{byID: map[string]*Project{}}
-	for _, id := range e.Store.IDs(KindProject) {
-		p, ok := e.Store.Project(id)
+	ids, err := e.Store.entityIDs(KindProject)
+	if strict && err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		var p *Project
+		var ok bool
+		if strict {
+			p, ok, err = e.Store.ProjectStrict(id)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			p, ok = e.Store.Project(id)
+		}
 		if !ok {
 			continue
 		}
@@ -61,7 +79,7 @@ func (e *Engine) ProjectLookup() *ProjectLookup {
 		}
 		l.projects = append(l.projects, lp)
 	}
-	return l
+	return l, nil
 }
 
 // Project is Store.Project as of when the lookup was taken.

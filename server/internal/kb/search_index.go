@@ -49,7 +49,7 @@ const (
 	// can leave it out (the history import's backups do).
 	SearchIndexDir   = ".search"
 	indexManifest    = "manifest.json"
-	indexFormat      = 2
+	indexFormat      = 3
 	indexLogMagic    = "PKBLOG1\n"
 	indexLogMaxEntry = 256 << 20
 )

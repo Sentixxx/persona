@@ -335,6 +335,95 @@ func readJSON(p string, out any) (bool, error) {
 	return true, json.Unmarshal(raw, out)
 }
 
+// readRegularFileStrict reads p only if neither its parent directory nor p itself is a symlink
+// and p is a regular file. Missing paths return (nil, false, nil); all other errors fail closed.
+func readRegularFileStrict(p string) ([]byte, bool, error) {
+	parentInfo, err := os.Lstat(filepath.Dir(p))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if parentInfo.Mode()&os.ModeSymlink != 0 || !parentInfo.IsDir() {
+		return nil, false, &fs.PathError{Op: "read", Path: filepath.Dir(p), Err: errors.New("not a regular directory")}
+	}
+	info, err := os.Lstat(p)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, false, &fs.PathError{Op: "read", Path: p, Err: errors.New("not a regular file")}
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	return raw, true, nil
+}
+
+func readRegularJSONStrict(p string, out any) (bool, error) {
+	raw, ok, err := readRegularFileStrict(p)
+	if err != nil || !ok {
+		return false, err
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *Store) readMetaStrict(p string, out any) (bool, error) {
+	parentInfo, err := os.Lstat(filepath.Dir(p))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			s.meta.drop(p)
+			return false, nil
+		}
+		return false, err
+	}
+	if parentInfo.Mode()&os.ModeSymlink != 0 || !parentInfo.IsDir() {
+		s.meta.drop(p)
+		return false, &fs.PathError{Op: "read metadata", Path: filepath.Dir(p), Err: errors.New("not a regular directory")}
+	}
+	info, err := os.Lstat(p)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			s.meta.drop(p)
+			return false, nil
+		}
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		s.meta.drop(p)
+		return false, &fs.PathError{Op: "read metadata", Path: p, Err: errors.New("not a regular file")}
+	}
+	st := stampOf(info)
+	if s.meta.get(p, st, out) {
+		return true, nil
+	}
+	s.meta.misses.Add(1)
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			s.meta.drop(p)
+			return false, nil
+		}
+		return false, err
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return false, &fs.PathError{Op: "decode metadata", Path: p, Err: err}
+	}
+	s.meta.put(p, st, out)
+	return true, nil
+}
+
 func writeJSON(p string, v any) error {
 	raw, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
@@ -402,6 +491,19 @@ func (s *Store) Chat(id string) (*Chat, bool) {
 	return &c, true
 }
 
+func (s *Store) ChatStrict(id string) (*Chat, bool, error) {
+	if s == nil || SafeID(id) == "" {
+		return nil, false, fmt.Errorf("invalid chat id %q", id)
+	}
+	var c Chat
+	ok, err := s.readMetaStrict(s.path(KindChat, id, "meta.json"), &c)
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	c.Persisted = true
+	return &c, true, nil
+}
+
 func (s *Store) PutChat(c *Chat) error { return s.putEntity(KindChat, c.ID, c, &c.Tagging, false) }
 
 func (s *Store) Person(id string) (*Person, bool) {
@@ -412,6 +514,19 @@ func (s *Store) Person(id string) (*Person, bool) {
 	}
 	p.Persisted = true
 	return &p, true
+}
+
+func (s *Store) PersonStrict(id string) (*Person, bool, error) {
+	if s == nil || SafeID(id) == "" {
+		return nil, false, fmt.Errorf("invalid person id %q", id)
+	}
+	var p Person
+	ok, err := readRegularJSONStrict(s.path(KindPerson, id, "meta.json"), &p)
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	p.Persisted = true
+	return &p, true, nil
 }
 
 func (s *Store) PutPerson(p *Person) error {
@@ -426,6 +541,19 @@ func (s *Store) Project(slug string) (*Project, bool) {
 	}
 	p.Persisted = true
 	return &p, true
+}
+
+func (s *Store) ProjectStrict(slug string) (*Project, bool, error) {
+	if s == nil || SafeID(slug) == "" {
+		return nil, false, fmt.Errorf("invalid project slug %q", slug)
+	}
+	var p Project
+	ok, err := s.readMetaStrict(s.path(KindProject, slug, "meta.json"), &p)
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	p.Persisted = true
+	return &p, true, nil
 }
 
 func (s *Store) PutProject(p *Project) error {
@@ -443,13 +571,34 @@ func (s *Store) Item(kind, id string) (*Item, bool) {
 	return &it, true
 }
 
+func (s *Store) ItemStrict(kind, id string) (*Item, bool, error) {
+	if s == nil || kind == "" || kind == "." || kind == ".." || strings.ContainsAny(kind, "/\\") || SafeID(id) == "" {
+		return nil, false, fmt.Errorf("invalid item %q/%q", kind, id)
+	}
+	var it Item
+	ok, err := readRegularJSONStrict(filepath.Join(s.Dir, kind, SafeID(id)+".json"), &it)
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	it.Persisted = true
+	return &it, true, nil
+}
+
 func (s *Store) PutItem(it *Item) error {
 	return s.putEntity(it.Kind, it.ID, it, &it.Tagging, false)
 }
 
 // IDs lists the entities of a kind (directory names, or file names without .json for items).
 func (s *Store) IDs(kind string) []string {
-	entries, _ := os.ReadDir(filepath.Join(s.Dir, kind))
+	ids, _ := s.entityIDs(kind)
+	return ids
+}
+
+func (s *Store) entityIDs(kind string) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(s.Dir, kind))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
 	var out []string
 	for _, e := range entries {
 		name := e.Name()
@@ -460,7 +609,7 @@ func (s *Store) IDs(kind string) []string {
 		}
 	}
 	sort.Strings(out)
-	return out
+	return out, nil
 }
 
 func (s *Store) Chats() []*Chat {
@@ -516,7 +665,11 @@ func (s *Store) PutSummary(kind, id, text string) error {
 }
 
 // AppendLog adds a line to a project's timeline (its time in the archive's zone).
-func (s *Store) AppendLog(slug string, at time.Time, source, line string) (err error) {
+func (s *Store) AppendLog(slug string, at time.Time, source, line string) error {
+	return s.appendProjectLog(slug, at, source, line, "")
+}
+
+func (s *Store) appendProjectLog(slug string, at time.Time, source, line, opID string) (err error) {
 	if s.readOnly {
 		return ErrReadOnly
 	}
@@ -526,10 +679,11 @@ func (s *Store) AppendLog(slug string, at time.Time, source, line string) (err e
 		return err
 	}
 	s.mu.Lock()
+	changed := false
 	defer func() {
 		s.mu.Unlock()
 		s.metaMu.Unlock()
-		if err == nil {
+		if err == nil && changed {
 			s.notify(KindProject, slug, "log")
 		}
 	}()
@@ -537,13 +691,28 @@ func (s *Store) AppendLog(slug string, at time.Time, source, line string) (err e
 		return err
 	}
 	zone := s.zoneLocked()
-	return appendFile(s.path(KindProject, slug, "log.md"), logHeader(zone),
-		fmt.Sprintf("- %s · %s · %s\n", at.In(zone).Format("2006-01-02 15:04"), source, oneLine(line)))
+	path := s.path(KindProject, slug, "log.md")
+	timestamp := at.In(zone).Format("2006-01-02 15:04")
+	if opID == "" {
+		changed = true
+		return appendFile(path, logHeader(zone), fmt.Sprintf("- %s · %s · %s\n", timestamp, source, oneLine(line)))
+	}
+	record := fmt.Sprintf(" · %s · %s%s%s -->", oneLine(source), oneLine(line), replayLogMarker, opIDReceiptSum(opID))
+	changed, err = appendKeyedProjectLog(path, logHeader(zone), timestamp, record)
+	return err
 }
 
 // Log returns the last n lines of a project's timeline, oldest first: nil when it has none; empty when n <= 0 and it
 // has one.
 func (s *Store) Log(slug string, n int) []string {
+	lines := s.projectLog(slug, n)
+	for index, line := range lines {
+		lines[index] = withoutReplayLogMarker(line)
+	}
+	return lines
+}
+
+func (s *Store) projectLog(slug string, n int) []string {
 	var lines []string
 	s.scanLog(slug, func(l []byte) bool {
 		if n <= 0 {

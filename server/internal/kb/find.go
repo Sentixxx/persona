@@ -93,7 +93,7 @@ func searchable(rel string) bool {
 		}
 	}
 	switch {
-	case parts[0] == "cursors" || parts[0] == "history" || parts[0] == selectDir || parts[0] == "attachments":
+	case parts[0] == "cursors" || parts[0] == "history" || parts[0] == selectDir || parts[0] == "attachments" || parts[0] == opReplayDir:
 		return false
 	case len(parts) == 3 && parts[0] == KindChat && (parts[2] == retentionFile || parts[2] == retentionLog):
 		return false

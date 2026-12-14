@@ -29,19 +29,41 @@ type UserUpdate struct {
 	// what a removal did before exclusions, so a client that does not send it gets what it asked for.
 	LockLists *bool `json:"lock_lists,omitempty"`
 	// Allow*: links the user removed that automatic organizing may make again; nothing is linked by them.
-	AllowPeople   []string `json:"allow_people,omitempty"`
-	AllowChats    []string `json:"allow_chats,omitempty"`
-	AllowProjects []string `json:"allow_projects,omitempty"`
+	AllowPeople          []string `json:"allow_people,omitempty"`
+	AllowChats           []string `json:"allow_chats,omitempty"`
+	AllowProjects        []string `json:"allow_projects,omitempty"`
+	Create               *bool    `json:"create,omitempty"`
+	StableIdentity       []Handle `json:"stable_identity,omitempty"`
+	OpID                 string   `json:"op_id,omitempty"`
+	projectTarget        *replayProjectTarget
+	replayReceipt        *opReplayEntry
+	replayTree           treeEdit
+	replayPrimaryApplied bool
 }
 
 // ApplyUser is Apply, or Unmerge when u asks for it.
 func (e *Engine) ApplyUser(kind, id string, u UserUpdate) (string, error) {
+	if e.Store.ReadOnly() {
+		return "", ErrReadOnly
+	}
+	e.Store.applyMu.Lock()
+	defer e.Store.applyMu.Unlock()
+	if u.OpID != "" {
+		return e.replayUserUpdate(kind, id, u)
+	}
+	return e.applyUserLocked(kind, id, u)
+}
+
+func (e *Engine) applyUserLocked(kind, id string, u UserUpdate) (string, error) {
+	if u.OpID != "" && (u.Unmerge || u.MergeInto != "") {
+		return "", errors.New("kb_update: merge and unmerge do not accept op_id")
+	}
 	if u.ExpectedPinned != nil && (kind != KindRecording || u.Pinned == nil) {
 		return "", fmt.Errorf("expected_pinned requires a recording pinned update")
 	}
 
 	if !u.Unmerge {
-		return e.applyUser(kind, id, u)
+		return e.applyUserFields(kind, id, u)
 	}
 	if kind != KindProject {
 		return "", errors.New("unmerge applies to projects")
@@ -52,7 +74,7 @@ func (e *Engine) ApplyUser(kind, id string, u UserUpdate) (string, error) {
 	if u.hasTreeEdit() {
 		return "", &TreeError{Code: CodeParentWithMerge}
 	}
-	return e.Unmerge(id)
+	return e.unmergeLocked(id)
 }
 
 // Unmerge undoes, as the user, the merge that folded the project id names (its slug, or its name) into another
@@ -63,6 +85,10 @@ func (e *Engine) Unmerge(id string) (string, error) {
 	}
 	e.Store.applyMu.Lock()
 	defer e.Store.applyMu.Unlock()
+	return e.unmergeLocked(id)
+}
+
+func (e *Engine) unmergeLocked(id string) (string, error) {
 	p := e.mergedProject(id)
 	if p == nil {
 		return "", fmt.Errorf("%s: %w", id, ErrNotFound)
@@ -259,18 +285,18 @@ func (m *ProjectMerge) joined() []*[]string {
 // keep) has too stays.
 func (e *Engine) unmergeLogs(keepSlug, dropSlug string, others []string) error {
 	theirs := map[string]bool{}
-	for _, l := range e.Store.Log(dropSlug, math.MaxInt) {
+	for _, l := range e.Store.projectLog(dropSlug, math.MaxInt) {
 		theirs[l] = true
 	}
 	for _, slug := range others {
-		for _, l := range e.Store.Log(slug, math.MaxInt) {
+		for _, l := range e.Store.projectLog(slug, math.MaxInt) {
 			delete(theirs, l)
 		}
 	}
 	if len(theirs) == 0 {
 		return nil
 	}
-	lines := e.Store.Log(keepSlug, math.MaxInt)
+	lines := e.Store.projectLog(keepSlug, math.MaxInt)
 	kept := slices.DeleteFunc(slices.Clone(lines), func(l string) bool { return theirs[l] })
 	if len(kept) == len(lines) {
 		return nil

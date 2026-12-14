@@ -617,8 +617,8 @@ func rank(p string) int {
 
 // mergeLogs rewrites keep's timeline with drop's lines in it, by time (the lines start with "- 2006-01-02 15:04").
 func (e *Engine) mergeLogs(keepSlug, dropSlug string) error {
-	lines := e.Store.Log(keepSlug, math.MaxInt) // both in the archive's zone
-	other := e.Store.Log(dropSlug, math.MaxInt)
+	lines := e.Store.projectLog(keepSlug, math.MaxInt) // both in the archive's zone
+	other := e.Store.projectLog(dropSlug, math.MaxInt)
 	if len(other) == 0 {
 		return nil
 	}
