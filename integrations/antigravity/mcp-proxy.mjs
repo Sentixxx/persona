@@ -326,23 +326,24 @@ createInterface({ input: child.stdout, crlfDelay: 1 / 0 }).on("line", (line) => 
           const cap = mixed ? ASST_BUDGET : AGENT_BUDGET;
           const isLeader = mixed
             ? all.some((tool) => tool.name === "leader_progress" && alwaysLoaded(tool))
-            : !all.some((tool) => ASST_CORE.test(tool.name)) && all.some((tool) => /^(task_plan|task_review|leader_progress)$/.test(tool.name));
+            : all.some((tool) => /^(task_review|leader_progress)$/.test(tool.name));
+          const priority = isLeader ? LEADER_PRIORITY : mixed ? [] : ["task_plan"];
           const gate = [];
-          const leader = [];
+          const preferred = [];
           const core = [];
           const hot = [];
           const rest = [];
           let budget = DISPATCH_SIZE + 256;
           all.forEach((t, i) => {
             if (size(t) > DISPATCH_SIZE && (!hasAlways || alwaysLoaded(t))) {
-              if (isLeader && LEADER_PRIORITY.includes(t.name)) leader.push(i);
+              if (priority.includes(t.name)) preferred.push(i);
               else (ASST_GATE.test(t.name) ? gate : ASST_CORE.test(t.name) ? core : ASST_HOT.test(t.name) ? hot : rest).push(i);
             }
           });
           // Reserve essential tools before optional helpers, even when a smaller dispatcher admits more helpers.
           hot.sort((x, y) => Number(ASST_HELPER.test(all[x].name)) - Number(ASST_HELPER.test(all[y].name)) || size(all[x]) - size(all[y]));
-          leader.sort((left, right) => LEADER_PRIORITY.indexOf(all[left].name) - LEADER_PRIORITY.indexOf(all[right].name));
-          for (const i of [...gate, ...leader, ...core, ...hot, ...rest]) {
+          preferred.sort((left, right) => priority.indexOf(all[left].name) - priority.indexOf(all[right].name));
+          for (const i of [...gate, ...preferred, ...core, ...hot, ...rest]) {
             const w = size(all[i]) + 256;
             if (budget + w <= cap) {
               kept.add(i);

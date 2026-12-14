@@ -524,6 +524,17 @@ describe('MCP proxy assistant alwaysLoad filtering', { timeout: 15_000 }, () => 
     assert.deepEqual(JSON.parse(via.result.content[0].text), { name: 'kb_get', args: {} })
   })
 
+  it('keeps task_plan ahead of a large agent_send in the main conversation', async (t) => {
+    const { call } = proxied(t, [
+      bigTool('agent_send', 'x'.repeat(420)), bigTool('ask_user', 'Ask the user.'),
+      bigTool('task_plan', 'x'.repeat(160)),
+    ])
+    const declared = (await call('tools/list', {})).result.tools
+    assert.deepEqual(declared.map((tool) => tool.name), ['ask_user', 'task_plan', 'persona_call'])
+    assert.ok(declared.reduce((sum, tool) => sum + toolBytes(tool) + 256, 0) <= 26_000)
+    assert.ok(declared.slice(0, -1).every((tool) => toolBytes(tool) > toolBytes(declared.at(-1))))
+  })
+
   it('reserves leader supervision tools after command gates and keeps overflow callable', async (t) => {
     const eager = (name, bytes) => ({ name, description: 'x'.repeat(bytes), inputSchema: { type: 'object' }, _meta: { 'anthropic/alwaysLoad': true } })
     const catalog = [
