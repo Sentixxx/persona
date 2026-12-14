@@ -469,15 +469,17 @@ func TestUnconfirmedSupervisionHandsNoticeToAnotherConversation(t *testing.T) {
 	wantBody := func(s *Service) string {
 		return i18n.T(s.lang(context.Background()), "assistant-conversations.supervision_delivery_unconfirmed")
 	}
-	exhaust := func(t *testing.T, s *Service, f *fakeHub, to string) {
+	exhaust := func(t *testing.T, s *Service, f *fakeHub, to string, extra ...proto.Session) {
 		t.Helper()
 		idle := proto.Session{SessionID: to, MachineID: "server", Assistant: true, Status: proto.StatusIdle}
-		f.setSessions("server", idle)
+		f.setSessions("server", append([]proto.Session{idle}, extra...)...)
 		advanceRelayLook(t, s, to, 1)
 		drainRelayTest(t, s, idle)
 		stopRelayTimer(s, to)
 		advanceRelayLook(t, s, to, 2)
 		drainRelayTest(t, s, idle)
+		s.supervise.routingMu.Lock()
+		s.supervise.routingMu.Unlock()
 		stopRelayTimer(s, to)
 	}
 
@@ -518,7 +520,8 @@ func TestUnconfirmedSupervisionHandsNoticeToAnotherConversation(t *testing.T) {
 			v.BackgroundSupervisor = "bg-supervisor"
 		})
 		conv2 := proto.Session{SessionID: "conv2", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
-		f.setSessions("server", conv2)
+		bg := proto.Session{SessionID: "bg-supervisor", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
+		f.setSessions("server", conv2, bg)
 		_, g := directSupervisionTask(t, s, f, "conv2", "Unconfirmed main supervision")
 		f.mu.Lock()
 		f.omitSentItems = true
@@ -527,13 +530,13 @@ func TestUnconfirmedSupervisionHandsNoticeToAnotherConversation(t *testing.T) {
 			t.Fatal("unconfirmed supervision was not queued")
 		}
 		stopRelayTimer(s, "conv2")
-		exhaust(t, s, f, "conv2")
+		exhaust(t, s, f, "conv2", bg)
 		if q := s.queuedFor("conv2"); q != 0 {
 			t.Fatalf("unconfirmed head stayed queued: %d", q)
 		}
 		assertNoSupervisionUnconfirmedPush(t, s.lang(context.Background()), f)
 		if !hasRelayFrom(s, "bg-supervisor", "conv2", wantBody(s)) {
-			t.Fatalf("notice was not kept for the background supervisor: %+v", laterFor(s, "bg-supervisor"))
+			t.Fatalf("notice was not kept for the background supervisor: %+v, main: %+v, route: %q", laterFor(s, "bg-supervisor"), laterFor(s, "conv2"), s.supervisionUnconfirmedTarget(t.Context(), "server", "conv2"))
 		}
 		if len(laterFor(s, "conv2")) != 0 {
 			t.Fatalf("notice stayed on the conversation that failed: %+v", laterFor(s, "conv2"))

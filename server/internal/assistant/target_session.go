@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -216,7 +217,8 @@ func (s *Service) resolveTargetSession(ctx context.Context, subject deliverySubj
 	if subject.Scheduled && s.leaderDirectionID(ctx, cfg, subject.Source.SessionID) != "" {
 		return s.targetConversation(ctx, cfg, subject.Source.SessionID), nil
 	}
-	if subject.Review && subject.Source.SessionID == cfg.Main && cfg.BackgroundSupervisor != "" && cfg.BackgroundSupervisor != cfg.Main {
+	if subject.Review && subject.Source.SessionID == cfg.Main && cfg.BackgroundSupervisor != "" && cfg.BackgroundSupervisor != cfg.Main &&
+		s.backgroundReviewerAvailable(ctx, cfg, cfg.BackgroundSupervisor) {
 		return s.targetConversation(ctx, cfg, cfg.BackgroundSupervisor), nil
 	}
 	return main, nil
@@ -228,17 +230,23 @@ func (s *Service) resolveMainCardReviewer(ctx context.Context, cfg Settings, wak
 		defer s.background.mu.Unlock()
 		cfg = s.settings(ctx)
 	}
-	if cfg.BackgroundSupervisor != "" && cfg.BackgroundSupervisor != cfg.Main {
+	if cfg.BackgroundSupervisor != "" && cfg.BackgroundSupervisor != cfg.Main &&
+		s.backgroundReviewerAvailable(ctx, cfg, cfg.BackgroundSupervisor) {
 		return s.targetConversation(ctx, cfg, cfg.BackgroundSupervisor), nil
 	}
 	if !wake {
 		return targetSession{}, nil
 	}
 	id, err := s.startBackground(ctx)
-	if err != nil || id == cfg.Main {
+	if err != nil || id == "" || id == cfg.Main {
+		if err != nil && cfg.BackgroundSupervisor != "" {
+			s.logf("internal reviewer: background supervisor %s is unavailable and starting a replacement failed: %v", short(cfg.BackgroundSupervisor), err)
+		}
 		return targetSession{}, err
 	}
-	return s.targetConversation(ctx, s.settings(ctx), id), nil
+	reviewCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	return s.targetConversation(reviewCtx, s.settings(reviewCtx), id), nil
 }
 
 func (s *Service) supervisionTarget(ctx context.Context, cfg Settings, subject deliverySubject) targetSession {
