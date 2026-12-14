@@ -283,8 +283,8 @@ func (s *Service) replaceQueuedNotice(to string, msg relayMsg) bool {
 	}
 	q := b.st.Queue[to]
 	for i := range q {
-		// The first one may be going in right now (drainRelays takes it off once delivered): leave it.
-		if q[i].Tool == noticeTool && q[i].State != "" && q[i].From == msg.From && (i > 0 || !b.draining[to]) {
+		// An attempted notice may already be in the receiving conversation or its queue.
+		if q[i].Tool == noticeTool && q[i].State != "" && q[i].From == msg.From && q[i].TriedAt.IsZero() && (i > 0 || !b.draining[to]) {
 			q[i] = msg.replacing(q[i], time.Now()) // it waited since then (relay_presence.go)
 			s.saveRelayBestEffortLocked()
 			return true

@@ -41,7 +41,7 @@ const (
 	sigDecide        = "decide"         // a task leader's worker needs a decision its leader cannot make: told the conversation above the leader (task_leader.go)
 	sigDecisionReply = "decision_reply" // the owner wrote in a task's Agent chat; its pending decision needs confirmation
 	// sigStuck: the stuck watch found it stuck (did not start, stopped, or no progress for long) and wakes its own
-	// supervisor; sigStuckEscalated: that supervisor did not act within stuckEscalateAfter, told the main one (stuck_watch.go).
+	// supervisor; sigStuckEscalated tells main when the incident remains open past stuckEscalateAfter.
 	sigStuck          = "stuck"
 	sigStuckEscalated = "stuck_escalated"
 	// sigAgentSendReplies: all targets of a conversation's non-handoff agent_send batch have settled.
@@ -108,7 +108,8 @@ type mergeTrainTurnWake struct {
 // superviseSignal is one thing about one task the supervisor should know. Key names the stretch of state it is about:
 // the same signal with the same key is told once.
 type superviseSignal struct {
-	WorkerSet       string `json:"worker_set,omitempty"` // accepted child generation of an orphaned leader
+	WakeDelivery    *stuckWakeDelivery `json:"wake_delivery,omitempty"`
+	WorkerSet       string             `json:"worker_set,omitempty"` // accepted child generation of an orphaned leader
 	Todo, Kind, Key string
 	TaskResultID    string `json:"task_result_id,omitempty"`
 	// Handoff is an idle-shaped report that an owner's decision or review rework did not reach the agent.

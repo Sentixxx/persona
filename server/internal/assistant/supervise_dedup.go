@@ -101,7 +101,7 @@ func digestFingerprint(e prompts.SuperviseEntry, g superviseSignal) (string, str
 	if keyIsNews(g.Kind) || (g.Kind == sigOrphaned && strings.HasPrefix(g.Key, nodeRecoveryKeyPrefix)) {
 		fields = append(fields, g.Key)
 	}
-	if g.Kind == sigAllStopped || g.Kind == sigLoopNoop {
+	if g.Kind == sigAllStopped || g.Kind == sigLoopNoop || g.Kind == sigStuckEscalated {
 		fields = []any{g.Key} // reworded triage on the same stopped turn is not a new period of inactivity
 	}
 	payload, _ := json.Marshal(fields)

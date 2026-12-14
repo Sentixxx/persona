@@ -160,6 +160,7 @@ func TestHandoverGoesQueuedDeliveredAnswered(t *testing.T) {
 			case "from the queue":
 				d.setStatus(d.leaderID, proto.StatusWorking)
 			case "in doubt, found later":
+				d.f.setLocale("en")
 				d.f.mu.Lock()
 				d.f.onAssistantSend = func(f *fakeHub, p map[string]any) {
 					if p["session_id"] == d.leaderID {
@@ -185,7 +186,7 @@ func TestHandoverGoesQueuedDeliveredAnswered(t *testing.T) {
 				drainRelayTest(t, d.s, d.idle(d.leaderID))
 				want = []string{"queued", "delivered"}
 			case "in doubt, found later":
-				if e.State != handoverQueued || !strings.Contains(out, "queued") {
+				if e.State != handoverQueued || !strings.Contains(out, "Waiting to confirm delivery") {
 					t.Fatalf("a try in doubt: %s (%s)", e.State, out)
 				}
 				drainRelayTest(t, d.s, d.idle(d.leaderID)) // not in the transcript yet: still in doubt

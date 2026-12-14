@@ -239,7 +239,7 @@ func (s *Service) queueExtensionEvent(machine, to string, targeted bool, msg rel
 	if replace {
 		q := b.st.Queue[to]
 		for i := range q {
-			if q[i].Tool == extensionEventTool && q[i].From == msg.From && q[i].Key == msg.Key && (i > 0 || !b.draining[to]) {
+			if q[i].Tool == extensionEventTool && q[i].From == msg.From && q[i].Key == msg.Key && q[i].TriedAt.IsZero() && (i > 0 || !b.draining[to]) {
 				q[i] = msg
 				s.saveRelayBestEffortLocked()
 				queuedCopy = q[i]
@@ -268,7 +268,7 @@ func (s *Service) queueExtensionEvent(machine, to string, targeted bool, msg rel
 		q := b.st.Queue[to]
 		if !b.draining[to] && len(q) > 0 && q[0] == queuedCopy {
 			wait := relayRetryGap
-			if relayInDoubt(directErr) {
+			if relayInDoubt(directErr) || directErr == errRelayQueued {
 				wait = relayLookGap
 				delete(b.stuck, to)
 				delete(b.failedAt, to)

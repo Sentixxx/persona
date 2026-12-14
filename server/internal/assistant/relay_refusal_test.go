@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -311,8 +312,11 @@ func TestQueuedRoleChangeRefusalWaitsForWorkCompletion(t *testing.T) {
 				t.Fatalf("after completion: %d queued, %d sent, tries %q, texts %q", queued, sent, triesOf(f, tries), f.sentTexts("conv1"))
 			}
 			got := f.sentTexts("conv1")
+			for index, text := range got {
+				got[index] = relayWords(text)
+			}
 			slices.Sort(got) // pickLocked deliberately takes the message that was not stuck first
-			if len(got) != 2 || !strings.HasSuffix(got[0], "first") || !strings.HasSuffix(got[1], "second") {
+			if !slices.Equal(got, []string{"first", "second"}) {
 				t.Fatalf("delivered texts %q, want first and second once each", got)
 			}
 			drainSettled(t, s, idle) // a repeated completion event has nothing to deliver again
@@ -719,7 +723,12 @@ func TestRelayRefusedLineInTheOwnersLanguage(t *testing.T) {
 			s.queueRelay("side1", relayMsg{From: "conv2", FromTitle: "Planning", Tool: "conversation_send", Text: "please check\nthe build", At: time.Now().UTC()})
 			drainSettled(t, s, side1)
 			waitFor(t, "the line to the sender", func() bool { return f.sentTo("conv2") == 1 })
-			golden(t, tc.golden, f.sentTexts("conv2")[0])
+			sent := f.lastSend(t)
+			text, id := sent["text"].(string), sent["once_id"].(string)
+			if id == "" || prompts.RelayMessageID(text) != id {
+				t.Fatalf("the refusal notice is missing its delivery ID %q", id)
+			}
+			golden(t, tc.golden, strings.Replace(text, id, "relay-example", 1))
 		})
 	}
 }

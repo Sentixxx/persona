@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
@@ -217,7 +218,89 @@ func TestDefiniteStartFailureWakesTheSupervisorThenEscalatesToMain(t *testing.T)
 	})
 }
 
-// A supervisor that acts on the woken task in time (here: a message to its Agent) keeps it from the main conversation.
+func TestStuckEscalationUsesOriginalWakeReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name, blocker, wording string
+		phase                  WakePhase
+	}{
+		{"hub queue", "still running a turn", "has yet to receive", WakeQueued()},
+		{"legacy node queue", "receiving conversation’s queue", "has yet to receive", WakeQueued()},
+		{"delivered", "waiting for the supervisor to act", "received the reminder", WakeDelivered()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f := newQuietServiceOn(t, &memStore{})
+			stopSupervisionTimers(s)
+			ctx := t.Context()
+			f.setLocale("en")
+			main := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
+			lead := proto.Session{SessionID: "conv_lead", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
+			f.mu.Lock()
+			f.known[lead.SessionID] = true
+			if tc.name == "legacy node queue" {
+				f.omitSentItems = true
+				f.assistantAnswer = func(map[string]any) map[string]any { return map[string]any{"queued": true} }
+			}
+			f.mu.Unlock()
+			if tc.name == "hub queue" {
+				lead.Status = proto.StatusWorking
+			}
+			f.setSessions("server", main, lead)
+			todo, err := s.createTodo(ctx, "Overdue sample", "Review the sample", main.SessionID, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.superviseTodo(ctx, todo.ID, main.SessionID, []string{"Reviewed the sample"}, 0); err != nil {
+				t.Fatal(err)
+			}
+			assignSupervisor(t, s, todo.ID, lead.SessionID)
+			wakeAt := time.Now().Add(-time.Minute)
+			setTodoDue(t, s, todo.ID, wakeAt.Add(-time.Minute))
+			if woke := s.stuckWatch(ctx, wakeAt, nil); len(woke) != 1 || woke[0].Kind != sigStuck {
+				t.Fatalf("initial wake = %+v", woke)
+			}
+			s.sendDigest(ctx)
+			at := wakeAt.Add(stuckEscalateAfter + time.Minute)
+			up := s.stuckWatch(ctx, at, nil)
+			if len(up) != 1 || up[0].Kind != sigStuckEscalated || up[0].To != main.SessionID {
+				t.Fatalf("escalation = %+v", up)
+			}
+			wake := up[0].WakeDelivery
+			if wake == nil || wake.Phase != tc.phase || wake.QueueAgeSeconds <= 0 || !strings.Contains(wake.Blocker, tc.blocker) {
+				t.Fatalf("wake delivery = %+v", wake)
+			}
+			entry, ok := s.digestEntry(ctx, up[0], "")
+			if !ok || !strings.Contains(s.renderQueuedDigest(ctx, main.SessionID, []prompts.SuperviseEntry{entry}), tc.wording) {
+				t.Fatalf("main conversation escalation = %+v", entry)
+			}
+			if tc.name == "legacy node queue" {
+				// The receiving conversation resumes manually and writes the input, with its original relay ID.
+				texts := f.sentTexts(lead.SessionID)
+				if len(texts) != 1 {
+					t.Fatalf("send count = %d, want one", len(texts))
+				}
+				f.setItems(proto.Item{Seq: 1, Role: "user", Kind: proto.KindText, Text: texts[0], TS: time.Now()})
+				advanceRelayLook(t, s, lead.SessionID, 0)
+				drainRelayTest(t, s, lead)
+				if s.queuedFor(lead.SessionID) != 0 || f.sentTo(lead.SessionID) != 1 {
+					t.Fatal("recovery did not confirm the original wake without resending")
+				}
+			}
+			s.stuck.mu.Lock()
+			s.stuck.loaded = false // read the incident from storage on the next pass
+			s.stuck.mu.Unlock()
+			if again := s.stuckWatch(ctx, at.Add(time.Minute), nil); len(again) != 0 {
+				t.Fatalf("repeat escalation after reload = %+v", again)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if len(f.stopped) != 0 {
+				t.Fatalf("escalation stopped a conversation: %v", f.stopped)
+			}
+		})
+	}
+}
+
+// A supervisor that acts on the woken task in time keeps the incident from escalating.
 func TestStuckWakeHandledInTimeIsNotEscalated(t *testing.T) {
 	s, f, _ := failedStartReviewService(t, false)
 	todo := autoRetryTask(t, s, f, errors.New("session.start: directory /code/none does not exist"), 99)
