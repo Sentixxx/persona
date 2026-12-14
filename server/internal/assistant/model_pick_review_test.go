@@ -268,7 +268,7 @@ func TestACarriedPickThatCantRunIsRefusedOnce(t *testing.T) {
 		status                int
 	}{
 		{"cc-relay", "", "can’t run assistant chats", 400},
-		{"far", proto.CodeLauncherOutOfScope, "far stays with the hub", 409},
+		{"far", proto.CodeLauncherOutOfScope, "far stays with the Persona server", 409},
 		{"gone", proto.CodeLauncherMissing, "gone", 409},
 	} {
 		t.Run(c.launcher, func(t *testing.T) {

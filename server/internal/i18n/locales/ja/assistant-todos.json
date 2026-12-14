@@ -23,7 +23,7 @@
   "round_not_found": "ToDoの会話のこの部分はもうありません",
   "agent_not_listed": "このエージェントはまだコンピュータに表示されていません。少し待ってからもう一度お試しください。",
   "not_told_yet": "このToDoは今は確認できません。少し待ってからもう一度お試しください。",
-  "machine_not_found": "このコンピュータはハブのコンピュータではありません。",
+  "machine_not_found": "このコンピューターは Persona サーバーのコンピューターではありません。",
   "machine_offline": "このコンピュータは現在オフラインです。戻ってからもう一度お試しください。",
   "images_forbidden": "このデバイスではToDoの画像を読み込めません",
   "reorganize_requires_v2": "ToDoを整理するには、Labsで「新しい To-do とタスク」を有効にしてください。",
