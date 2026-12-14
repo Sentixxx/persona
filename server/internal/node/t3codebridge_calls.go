@@ -233,7 +233,7 @@ func (b *t3codeBridge) launch(ctx context.Context, p t3codeProject, prompt strin
 			return t3codeThreadListed{}, err
 		}
 	} else {
-		out, err := t3codeRun(ctx, prompt, "thread", "start", "--json", p.ID, "-")
+		out, err := t3codeRun(ctx, prompt, "thread", "start", "--json", "--title="+t3codeLaunchTitle(prompt), p.ID, "-")
 		if err != nil {
 			return t3codeThreadListed{}, err
 		}

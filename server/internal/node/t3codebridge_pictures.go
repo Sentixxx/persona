@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // Pictures in a message to T3 Code (docs/integrations/engines.md "T3 Code"). `t3 thread send` and `t3 thread start`
@@ -118,10 +119,11 @@ func (b *t3codeBridge) launchPictures(ctx context.Context, p t3codeProject, text
 	return launched, err
 }
 
-// t3codeLaunchTitle is the title `t3 thread start` gives a thread: its message's first line, cut to 80 characters;
-// "Pictures" for a message of pictures only.
 func t3codeLaunchTitle(text string) string {
-	line := t3codeTitleOf(text)
+	line := t3codeTitleOf(transcript.Title(text))
+	if line == "" {
+		line = t3codeTitleOf(text)
+	}
 	if line == "" {
 		return "Pictures"
 	}

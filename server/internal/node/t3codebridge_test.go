@@ -480,8 +480,11 @@ func (f *fakeT3Code) cli(_ context.Context, stdin string, args ...string) ([]byt
 		f.sends = append(f.sends, args[3]+" "+stdin)
 		return json.Marshal(map[string]any{"threadId": args[3], "delivery": "queued"})
 	case strings.HasPrefix(joined, "thread start --json "):
-		f.starts = append(f.starts, args[3]+" "+stdin)
-		return json.Marshal(map[string]any{"threadId": cmp.Or(f.startID, "thr-new"), "projectId": args[3], "runId": "run-9"})
+		if len(args) != 6 || !strings.HasPrefix(args[3], "--title=") || args[5] != "-" {
+			return nil, errors.New("unexpected thread start arguments")
+		}
+		f.starts = append(f.starts, args[4]+" "+stdin)
+		return json.Marshal(map[string]any{"threadId": cmp.Or(f.startID, "thr-new"), "projectId": args[4], "runId": "run-9"})
 	}
 	return nil, errors.New("t3: unexpected command " + joined)
 }
