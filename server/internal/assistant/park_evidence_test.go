@@ -194,6 +194,41 @@ func TestParkEvidenceAllKindsSurviveDatabaseReload(t *testing.T) {
 	}
 }
 
+func TestExternalReviewEventWithoutProviderRegistersTimedRecheck(t *testing.T) {
+	service, _, task := newSupervisedService(t)
+	holdDigest(service)
+	args := parkEvidenceArgs("merge_review")
+	evidence := args["evidence"].(map[string]any)
+	evidence["url"] = "https://forge.example.test/team/app/merge_requests/7"
+	evidence["pr_event"] = "terminal_or_review"
+	out, err := reviewErr(service, task.ID, args)
+	if err != nil || !strings.Contains(out, "A timed recheck is registered") {
+		t.Fatalf("timed recheck receipt: %q, %v", out, err)
+	}
+	got := todoNow(service, task.ID)
+	park := got.Supervision.parking()
+	if park == nil || park.Evidence.PREvent != "" || park.Evidence.URL != evidence["url"] {
+		t.Fatalf("unexpected park: %+v", park)
+	}
+	if _, due := parkedDueSignal(got, park.Until); !due {
+		t.Fatal("the fallback did not schedule a due signal")
+	}
+}
+
+func TestLarkxReceiptRegistersDirectReplyWait(t *testing.T) {
+	service, _, task := newSupervisedService(t)
+	holdDigest(service)
+	args := parkEvidenceArgs("person_reply")
+	parkEvidenceContact(args)["url"] = "larkx://c1/message-1"
+	if _, err := reviewErr(service, task.ID, args); err != nil {
+		t.Fatal(err)
+	}
+	park := todoNow(service, task.ID).Supervision.parking()
+	if park == nil || park.Evidence.Contact.URL != "larkx://c1/message-1" || park.Evidence.Reply != nil {
+		t.Fatalf("unexpected direct chat receipt: %+v", park)
+	}
+}
+
 func TestParkEvidenceAcceptsReadyGitLabReviewReceipt(t *testing.T) {
 	s, _, todo := newSupervisedService(t)
 	a := parkEvidenceArgs("merge_review")

@@ -662,6 +662,16 @@ func (s *Service) todoFactsOf(ctx context.Context, list []listedTodo, loc *time.
 			facts[i].Unreached = facts[i].Unreached || failed[a.MachineID]
 			facts[i].Interactions = append(facts[i].Interactions, cards[[2]string{a.MachineID, a.SessionID}]...)
 		}
+		if linked {
+			evidence := t.Supervision.Parked.Evidence
+			if evidence.NextActor == "owner" && !slices.ContainsFunc(facts[i].Interactions, func(ix proto.Interaction) bool { return ix.ID == evidence.InteractionID }) {
+				if ix, ok := s.pendingIx(evidence.InteractionID); ok && ix.SessionID == evidence.RecordedBy &&
+					!ix.Delegating && !s.directoryHiddenSession(ix.MachineID, ix.SessionID) {
+					ix.Private = ix.Private || identity.InSpace(ix.Cwd)
+					facts[i].Interactions = append(facts[i].Interactions, ix)
+				}
+			}
+		}
 	}
 	return facts
 }

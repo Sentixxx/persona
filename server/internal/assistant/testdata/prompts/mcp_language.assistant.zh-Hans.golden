@@ -3434,7 +3434,7 @@
             "properties": {
               "criterion": {
                 "type": "string",
-                "description": "done_when criterion (or goal if none)"
+                "description": "criterion text/ID/prefix/#index/goal"
               },
               "met": {
                 "type": "boolean"
@@ -3613,8 +3613,6 @@
           "type": "object",
           "required": [
             "kind",
-            "target",
-            "wake",
             "next_actor"
           ],
           "properties": {
@@ -3644,17 +3642,17 @@
                 "external",
                 "owner"
               ],
-              "description": "external: third party/system/time, no prior owner step; owner: use needs_user"
+              "description": "external: supply target and wake; owner: link a pending card or use needs_user"
             },
             "url": {
               "type": "string",
               "maxLength": 2000,
-              "description": "Req for merge_review (ready PR/MR); external_event unless deploy_contains"
+              "description": "Ready PR/MR or external event unless deployment or card"
             },
             "interaction_id": {
               "type": "string",
               "maxLength": 200,
-              "description": "external_event only: worker pending owner request ID from agents_list"
+              "description": "external_event: worker or supervisor's pending owner card ID"
             },
             "pr_event": {
               "type": "string",
@@ -3663,7 +3661,7 @@
                 "terminal",
                 "terminal_or_review"
               ],
-              "description": "GitHub PR: merged, or external_event terminal/terminal_or_review"
+              "description": "GitHub PR: merged or external_event terminal/terminal_or_review; bare MR: timer"
             },
             "deploy_contains": {
               "type": "object",

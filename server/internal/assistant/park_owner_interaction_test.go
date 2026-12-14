@@ -223,6 +223,27 @@ func TestParkEvidenceRecordsTheVerifiedInteractionWithoutSendingAnotherPrompt(t 
 	}
 }
 
+func TestParkLinksSupervisorOwnerCardWithoutExternalEvidence(t *testing.T) {
+	s, _, todo, _ := newParkOwnerService(t)
+	ix := parkOwnerPrompt()
+	ix.MachineID, ix.SessionID = "server", supervisorOf(todo)
+	putPending(s, &pending{ix: ix, done: make(chan proto.Resolution, 1), told: true})
+	args := map[string]any{"verdict": "parked", "waiting_on": "external_event", "reason": "Waiting for your approval",
+		"evidence": map[string]any{"kind": "external_event", "interaction_id": ix.ID, "next_actor": "owner"}}
+	if _, err := reviewErr(s, todo.ID, args); err != nil {
+		t.Fatal(err)
+	}
+	_, view := listedParkEvidence(t, s, todo.ID)
+	requireOneOwnerInteraction(t, view, ix.ID)
+	if err := s.resolve(ix.ID, proto.Resolution{Answers: map[string]string{ix.Questions[0].Question: "Allow read-only"}}); err != nil {
+		t.Fatal(err)
+	}
+	_, view = listedParkEvidence(t, s, todo.ID)
+	if view["asks"] != nil {
+		t.Fatalf("resolved card still appears on to-do: %v", view)
+	}
+}
+
 func TestParkedLinkedInteractionIsOneOwnerAskAndResolvesThroughTheExistingPath(t *testing.T) {
 	s, f, todo, store := newParkOwnerService(t)
 	ix := parkOwnerPrompt()

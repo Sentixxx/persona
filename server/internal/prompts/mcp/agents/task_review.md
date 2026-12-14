@@ -182,7 +182,7 @@ Non-main reviewers of another supervisor's task can only accept/cancel. Send gap
     },
     "evidence": {
       "type": "object",
-      "required": ["kind", "target", "wake", "next_actor"],
+      "required": ["kind", "next_actor"],
       "properties": {
         "kind": {
           "type": "string",
@@ -191,13 +191,13 @@ Non-main reviewers of another supervisor's task can only accept/cancel. Send gap
         },
         "target": {"type": "string", "maxLength": 200, "description": "Person or external object"},
         "wake": {"type": "string", "maxLength": 600, "description": "Observable change ending wait"},
-        "next_actor": {"type": "string", "enum": ["external", "owner"], "description": "external: third party/system/time, no prior owner step; owner: use needs_user"},
-        "url": {"type": "string", "maxLength": 2000, "description": "Req for merge_review (ready PR/MR); external_event unless deploy_contains"},
-        "interaction_id": {"type": "string", "maxLength": 200, "description": "external_event only: worker pending owner request ID from agents_list"},
+        "next_actor": {"type": "string", "enum": ["external", "owner"], "description": "external: supply target and wake; owner: link a pending card or use needs_user"},
+        "url": {"type": "string", "maxLength": 2000, "description": "Ready PR/MR or external event unless deployment or card"},
+        "interaction_id": {"type": "string", "maxLength": 200, "description": "external_event: worker or supervisor's pending owner card ID"},
         "pr_event": {
           "type": "string",
           "enum": ["merged", "terminal", "terminal_or_review"],
-          "description": "GitHub PR: merged, or external_event terminal/terminal_or_review"
+          "description": "GitHub PR: merged or external_event terminal/terminal_or_review; bare MR: timer"
         },
         "deploy_contains": {
           "type": "object",

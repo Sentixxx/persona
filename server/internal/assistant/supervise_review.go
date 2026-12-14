@@ -440,8 +440,12 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		return "", fmt.Errorf("task %s is supervised by a task leader agent: parking applies to tasks a conversation supervises", t.ID)
 	}
 	var target parkTarget
+	var mrTimedRecheck bool
 	if verdict == reviewParked {
-		if err := s.verifyParkInteraction(t, park.Evidence); err != nil {
+		if evidence := park.Evidence; evidence != nil && evidence.PREvent != "" && bareMergeRequestURL(evidence.URL) {
+			evidence.PREvent, mrTimedRecheck = "", true
+		}
+		if err := s.verifyParkInteraction(ctx, t, self, park.Evidence); err != nil {
 			return "", err
 		}
 		target, err = s.resolveParkTarget(ctx, t, park.Evidence)
@@ -1033,6 +1037,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			"review it again once they decide (that also ends the decision the briefing lists for it).%s", t.ID, pushed) + waitBacklogHint, nil
 	case reviewParked:
 		ans := parkedAnswerForPolicy(t.ID, park, s.location(ctx), modelLed)
+		if mrTimedRecheck {
+			ans += " The provider has no source for the requested MR event. A timed recheck is registered for the deadline above."
+		}
 		if modelLed && park.Count > maxReparks {
 			left := max(0, 1+reparkLimitForPolicy(true)-park.Count)
 			if left > 0 {

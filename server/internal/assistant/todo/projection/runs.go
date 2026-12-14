@@ -2,6 +2,7 @@ package projection
 
 import (
 	"cmp"
+	"slices"
 	"strings"
 	"time"
 
@@ -198,6 +199,18 @@ func activeRuns(f *Facts, now time.Time) []run {
 			r.kind = runIdle
 		}
 		out = append(out, r)
+	}
+	if id := parkEvidenceInteractionID(f); id != "" && !slices.ContainsFunc(out, func(r run) bool {
+		return r.card != nil && r.card.ID == id
+	}) {
+		for i := range f.Interactions {
+			card := &f.Interactions[i]
+			if card.ID == id && !card.Delegating {
+				out = append(out, run{link: Agent{MachineID: card.MachineID, SessionID: card.SessionID, Title: f.Title},
+					s: &proto.Session{StateSince: card.CreatedAt, Asks: f.Supervision.Parked.Reason}, kind: runAsks, card: card})
+				break
+			}
+		}
 	}
 	return out
 }
