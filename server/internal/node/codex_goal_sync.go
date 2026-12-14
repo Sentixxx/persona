@@ -69,7 +69,7 @@ func (n *Node) codexGoalSync(ctx context.Context, p assistantwire.GoalSyncParams
 	state.reply = assistantwire.GoalSyncReply{Action: action}
 	if err != nil {
 		n.logf("session %s: Codex goal sync (%s) failed once for generation %s: %v", id, goalDirection(p.Waiting), generation, err)
-		state.reply = assistantwire.GoalSyncReply{Action: assistantwire.GoalSyncFailed, Error: err.Error()}
+		state.reply = assistantwire.GoalSyncReply{Action: assistantwire.GoalSyncFailed, Error: assistantwire.GoalSyncError(err.Error())}
 	}
 	if action == assistantwire.GoalSyncResumed {
 		n.saveCodexGoalPause(id, codexGoalPause{})

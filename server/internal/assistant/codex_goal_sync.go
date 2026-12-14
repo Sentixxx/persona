@@ -115,7 +115,7 @@ func (s *Service) syncCodexGoalsForTask(ctx context.Context, t Todo, reconnect .
 		err := s.nodeCall(callCtx, machine, assistantwire.NodeGoalSync, params, &reply)
 		cancel()
 		if err != nil {
-			reply = assistantwire.GoalSyncReply{Action: assistantwire.GoalSyncFailed, Error: err.Error()}
+			reply = assistantwire.GoalSyncReply{Action: assistantwire.GoalSyncFailed, Error: assistantwire.GoalSyncError(err.Error())}
 		}
 		s.goalSyncResult(ctx, t, ref, params.Generation, waiting, reply, err)
 	}
@@ -146,7 +146,7 @@ func (s *Service) goalSyncResult(ctx context.Context, t Todo, ref SessionRef, ge
 	if !failed {
 		return
 	}
-	detail := strings.TrimSpace(reply.Error)
+	detail := strings.TrimSpace(string(reply.Error))
 	if callErr != nil {
 		detail = callErr.Error()
 	}
