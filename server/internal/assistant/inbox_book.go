@@ -18,6 +18,7 @@ type inboxBook struct {
 	larkAccount           int              // lark.account (InboxConfig.LarkAccount); zero is primary account 1
 	mu                    sync.Mutex
 	items                 map[string]*InboxItem
+	taskLinkCache         inboxTaskLinkCache
 	once                  sync.Once
 	loadMu                sync.Mutex              // one load at a time
 	loaded                atomic.Bool             // what the database keeps was read: until then nothing is taken or written

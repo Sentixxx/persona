@@ -10,6 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/task/links/linksstore"
 	"github.com/nwverse/persona/server/internal/assistant/task/projection"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -39,6 +40,144 @@ func taskText(t Todo) string {
 	return t.PRURL + "\n" + strings.Join(t.PRs, "\n") + "\n" + t.Title + "\n" + t.Notes
 }
 
+type inboxTaskLinkFields struct {
+	source, title, preview, context, url, thread string
+}
+
+// inboxTaskLinkInputs holds the item fields that determine its parsed refs.
+type inboxTaskLinkInputs struct {
+	fields inboxTaskLinkFields
+	tags   []connectorwire.Tag
+}
+
+// newInboxTaskLinkInputs borrows tags for the lookup or match. The cache copies tags it retains.
+func newInboxTaskLinkInputs(source, title, preview, context, url, thread string, tags []connectorwire.Tag) inboxTaskLinkInputs {
+	return inboxTaskLinkInputs{
+		fields: inboxTaskLinkFields{source: source, title: title, preview: preview, context: context, url: url, thread: thread},
+		tags:   tags,
+	}
+}
+
+// inboxMatchItem is the Inbox item snapshot matched against inboxTaskIndex.
+type inboxMatchItem struct {
+	link, thread, pr string
+	repo             string
+	own              uint64
+	refs             []string
+}
+
+// newInboxMatchItem extracts the references inboxTaskIndex.match needs from an Inbox item.
+func newInboxMatchItem(text, repo string, own uint64, rawURL string) inboxMatchItem {
+	item := inboxMatchItem{repo: repo, own: own}
+	if rawURL != "" {
+		ref, kind := inboxLinkRef(rawURL)
+		item.link = ref
+		if kind == "pull_request" {
+			item.pr = ref
+		}
+	}
+	if repo != "" && own != 0 {
+		item.thread = githubRef(repo, own)
+	}
+	if item.pr == "" {
+		item.refs = inboxRefs(text, false)
+	}
+	return item
+}
+
+func inboxTaskLinkInputsOf(it *InboxItem) inboxTaskLinkInputs {
+	if connector := it.Connector; connector != nil {
+		return newInboxTaskLinkInputs(it.Source, it.Title, it.Preview, it.Context, connector.URL, connector.Thread, connector.Tags)
+	}
+	return newInboxTaskLinkInputs(it.Source, it.Title, it.Preview, it.Context, "", "", nil)
+}
+
+func (in inboxTaskLinkInputs) scope() (string, uint64) {
+	item := InboxItem{Source: in.fields.source, Connector: &InboxConnector{Thread: in.fields.thread, Tags: in.tags}}
+	if number := inboxItemNumber(&item); number != 0 {
+		return inboxScopeOf(&item).repo, number
+	}
+	return "", 0
+}
+
+func (in inboxTaskLinkInputs) parseMatch(repo string, number uint64) inboxMatchItem {
+	f := in.fields
+	return newInboxMatchItem(f.title+" "+f.preview+" "+f.context+" "+f.url, repo, number, f.url)
+}
+
+// inboxTaskLinkCache retains parsed item refs by ID while all their input fields compare equal.
+// Its zero value is ready to use. The caller's Inbox lock protects the cache and its entries.
+type inboxTaskLinkCache struct {
+	entries map[string]*inboxTaskLinkEntry
+}
+
+// inboxTaskLinkEntry lazily parses refs from its saved inputs.
+type inboxTaskLinkEntry struct {
+	inputs      inboxTaskLinkInputs
+	repo        string
+	number      uint64
+	match       inboxMatchItem
+	matchReady  bool
+	closes      []string
+	closesReady bool
+}
+
+// lookup returns the entry for these inputs, replacing it when any input differs.
+func (c *inboxTaskLinkCache) lookup(id string, inputs inboxTaskLinkInputs) *inboxTaskLinkEntry {
+	if entry := c.entries[id]; entry != nil && entry.inputs.fields == inputs.fields && slices.Equal(entry.inputs.tags, inputs.tags) {
+		inputs.tags = entry.inputs.tags
+		entry.inputs = inputs // Keep the current strings when an item was decoded again with equal text.
+		return entry
+	}
+	inputs.tags = slices.Clone(inputs.tags)
+	entry := &inboxTaskLinkEntry{inputs: inputs}
+	entry.repo, entry.number = entry.inputs.scope()
+	if c.entries == nil {
+		c.entries = make(map[string]*inboxTaskLinkEntry)
+	}
+	c.entries[id] = entry
+	return entry
+}
+
+// prune forgets refs for items that are no longer in the Inbox.
+func (c *inboxTaskLinkCache) prune(exists func(id string) bool) {
+	for id := range c.entries {
+		if !exists(id) {
+			delete(c.entries, id)
+		}
+	}
+}
+
+// matchItem returns the parsed item refs for matching against the current task index.
+func (e *inboxTaskLinkEntry) matchItem() inboxMatchItem {
+	if !e.matchReady {
+		e.match = e.inputs.parseMatch(e.repo, e.number)
+		e.matchReady = true
+	}
+	return e.match
+}
+
+func (e *inboxTaskLinkEntry) closingIssues() []string {
+	if !e.closesReady {
+		f := e.inputs.fields
+		e.closes = projection.InboxClosesRefs(f.title+"\n"+f.preview+"\n"+f.context, e.repo, e.number)
+		e.closesReady = true
+	}
+	return e.closes
+}
+
+// addClosingIssues adds this PR's claims to the caller's current closes index.
+func (e *inboxTaskLinkEntry) addClosingIssues(closes map[string][]uint64) {
+	if e.number == 0 {
+		return
+	}
+	for _, ref := range e.closingIssues() {
+		if !slices.Contains(closes[ref], e.number) {
+			closes[ref] = append(closes[ref], e.number)
+		}
+	}
+}
+
 // inboxTaskIndex finds the open tasks an item's refs name (#5578, #6507).
 type inboxTaskIndex struct {
 	bound      map[string][]string        // canonical ref → open tasks with an authoritative link
@@ -46,6 +185,13 @@ type inboxTaskIndex struct {
 	byRef      map[string][]string        // issue ref → open tasks naming it in legacy title/notes
 	bare       map[uint64][]Todo          // #N → open tasks naming it bare
 	references map[string]map[string]bool // task ID → refs excluded from routing to it
+}
+
+func newInboxTaskIndex() *inboxTaskIndex {
+	return &inboxTaskIndex{
+		bound: map[string][]string{}, stagePRs: map[string][]string{}, byRef: map[string][]string{}, bare: map[uint64][]Todo{},
+		references: map[string]map[string]bool{},
+	}
 }
 
 func (x *inboxTaskIndex) addReferences(id string, rows []repository.TaskRepository) {
@@ -144,16 +290,8 @@ func (x *inboxTaskIndex) itemIsReference(id, link, thread string) bool {
 
 // match finds the one open task the item names. Saved links take precedence over legacy fields. When an issue
 // has no direct match, its repository's closing PRs can link it too.
-func (x *inboxTaskIndex) match(it *InboxItem, closes map[string][]uint64) string {
-	text := it.Title + " " + it.Preview + " " + it.Context
-	if it.Connector != nil {
-		text += " " + it.Connector.URL
-	}
-	repo, own := "", inboxItemNumber(it)
-	if own != 0 {
-		repo = inboxScopeOf(it).repo
-	}
-	link, thread := inboxItemRefs(it, repo, own)
+func (x *inboxTaskIndex) match(item inboxMatchItem, closes map[string][]uint64) string {
+	link, thread := item.link, item.thread
 	bound, legacy := map[string]bool{}, map[string]bool{}
 	note := func(ref, repo string, n uint64, deliveryOnly bool) {
 		for _, id := range x.bound[ref] {
@@ -171,17 +309,17 @@ func (x *inboxTaskIndex) match(it *InboxItem, closes map[string][]uint64) string
 			}
 		}
 	}
-	if pr := inboxItemPR(it); pr != "" {
-		note(pr, "", 0, true)
+	if item.pr != "" {
+		note(item.pr, "", 0, true)
 	} else {
-		for _, ref := range inboxRefs(text, false) {
+		for _, ref := range item.refs {
 			note(ref, "", 0, false)
 		}
 		if thread != "" {
-			note(thread, repo, own, false)
+			note(thread, item.repo, item.own, false)
 			if len(bound) == 0 && len(legacy) == 0 {
 				for _, pr := range closes[thread] {
-					note(githubRef(repo, pr), "", 0, true)
+					note(githubRef(item.repo, pr), "", 0, true)
 				}
 			}
 		}
@@ -199,15 +337,17 @@ func (x *inboxTaskIndex) match(it *InboxItem, closes map[string][]uint64) string
 	return ""
 }
 
-// inboxClosesIndex reads, off the GitHub pull request items the Inbox holds (open or done), which issues of their
+// inboxClosesIndexLocked reads, off the GitHub pull request items the Inbox holds (open or done), which issues of their
 // repository each says it closes: issue ref → pull request numbers. Under b.mu.
-func inboxClosesIndex(items map[string]*InboxItem, excluded func(*InboxItem) bool) map[string][]uint64 {
-	return projection.InboxClosingPRIndex(items, func(it *InboxItem) (string, string, uint64, bool) {
-		if excluded != nil && excluded(it) || it.Connector == nil || !strings.Contains(it.Connector.URL, "/pull/") {
-			return "", "", 0, false
+func (b *inboxBook) inboxClosesIndexLocked(excluded func(*InboxItem) bool) map[string][]uint64 {
+	out := map[string][]uint64{}
+	for _, it := range b.items {
+		if it.Connector == nil || !strings.Contains(it.Connector.URL, "/pull/") || excluded != nil && excluded(it) {
+			continue
 		}
-		return it.Title + "\n" + it.Preview + "\n" + it.Context, inboxScopeOf(it).repo, inboxItemNumber(it), true
-	})
+		b.taskLinkCache.lookup(it.ID, inboxTaskLinkInputsOf(it)).addClosingIssues(out)
+	}
+	return out
 }
 
 // linkInboxTaskURLs runs before the AI twin's switch: URL matches need neither triage nor a model, but remain
@@ -237,10 +377,7 @@ func (s *Service) linkInboxTaskURLs(ctx context.Context) {
 			providerAllowed[src] = s.inboxVisibilityProviderAllowed(visCfg, src)
 		}
 	}
-	idx := &inboxTaskIndex{
-		bound: map[string][]string{}, stagePRs: map[string][]string{}, byRef: map[string][]string{}, bare: map[uint64][]Todo{},
-		references: map[string]map[string]bool{},
-	}
+	idx := newInboxTaskIndex()
 	taskURLs := map[string][]string{}
 	acceptedPRs := map[string]Todo{}
 	followAcceptedPRs := s.inboxSignalsOn(ctx)
@@ -317,10 +454,12 @@ func (s *Service) linkInboxTaskURLs(ctx context.Context) {
 	itemURLs := map[string][]string{}
 	legacyRefs := map[string]string{}
 	b.mu.Lock()
-	closes := inboxClosesIndex(b.items, itemVisibilityExcludedLocked)
+	b.taskLinkCache.prune(func(id string) bool { return b.items[id] != nil })
+	closes := b.inboxClosesIndexLocked(itemVisibilityExcludedLocked)
 	for _, it := range b.items {
 		if it.open() && !itemVisibilityExcludedLocked(it) && !it.externallyRouted() && inboxTaskLinkEligible(it) {
-			legacyRefs[it.ID] = idx.match(it, closes)
+			entry := b.taskLinkCache.lookup(it.ID, inboxTaskLinkInputsOf(it))
+			legacyRefs[it.ID] = idx.match(entry.matchItem(), closes)
 			itemURLs[it.ID] = []string{it.Title, it.Preview, it.Context}
 			if it.Connector != nil {
 				itemURLs[it.ID] = append(itemURLs[it.ID], it.Connector.URL)
