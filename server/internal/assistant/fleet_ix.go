@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/cardreceipt"
 	"github.com/nwverse/persona/server/internal/assistant/codexq"
 	"github.com/nwverse/persona/server/internal/assistant/readonly"
+	"github.com/nwverse/persona/server/internal/assistant/screencard"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/db"
@@ -26,6 +27,7 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/screen"
 )
 
 // The interactions (docs/protocol/protocol.md "Interactions"): the cards the user answers on the phone — a hook's permission, question
@@ -957,6 +959,11 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 		ix = p.ix
 	}
 	handed := p.handedToOwner
+	native := screencard.NativePermission(ix)
+	var screenRows map[string]*proto.Session
+	if native {
+		screenRows = screencard.SessionIndex(s.nodeSessions(ix.MachineID))
+	}
 	var replaced *pending
 	var dropped []*pending
 	for {
@@ -996,13 +1003,15 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 			<-attempt.done
 			continue
 		}
-		// A screen interaction for the same session was a premature guess; the hook knows better.
-		// Tell the app now: the wait below can last until the hook times out.
 		dropped = nil
 		m := s.ixMapLocked()
-		for id, old := range m {
-			if old.ix.Kind == proto.IxScreen && old.ix.MachineID == ix.MachineID && old.ix.SessionID == ix.SessionID {
-				delete(m, id)
+		for _, old := range m {
+			if old.ix.Kind != proto.IxScreen || old.ix.MachineID != ix.MachineID {
+				continue
+			}
+			if !native && old.ix.SessionID == ix.SessionID || native &&
+				screencard.CoversApproval(ix, old.ix, screen.NativeCodexApproval(old.ix.Screen), screenRows) {
+				s.removeScreenLocked(old)
 				dropped = append(dropped, old)
 			}
 		}
@@ -1015,8 +1024,7 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 		s.finishPrepared(replaced, "cancelled")
 	}
 	for _, old := range dropped { // as a Codex card withdraws a screen card
-		s.recordEndBy(old.ix.ID, "cancelled", db.EndedByCleared, nil)
-		s.finished(old)
+		s.finishScreen(old)
 	}
 	if handed {
 		s.show(ix)

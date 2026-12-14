@@ -47,6 +47,7 @@ type cardNode struct {
 	err       error
 	screen    string
 	dialogRev *string
+	owned     bool
 	keysErr   error // what session.keys answers
 }
 
@@ -76,7 +77,7 @@ func newCardFleet(t *testing.T, store bool) (*fleetTest, *cardNode) {
 			if c.screen == "node-error" {
 				return nil, errNode
 			}
-			res := map[string]any{"text": c.screen}
+			res := map[string]any{"text": c.screen, "codex_approval_owned": c.owned}
 			if c.dialogRev != nil {
 				if *c.dialogRev != "" {
 					res["dialog_rev"] = *c.dialogRev
@@ -783,6 +784,77 @@ func TestNoScreenCardWithoutATerminal(t *testing.T) {
 	got, _ := waitCards(ft.s, 1, 5*time.Second)
 	if len(got) != 1 || got["scr_mac_s1_"+screen.ParseDialog(pickModel).Rev] != proto.IxScreen {
 		t.Fatalf("want one screen card, for the terminal session: %v", got)
+	}
+}
+
+func TestCodexNativeApprovalOwnsItsScreen(t *testing.T) {
+	for _, source := range []string{"root", "child"} {
+		t.Run(source, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ft, node := newCardFleet(t, false)
+				s := ft.s
+				text, err := os.ReadFile("../screen/testdata/codex-0.163.0-exec-approval-120.txt")
+				if err != nil {
+					t.Fatal(err)
+				}
+				node.setScreen(string(text))
+				root := proto.Session{SessionID: "root", Agent: "codex", PaneID: "pane", Status: proto.StatusBlocked}
+				child := proto.Session{SessionID: "child", Agent: "codex", ParentSessionID: root.SessionID, Status: proto.StatusBlocked,
+					SourceKind: "codex_app_server"}
+				rows := []proto.Session{root, child}
+				ft.d.setSessions("mac", rows)
+				s.createScreenInteraction("mac", root)
+				screenID := onlyCard(t, s)
+				ix := proto.Interaction{ID: "codex-example", MachineID: "mac", SessionID: source, Agent: "codex",
+					Kind: proto.IxPermission, ToolName: "Bash", Summary: screen.NativeCodexApproval(string(text)).Command,
+					ExpiresAt: time.Now().Add(time.Minute)}
+				ready, done := make(chan struct{}), make(chan proto.Resolution, 1)
+				go func() {
+					r, err := s.waitInteractionReady(t.Context(), ix, nil, ready)
+					if err != nil {
+						t.Error(err)
+					}
+					done <- r
+				}()
+				<-ready
+				s.createScreenInteraction("mac", root)
+				if got := onlyCard(t, s); got != ix.ID {
+					t.Fatalf("want only native approval, got %s (screen %s)", got, screenID)
+				}
+				yes := true
+				if err := s.resolve(ix.ID, proto.Resolution{Allow: &yes}); err != nil {
+					t.Fatal(err)
+				}
+				if r := <-done; r.Allow == nil || !*r.Allow {
+					t.Fatalf("native approval returned %+v", r)
+				}
+				if source == "child" {
+					// A capture by an older node may already have left a screen card.
+					s.createScreenInteraction("mac", root)
+					onlyCard(t, s)
+					rows[1].Status = proto.StatusDone
+					ft.d.setSessions("mac", rows)
+				}
+				node.mu.Lock()
+				node.owned = true
+				node.mu.Unlock()
+				s.syncScreenInteractions("mac", rows)
+				elapse(2 * screenCardWait(root, false))
+				if got := pendingIDs(s); len(got) != 0 {
+					t.Fatalf("settled approval replayed while the pane was still blocked: %v", got)
+				}
+				node.mu.Lock()
+				node.owned = false
+				node.screen = dialogScreen
+				node.mu.Unlock()
+				s.syncScreenInteractions("mac", rows)
+				elapse(2 * screenCardWait(root, false))
+				if err := s.resolve(onlyCard(t, s), proto.Resolution{Option: "1"}); err != nil {
+					t.Fatalf("independent terminal dialog could not be answered: %v", err)
+				}
+				elapse(screenRecheckFor + screenRecheck)
+			})
+		})
 	}
 }
 

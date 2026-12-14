@@ -33,6 +33,8 @@ const (
 // answer is checked (node): the revision covers what the window shows.
 const DialogLines = 40
 
+const DialogPaneLines = 400
+
 var numberedRE = lazyre.New(`^(\s*)(?:([❯›>])\s*)?(\d)\.\s+(\S.*)$`)
 
 // cursorRE is the selected row of an unnumbered list: `❯ No, exit`.

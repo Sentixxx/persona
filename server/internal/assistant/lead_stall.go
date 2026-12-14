@@ -106,7 +106,7 @@ func (s *Service) leadStallStillDue(ctx context.Context, t Todo, c proto.Session
 func (s *Service) probeLeadScreen(ctx context.Context, c proto.Session) agentevent.Probe {
 	sctx, cancel := context.WithTimeout(ctx, leadScreenWait)
 	defer cancel()
-	text, _, err := s.screenDialog(sctx, c.MachineID, c.SessionID)
+	text, _, _, err := s.screenDialog(sctx, c.MachineID, c.SessionID)
 	hash := ""
 	if err == nil {
 		hash = agentevent.ScreenHash(text)
