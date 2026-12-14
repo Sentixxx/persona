@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/runtimepkg"
 	"github.com/nwverse/persona/server/internal/sessionhost"
 )
 
@@ -66,6 +68,45 @@ func agyCompanionTestDir(t *testing.T) string {
 		_ = os.RemoveAll(dir)
 	})
 	return dir
+}
+
+func TestPackagedAgyCompanionLogsDialFailure(t *testing.T) {
+	t.Setenv(runtimepkg.OverrideEnv, "")
+	pkg, err := runtimepkg.Load(agyPackage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pkg == nil {
+		t.Skip("run go generate ./internal/runtimepkg to embed the companion")
+	}
+	js, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required to run the packaged companion")
+	}
+	t.Setenv("PERSONA_NODEJS", js)
+	home := shortHome(t)
+	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", filepath.Join(home, "agy"))
+	data := agyCompanionTestDir(t)
+	socket := filepath.Join(data, "runtime.sock")
+	host := NewRuntimeHost("test", socket)
+	companion, err := host.launchAgyCompanion(t.Context(), filepath.Join(home, "unused-agy"), "builtin-agy-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { companion.stop(data) })
+	name := "runner-" + companion.runner.conv + ".log"
+	logPath := filepath.Join(data, "logs", name)
+	want := "persona-agy: persona: dial " + socket + " failed: ENOENT"
+	waitFor(t, "the packaged companion's dial diagnostic in "+name, func() bool {
+		out, _ := os.ReadFile(logPath)
+		select {
+		case <-companion.runner.done:
+			t.Fatalf("companion exited before logging its dial failure: %s", out)
+		default:
+		}
+		return strings.Contains(string(out), want)
+	})
+	t.Logf("%s contains the missing runtime socket path and ENOENT", name)
 }
 
 func TestRunnerRuntimeOfCoversExternalAdapters(t *testing.T) {
@@ -336,6 +377,7 @@ func TestAgyCompanionOutlivesTheNodeProcessAndIsTakenOver(t *testing.T) {
 	})
 	next := NewRuntimeHost("test", filepath.Join(dir, "runtime.sock"))
 	next.autoCompanions = true
+	next.socket = next.runtimeSocket(t.Context(), nil)
 	next.setAgyBridge(true)
 	defer next.setAgyBridge(false)
 	next.agy.mu.Lock()
@@ -369,6 +411,11 @@ func TestAgyCompanionOutlivesTheNodeProcessAndIsTakenOver(t *testing.T) {
 	next.agy.mu.Unlock()
 	if gotInstance != instance || gotPID != e.ChildPID || gotExpected != "" {
 		t.Fatalf("supervising %q pid %d expected %q", gotInstance, gotPID, gotExpected)
+	}
+	select {
+	case <-next.socket.wake:
+	case <-time.After(companionHelloGrace + 2*time.Second):
+		t.Fatal("the adopted companion did not request a socket check while waiting for hello")
 	}
 	if got := starts(marks); !slices.Equal(got, []string{"start"}) {
 		t.Fatalf("the take over restarted the companion: %v", got)
