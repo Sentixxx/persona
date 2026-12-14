@@ -77,6 +77,7 @@ type bgWatch struct {
 	busyAt    map[string]time.Time // session id → the latest look its background commands used CPU at, or first seen
 	missingAt map[string]time.Time // session id → the first of the looks in a row that found none of its shells
 	ps        func() map[int]psRow // a variable for tests
+	agyIdle   map[int]agyIdleObservation
 }
 
 // setBackgroundWait says whether s, whose turn has ended, only waits on its background commands, and since when its
@@ -219,7 +220,12 @@ func waitableTasks(tasks []proto.BackgroundTask) bool {
 func (w *bgWatch) look(session string, claudes func() []claudeProc) (now, prev map[int]psRow, window time.Duration, pid int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if t := time.Now(); w.now == nil || t.Sub(w.at) >= bgWaitEvery {
+	w.refreshLocked(time.Now(), claudes)
+	return w.now, w.prev, w.window, w.claudes[session]
+}
+
+func (w *bgWatch) refreshLocked(t time.Time, claudes func() []claudeProc) {
+	if w.now == nil || t.Sub(w.at) >= bgWaitEvery {
 		take := w.ps
 		if take == nil {
 			take = psTable
@@ -245,8 +251,12 @@ func (w *bgWatch) look(session string, claudes func() []claudeProc) (now, prev m
 				delete(w.missingAt, id)
 			}
 		}
+		for pid, seen := range w.agyIdle {
+			if _, live := w.now[pid]; !live || t.Sub(seen.at) > 3*bgWaitEvery {
+				delete(w.agyIdle, pid)
+			}
+		}
 	}
-	return w.now, w.prev, w.window, w.claudes[session]
 }
 
 // psTable is every process (ps -axo …); nil where there is no ps (Windows) or it fails.
