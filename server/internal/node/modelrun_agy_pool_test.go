@@ -772,6 +772,7 @@ func setupFakeAgyWarm(t *testing.T, extraEnv map[string]string) *fakeAgyWarmFixt
 		}
 	}
 	t.Setenv("HOME", home)
+	clearPersonaHome(t)
 	t.Setenv("SHELL", sh)
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	withShellLaunchers(t)
@@ -1749,13 +1750,12 @@ func TestModelRunAgyWarmInvalidationTTLRotationAndServeClose(t *testing.T) {
 	})
 
 	t.Run("Node.Serve exit closes warm pool cleanly", func(t *testing.T) {
-		fx := setupFakeAgyWarm(t, nil)
-		n, err := New(fx.node.dir)
+		_ = setupFakeAgyWarm(t, nil)
+		n, err := New("test")
 		if err != nil {
 			t.Fatal(err)
 		}
 		n.logger = log.New(io.Discard, "", 0)
-		n.home = fx.home
 
 		pr, pw := io.Pipe()
 		serveDone := make(chan error, 1)

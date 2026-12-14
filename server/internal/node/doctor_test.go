@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/extension/sandbox"
 	"github.com/nwverse/persona/server/internal/herdr"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 )
 
@@ -291,6 +292,35 @@ func TestDoctorSockets(t *testing.T) {
 		t.Errorf("detail %q", doctorCheckNamed(t, rep, "node.sock").Detail)
 	}
 	wantStatus(t, rep, "runtime.sock", DoctorWarn, "") // optional: no runtime may be wanted
+}
+
+func TestDoctorStaleSocketHintMentionsSelfHeal(t *testing.T) {
+	e := newDoctorEnv(t)
+	for _, path := range []string{e.opts.NodeSock, e.opts.RuntimeSock} {
+		ln, err := net.Listen("unix", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln.(*net.UnixListener).SetUnlinkOnClose(false)
+		_ = ln.Close()
+	}
+	for _, tc := range []struct {
+		lang string
+		want string
+	}{
+		{"en", "15 seconds"},
+		{"zh-Hans", "15 秒"},
+		{"ja", "15 秒"},
+	} {
+		nodeCheck := checkNodeSocketIn(context.Background(), e.opts.NodeSock, i18n.Lang(tc.lang))
+		rtCheck := checkRuntimeSocketIn(context.Background(), e.opts.RuntimeSock, i18n.Lang(tc.lang))
+		if nodeCheck.Status != DoctorFail || !strings.Contains(nodeCheck.Hint, tc.want) {
+			t.Errorf("lang=%s node.sock = %+v, want hint containing %q", tc.lang, nodeCheck, tc.want)
+		}
+		if rtCheck.Status != DoctorFail || !strings.Contains(rtCheck.Hint, tc.want) {
+			t.Errorf("lang=%s runtime.sock = %+v, want hint containing %q", tc.lang, rtCheck, tc.want)
+		}
+	}
 }
 
 // ping changes nothing and says which program, build, executable and process answer (persona-link node switch waits for

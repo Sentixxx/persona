@@ -180,7 +180,7 @@
   "sandbox_with_recent": "{detail}｜最近：{items}",
   "session_routes_found": "複数ルートのセッション: {count} 件（先頭: {first}）",
   "socket_missing": "存在しません",
-  "socket_stale_hint": "終了した古い Persona のプロセスが残したファイルの可能性があります。このコンピューターの Persona を再起動してください",
+  "socket_stale_hint": "実行中の Persona ノードは、無効になったり置き換えられたりした socket を約 15 秒以内に自動で再作成します。少し待ってから再確認してください。解決しない場合は、終了した古い Persona プロセスが残したファイルか別プロセスがパスを占有している可能性があるため、このコンピューターの Persona を再起動してください",
   "summary": "合計{total}件：正常{ok}件、注意{warn}件、問題{fail}件",
   "title": "ノードの自己診断（{dir}）",
   "agy_hooks_installed": "PersonaのAntigravity CLIフックはインストール済みです",

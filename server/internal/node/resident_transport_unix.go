@@ -3,8 +3,10 @@
 package node
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"strconv"
 	"strings"
@@ -47,6 +49,7 @@ type preparedSocket struct {
 
 type ResidentFiles struct {
 	listener, lock *os.File
+	attachBinding  *socketBinding
 	owner          *socketOwner
 	withIdentity   bool
 	sockets        [2]preparedSocket
@@ -160,9 +163,25 @@ func inheritedResidentTransport(path string) (*ResidentTransport, bool, error) {
 	// SealInherited normally did this already. Keep it explicit for direct callers and tests.
 	syscall.CloseOnExec(lockFD)
 	ul.SetUnlinkOnClose(false)
-	t := newResidentTransport(path, ul, lock)
+	binding, err := socketEntry(path)
+	if err != nil {
+		_ = ul.Close()
+		_ = lock.Close()
+		return nil, true, err
+	}
+	t := newResidentTransport(&socketBinding{path: path, ln: ul, boundFileInfo: binding}, lock)
 	t.sockets.inheritedSockets(sockets, listenerFD, lockFD)
 	return t, true, nil
+}
+
+func (o *socketOwner) attachForExecLocked(stage string) (*socketBinding, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), socketLockWait)
+	defer cancel()
+	binding, err := o.repairAttachLocked(ctx, log.Printf)
+	if err != nil {
+		return nil, fmt.Errorf("repair attach socket %s %s: %w", o.attach.path, stage, err)
+	}
+	return binding, nil
 }
 
 // PrepareExec duplicates the attach listener and run lock, and each requested
@@ -172,7 +191,11 @@ func (t *ResidentTransport) PrepareExec(check nodeupdate.Check) (*ResidentFiles,
 	o := t.sockets
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	listener, err := t.Listener.(*osproc.UnixListener).File()
+	attachBinding, err := o.attachForExecLocked("before exec")
+	if err != nil {
+		return nil, err
+	}
+	listener, err := attachBinding.ln.File()
 	if err != nil {
 		return nil, err
 	}
@@ -181,7 +204,7 @@ func (t *ResidentTransport) PrepareExec(check nodeupdate.Check) (*ResidentFiles,
 		_ = listener.Close()
 		return nil, err
 	}
-	files := &ResidentFiles{listener: listener, lock: os.NewFile(uintptr(fd), "resident-lock"), owner: o, withIdentity: check.SocketHandoverIdentity}
+	files := &ResidentFiles{listener: listener, lock: os.NewFile(uintptr(fd), "resident-lock"), attachBinding: attachBinding, owner: o, withIdentity: check.SocketHandoverIdentity}
 	if check.SocketHandover {
 		for i, path := range handedSocketPaths() {
 			k := o.kept[path]
@@ -233,11 +256,25 @@ func (f *ResidentFiles) handoverEnv(env []string, fds [4]int) []string {
 func (f *ResidentFiles) Exec(path string, args, env []string) error {
 	f.owner.mu.Lock()
 	defer f.owner.mu.Unlock()
+	binding, err := f.owner.attachForExecLocked("at exec")
+	if err != nil {
+		return err
+	}
+	attachFile := f.listener
+	if binding != f.attachBinding {
+		attachFile, err = binding.ln.File()
+		if err != nil {
+			return err
+		}
+		defer attachFile.Close()
+	}
+	f.owner.attach.accept.Lock()
+	defer f.owner.attach.accept.Unlock()
 	// Fd puts every copy in blocking mode. Quiesce first so Darwin's Accept
 	// cannot block past its deadline, and leave the backlog for the new image.
 	release := f.owner.quiesceKept()
 	defer release()
-	files := [4]*os.File{f.listener, f.lock}
+	files := [4]*os.File{attachFile, f.lock}
 	for i, s := range f.sockets {
 		// The announcement and drain ran after PrepareExec. Drop this slot
 		// if that generation or its directory entry has since changed.

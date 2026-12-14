@@ -160,6 +160,15 @@ func AttachWithTransport(ctx context.Context, newNode func() (*Node, error), ext
 	}()
 	logger := log.New(os.Stderr, "node: ", log.LstdFlags|log.Lmsgprefix)
 	logf := logger.Printf
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		transport.sockets.watchAttach(ctx, logf)
+	}()
+	defer func() {
+		cancel()
+		<-watchDone
+	}()
 	if runtimes != nil {
 		w := runtimes.runtimeSocket(ctx, transport.sockets)
 		if err := w.check(0); err != nil {

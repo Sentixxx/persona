@@ -372,7 +372,7 @@ func (p residentHandoverPlan) run(ctx context.Context, reason, updateID string) 
 		if files, err = prepareExecFn(*check); err != nil {
 			p.reload.Resume()
 			abortKeepCurrent(err)
-			p.logger.Printf("resident reload: cannot retain the attach listener; keeping the current node")
+			p.logger.Printf("resident reload: cannot retain the attach listener; keeping the current node: %v", err)
 			return nil, false, false
 		}
 	}

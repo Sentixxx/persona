@@ -140,6 +140,17 @@ func stageCommittedUpdate(t *testing.T, m *nodeupdate.Manager, nextData []byte) 
 	return begin.ID
 }
 
+type syncLogWriter struct {
+	mu *sync.Mutex
+	b  *strings.Builder
+}
+
+func (w *syncLogWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.Write(p)
+}
+
 func TestResidentRefusedHandoverRollsBackWithoutSIGKILL(t *testing.T) {
 	oldBin, nextBin := handoverFixtures(t)
 	nextData, err := os.ReadFile(nextBin)
@@ -153,6 +164,7 @@ func TestResidentRefusedHandoverRollsBackWithoutSIGKILL(t *testing.T) {
 		wantStop       bool
 		wantEvent      bool
 		wantReasonPart string
+		wantLogPart    string
 		setupPlan      func(t *testing.T, ctx context.Context, cancel context.CancelFunc, p *residentHandoverPlan, hangBarrier chan struct{})
 	}{
 		{
@@ -183,6 +195,7 @@ func TestResidentRefusedHandoverRollsBackWithoutSIGKILL(t *testing.T) {
 			name:           "prepare-exec-fails",
 			wantEvent:      true,
 			wantReasonPart: "prepare exec boom",
+			wantLogPart:    "resident reload: cannot retain the attach listener; keeping the current node: prepare exec boom",
 			setupPlan: func(_ *testing.T, _ context.Context, _ context.CancelFunc, p *residentHandoverPlan, _ chan struct{}) {
 				p.preflight = func(context.Context, *log.Logger, string, string) (*nodeupdate.Check, error) {
 					return &nodeupdate.Check{Version: "next", OS: runtime.GOOS, Arch: runtime.GOARCH, ResidentHandover: true}, nil
@@ -248,8 +261,9 @@ func TestResidentRefusedHandoverRollsBackWithoutSIGKILL(t *testing.T) {
 			defer cancel()
 
 			reload := &node.ResidentReload{}
+			var logMu sync.Mutex
 			var logs strings.Builder
-			logger := log.New(&logs, "", 0)
+			logger := log.New(&syncLogWriter{mu: &logMu, b: &logs}, "", 0)
 			reload.SetLogger(logger)
 
 			restartTriggered := make(chan string, 1)
@@ -370,6 +384,14 @@ func TestResidentRefusedHandoverRollsBackWithoutSIGKILL(t *testing.T) {
 			}
 			waitWatchExited(t, watchPID)
 
+			if tc.wantLogPart != "" {
+				logMu.Lock()
+				gotLogs := logs.String()
+				logMu.Unlock()
+				if !strings.Contains(gotLogs, tc.wantLogPart) {
+					t.Fatalf("logs = %q, want substring %q", gotLogs, tc.wantLogPart)
+				}
+			}
 			if tc.wantEvent {
 				select {
 				case got := <-failures:

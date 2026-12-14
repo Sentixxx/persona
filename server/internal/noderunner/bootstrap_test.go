@@ -14,8 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/noderunner/runnerproto"
 	"github.com/nwverse/persona/server/internal/osproc"
+	"github.com/nwverse/persona/server/internal/testhome"
 )
 
 func TestMain(m *testing.M) {
@@ -29,7 +31,14 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	os.Exit(testhome.Main(m.Run))
+}
+
+func TestTestsRunInAThrowAwayHome(t *testing.T) {
+	current, legacy := compat.EnvNames("PERSONA_HOME")
+	if !testhome.Active() || os.Getenv(current) != "" || os.Getenv(legacy) != "" {
+		t.Fatalf("not isolated: active %v, %s=%q, %s=%q", testhome.Active(), current, os.Getenv(current), legacy, os.Getenv(legacy))
+	}
 }
 
 func runBootstrapTestHelper(args []string) {

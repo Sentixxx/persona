@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/link"
 	"github.com/nwverse/persona/server/internal/node"
 	"github.com/nwverse/persona/server/internal/nodeupdate"
@@ -44,7 +45,9 @@ func shortResidentHome(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(home) })
 	t.Setenv("HOME", home)
-	t.Setenv("PERSONA_HOME", filepath.Join(home, ".persona"))
+	current, legacy := compat.EnvNames("PERSONA_HOME")
+	t.Setenv(current, filepath.Join(home, ".persona"))
+	t.Setenv(legacy, "")
 }
 
 func TestResidentPreflightRejectsLegacyBeforeClosingAttach(t *testing.T) {

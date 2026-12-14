@@ -29,6 +29,15 @@ type socketOwner struct {
 	lock     *os.File
 	closed   bool
 	kept     map[string]*keptSocket // Unix residents retain listeners across views and exec
+	attach   *keptSocket
+	interval time.Duration
+}
+
+func (o *socketOwner) checkInterval() time.Duration {
+	if o.interval > 0 {
+		return o.interval
+	}
+	return socketCheckEvery
 }
 
 func lockSocketRun(ctx context.Context, path string, wait time.Duration) (*os.File, error) {
@@ -77,6 +86,16 @@ type socketBinding struct {
 	path          string
 	ln            *osproc.UnixListener
 	boundFileInfo os.FileInfo
+	replaced      bool
+}
+
+func (b *socketBinding) logRepair(logf func(string, ...any)) {
+	reason := "vanished"
+	if b.replaced {
+		reason = "replaced by one nothing answers on"
+	}
+	logf("socket %s %s, re-creating", b.path, reason)
+	logf("recovered socket listener at %s", b.path)
 }
 
 type socketView struct {
@@ -176,7 +195,7 @@ func bindSocket(ctx context.Context, path string, observed os.FileInfo, hook boo
 		_ = ln.Close()
 		return nil, fmt.Errorf("recording binding at %s: %w", path, err)
 	}
-	b := &socketBinding{path: path, ln: ln, boundFileInfo: fi}
+	b := &socketBinding{path: path, ln: ln, boundFileInfo: fi, replaced: observed != nil}
 	err = os.Chmod(path, 0o600)
 	if err == nil && hook {
 		err = verifyNodeSocketDACL(path)
@@ -314,8 +333,9 @@ func (w *socketWatch) run(serve func(*socketView)) {
 			_ = w.view.Close()
 		}
 	}()
-	tick := time.NewTicker(socketCheckEvery)
+	tick := time.NewTicker(w.owner.checkInterval())
 	defer tick.Stop()
+	var lastErr string
 	for {
 		select {
 		case <-w.ctx.Done():
@@ -334,12 +354,20 @@ func (w *socketWatch) run(serve func(*socketView)) {
 		}
 		previous := w.view
 		if err := w.check(0); err != nil {
-			if w.ctx.Err() == nil {
+			if w.ctx.Err() == nil && lastErr != err.Error() {
+				lastErr = err.Error()
 				w.logf("check socket %s: %v", w.path, err)
 			}
-		} else if w.view != previous {
+			continue
+		}
+		lastErr = ""
+		if w.view != previous {
 			serve(w.view)
-			w.logf("recovered socket listener at %s", w.path)
+			if previous != nil {
+				w.view.logRepair(w.logf)
+			} else {
+				w.logf("listening on %s", w.path)
+			}
 		}
 	}
 }

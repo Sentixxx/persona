@@ -29,6 +29,7 @@ type socketExecProcess struct {
 	cmd    *exec.Cmd
 	input  io.WriteCloser
 	output *bufio.Scanner
+	stderr *syncLogBuffer
 }
 
 func startSocketExec(t *testing.T, version string) *socketExecProcess {
@@ -40,7 +41,8 @@ func startSocketExec(t *testing.T, version string) *socketExecProcess {
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	cmd := exec.CommandContext(ctx, self, "-test.run=^TestSocketExecChild$")
 	cmd.Env = append(os.Environ(), "PERSONA_TEST_SOCKET_EXEC="+version)
-	cmd.Stderr = os.Stderr
+	stderr := &syncLogBuffer{}
+	cmd.Stderr = io.MultiWriter(os.Stderr, stderr)
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		cancel()
@@ -55,7 +57,7 @@ func startSocketExec(t *testing.T, version string) *socketExecProcess {
 		cancel()
 		t.Fatal(err)
 	}
-	p := &socketExecProcess{t: t, cmd: cmd, input: input, output: bufio.NewScanner(output)}
+	p := &socketExecProcess{t: t, cmd: cmd, input: input, output: bufio.NewScanner(output), stderr: stderr}
 	t.Cleanup(func() {
 		cancel()
 		if p.cmd != nil {
@@ -250,6 +252,47 @@ func TestSocketExecMixedVersions(t *testing.T) {
 	p.finish()
 }
 
+// TestSocketExecRepairsReplacedAttachSocket verifies that replacing node-attach.sock with a dead
+// socket either before PrepareExec or between PrepareExec and Exec does not hand a detached
+// descriptor into the replacement image: PrepareExec and Exec rebind node-attach.sock so the new
+// image accepts clients on the live path.
+func TestSocketExecRepairsReplacedAttachSocket(t *testing.T) {
+	shortHome(t)
+	p := startSocketExec(t, "first")
+	attachPath := AttachSocketPath()
+
+	// Replaced before PrepareExec: PrepareExec repairs node-attach.sock before duping it.
+	repairLine := fmt.Sprintf("socket %s replaced by one nothing answers on, re-creating", attachPath)
+	staleBefore := replaceWithDeadSocket(t, attachPath)
+	p.send("prepare identity")
+	p.expect("prepared true true")
+	if os.SameFile(staleBefore, socketFile(t, attachPath)) {
+		t.Fatal("PrepareExec did not repair dead node-attach.sock")
+	}
+	waitFor(t, "PrepareExec attach repair log", func() bool { return p.stderr.count(repairLine) >= 1 })
+	attachClient := queueSocketClient(t, attachPath)
+	p.send("exec second")
+	p.ready("second")
+	p.serveAttach(attachClient, "second")
+
+	// Replaced between PrepareExec and Exec: Exec repairs node-attach.sock and hands over the
+	// refreshed binding instead of the stale duped descriptor.
+	p.send("prepare identity")
+	p.expect("prepared true true")
+	staleBetween := replaceWithDeadSocket(t, attachPath)
+	p.send("exec third")
+	p.ready("third")
+	if os.SameFile(staleBetween, socketFile(t, attachPath)) {
+		t.Fatal("Exec did not repair dead node-attach.sock replaced after PrepareExec")
+	}
+	afterClient := queueSocketClient(t, attachPath)
+	p.serveAttach(afterClient, "third")
+	p.finish()
+	if got := p.stderr.count(repairLine); got != 2 {
+		t.Fatalf("attach repair log count = %d, want 2 (once in PrepareExec, once in Exec)\nstderr:\n%s", got, p.stderr.String())
+	}
+}
+
 // TestSocketExecChild is re-entered via syscall.Exec. It uses the production
 // transport and request handlers while leaving acceptance under test control.
 func TestSocketExecChild(t *testing.T) {
@@ -313,7 +356,7 @@ func TestSocketExecChild(t *testing.T) {
 			case "runtime":
 				serveQueued(t, rt.ln, count, func(c net.Conn) { rh.serve(t.Context(), c) })
 			case "attach":
-				serveQueued(t, tr.Listener.(*osproc.UnixListener), count, func(c net.Conn) { _, _ = fmt.Fprintln(c, version) })
+				serveQueued(t, tr.sockets.attach.ln, count, func(c net.Conn) { _, _ = fmt.Fprintln(c, version) })
 			default:
 				t.Fatalf("unexpected listener %s", fields[1])
 			}

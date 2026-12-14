@@ -44,6 +44,8 @@ const isolated = "PERSONA_TEST_HOME_ISOLATED"
 // TestMain that needs no database.
 func Active() bool { return os.Getenv(isolated) != "" }
 
+func PinnedGoEnv() map[string]string { return goEnv() }
+
 // Main runs run (os.Exit(testhome.Main(m.Run)), or around dbtest.Main) with a throw-away HOME and returns its exit
 // code, or 1 when the run left <HOME>/.persona behind.
 func Main(run func() int) int { return runIn(run, os.Stderr) }

@@ -89,9 +89,16 @@ func TestMain(m *testing.M) {
 		preflightChild(os.Args[1:], os.Stdout)
 		os.Exit(0)
 	}
+	code := runIsolatedNodeTests(m)
+	os.Exit(code)
+}
+
+func runIsolatedNodeTests(m *testing.M) int {
+	cleanup := isolateNodeTestHome()
+	defer cleanup()
 	// A plain run of the whole package: its tests in concurrent processes of this binary (partition_test.go, #5734).
 	if code, ran := runPartitioned(); ran {
-		os.Exit(code)
+		return code
 	}
 	// Nor `node doctor` as the preflight's child: the test binary again, in that mode, given long enough to come up
 	// under the whole server suite's load (#1110); only a child that never starts waits that long.
@@ -168,7 +175,7 @@ func TestMain(m *testing.M) {
 	// A Codex send goes in through the host's prompt on every system the tests run on: on Windows it would wait for a
 	// box that most fakes never draw (codex_windows_send.go). codex_windows_send_test.go turns it on.
 	codexWaitsForPaste = func() bool { return false }
-	os.Exit(m.Run())
+	return m.Run()
 }
 
 const orcaCwd = "/tmp/orcaproj"
