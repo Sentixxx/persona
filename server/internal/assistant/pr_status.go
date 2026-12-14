@@ -45,6 +45,7 @@ func (p TodoPRStatus) sameRuntimeFacts(o TodoPRStatus) bool {
 }
 
 type prSubmittedReview struct {
+	State       string    `json:"state,omitempty"`
 	ID          int64     `json:"id"`
 	SubmittedAt time.Time `json:"submitted_at"`
 }
@@ -236,7 +237,7 @@ func (g githubForge) readPRStatus(ctx context.Context, repo string, number int, 
 			if r.ID > 0 && r.User.Login != "" && r.CommitID == pr.Head.SHA && !r.SubmittedAt.IsZero() &&
 				(r.SubmittedAt.After(out.submittedReview.SubmittedAt) ||
 					r.SubmittedAt.Equal(out.submittedReview.SubmittedAt) && r.ID > out.submittedReview.ID) {
-				out.submittedReview = prSubmittedReview{ID: r.ID, SubmittedAt: r.SubmittedAt.UTC()}
+				out.submittedReview = prSubmittedReview{ID: r.ID, SubmittedAt: r.SubmittedAt.UTC(), State: r.State}
 			}
 		}
 		switch r.State {
@@ -892,6 +893,10 @@ func (s *Service) applyPRStatusClaim(ctx context.Context, claim prStatusClaim) e
 		case sigPRConflict:
 			fallback = append(fallback, routes.conflictFallback)
 		case sigReview:
+			if routes.terminal {
+				return
+			}
+			fallback = append(fallback, routes.terminalFallback)
 			fallback = append(fallback, routes.reviewFallback)
 			if isExternalParkPR {
 				fallback = append(fallback, routes.conflictFallback)
@@ -905,7 +910,7 @@ func (s *Service) applyPRStatusClaim(ctx context.Context, claim prStatusClaim) e
 	}
 	if claim.ExternalOnly {
 		if (externalParkAcceptsStatus(t, held, status) || t.Supervision.externalPRWakeFrom(held, status)) &&
-			!needsUserWakeEligible(t) && s.prEventsRouteToAgentOn(ctx) {
+			!needsUserWakeEligible(t) && (parkedPREvent(held, status) || s.prEventsRouteToAgentOn(ctx)) {
 			routes, err = s.routePREvents(ctx, t, todoStage{}, held, status)
 			if err != nil {
 				return err
@@ -926,7 +931,7 @@ func (s *Service) applyPRStatusClaim(ctx context.Context, claim prStatusClaim) e
 		if status.State == "open" && status.Draft && status.Own && status.HeadOID != "" && t.Supervision != nil {
 			wake(superviseSignal{Todo: t.ID, Kind: sigDraftPR, PRURL: status.URL, Key: status.URL + "@" + status.HeadOID})
 		}
-		if t.Supervision != nil && s.prEventsRouteToAgentOn(ctx) {
+		if t.Supervision != nil && (parkedPREvent(held, status) || s.prEventsRouteToAgentOn(ctx)) {
 			routes, err = s.routePREvents(ctx, t, todoStage{PR: t.PRURL, PRs: t.PRs}, held, status)
 			if err != nil {
 				return err
@@ -1013,6 +1018,7 @@ func (s *Service) applyPRStatusClaim(ctx context.Context, claim prStatusClaim) e
 		s.setTaskStageOn(ctx, t.ID, "merge", "", "", false, status.URL)
 	}
 	if terminal {
+		parkWoke = parkWoke || routes.terminal
 		wakeErr = errors.Join(wakeErr, reconcileTerminalBlockers())
 	}
 	if strings.EqualFold(status.State, "merged") {
