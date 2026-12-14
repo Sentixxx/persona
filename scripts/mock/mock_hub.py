@@ -27030,6 +27030,34 @@ class H(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         return self.rfile.read(n) if n else b""
 
+    def drain_request_body(self):
+        """Consume a framed request body before sending an early refusal.
+
+        `token_refused()` answers 401/403/302 before `do_POST` calls `body()`.
+        On an HTTP/1.1 keep-alive connection an unread body stays in the
+        socket buffer and `parse_request` reads it as the next request line,
+        yielding `400 Bad request syntax ('{...}GET /api/...')` and desyncing
+        the connection (#28495, hit by the Windows hub-prefix-parent smoke when
+        the anonymous browser-login start raced the pairing exchange). Drain
+        the declared bytes so framing stays aligned; if the framing cannot be
+        drained, drop the connection instead of corrupting the next request.
+        """
+        try:
+            lengths = self.headers.get_all("Content-Length", ["0"])
+            if ("Transfer-Encoding" in self.headers or len(lengths) != 1
+                    or not re.fullmatch(r"[0-9]+", lengths[0].strip())):
+                self.close_connection = True
+                return
+            remaining = int(lengths[0])
+            while remaining > 0:
+                chunk = self.rfile.read(min(remaining, 65536))
+                if not chunk:  # truncated body: the next parse cannot be trusted
+                    self.close_connection = True
+                    return
+                remaining -= len(chunk)
+        except (ValueError, OSError):
+            self.close_connection = True
+
     def send_error(self, code, message=None, explain=None):
         self.close_connection = True
         self.send_json({"error": message or self.responses.get(code, ("请求失败",))[0]}, code)
@@ -27042,6 +27070,7 @@ class H(BaseHTTPRequestHandler):
         the hub's 2 minutes made short); the device tokens it was traded for keep working (#2766)."""
         u = urlparse(self.path)
         if NET["reject_until"] > time.time() and u.path.startswith("/api/"):
+            self.drain_request_body()
             self.send_json({"error": "invalid token"}, 401)
             return True
         if MOCK_CF_ACCESS and u.path.startswith("/api/"):
@@ -27049,6 +27078,7 @@ class H(BaseHTTPRequestHandler):
             if got != MOCK_CF_ACCESS:
                 print("mock: Cloudflare Access refused %s %s (%s)" % (self.command, u.path, "wrong token" if any(got) else "no token"), flush=True)
                 self.close_connection = True
+                self.drain_request_body()
                 if any(got):  # a token Access refuses: its own HTML page
                     page = b'<html><body>Forbidden. <a href="/cdn-cgi/access/logout">Sign out</a></body></html>'
                     self.send_response(403)
@@ -27067,12 +27097,14 @@ class H(BaseHTTPRequestHandler):
             ok = got in PAIR_DEVICE_TOKENS or (got == MOCK_PAIR_TOKEN and (PAIR_TRADED[0] is None or time.time() < PAIR_TRADED[0] + MOCK_PAIR_GRACE))
             if ok: return False
             print("mock: 401 %s %s (%s)" % (self.command, u.path, "pairing token" if got == MOCK_PAIR_TOKEN else "unknown token"), flush=True)
+            self.drain_request_body()
             self.send_json({"error": "invalid token"}, 401)
             return True
         want = os.environ.get("MOCK_DEVICE_TOKEN")
         if not want or not u.path.startswith("/api/"): return False
         got = ws_auth.presented_token(self)
         if got == want: return False
+        self.drain_request_body()
         self.send_json({"error": "invalid token"}, 401)
         return True
 
