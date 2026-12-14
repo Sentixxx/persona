@@ -5,6 +5,13 @@ import { createTranslator } from "./i18n";
 
 const t = (key: string) => key;
 describe("public message rendering", () => {
+  it("keeps the owner's commands, paragraphs and pipe lines exactly as typed", () => {
+    const text = "Run each verbatim:\n1) find ~/project -not -path '*/.*' | sort\n2) du -sh ~/project/*\n\n| a | b |\n| --- | --- |\n| **x** | <b>y</b> |";
+    const view = messageView({ message_id: "m-user", role: "user", text }, t);
+    expect(view.querySelector(".share-text")?.textContent).toBe(text);
+    expect(view.querySelector("pre, table, strong, b")).toBeNull();
+  });
+
   it("keeps tool output collapsed and shows the action, redactions and failure", () => {
     const view = messageView({
       message_id: "m-fail", role: "assistant", text: "Command failed.",

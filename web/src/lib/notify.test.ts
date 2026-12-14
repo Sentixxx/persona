@@ -144,6 +144,8 @@ describe("需要你的通知写清楚问什么（#4056）", () => {
   });
   it("授权：正文是说明，没有说明时是命令", () => {
     expect(notificationText(s, "needs", asks, { ix: ix({ kind: "permission", tool_name: "Bash", tool_input: { command: "go test ./..." } }) }).body).toBe("go test ./...");
+    expect(notificationText(s, "needs", asks, { ix: ix({ kind: "permission", tool_name: "Bash", tool_input: { command: "ls **/*.go\n  __init__.py" } }) }).body).toBe("ls **/*.go __init__.py");
+    expect(notificationText(s, "needs", asks, { ix: ix({ kind: "screen", summary: "Run `ls *.go`?" }) }).body).toBe("Run `ls *.go`?");
   });
   it("计划：正文是计划的第一行", () => {
     expect(notificationText(s, "needs", asks, { ix: ix({ kind: "plan", plan: "\n# 改同步脚本\n1. 先…" }) }).body).toBe("改同步脚本");

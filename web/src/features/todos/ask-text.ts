@@ -7,7 +7,8 @@ import type { Interaction } from "../../lib/types";
 /** What a waiting agent's card asks, as one line of plain text; empty for a plan (its kicker says it) or no card. */
 export function askText(ix: Interaction | undefined): string {
   if (!ix || ix.kind === "plan") return "";
-  return plainMarkdown(interactionAsk(ix)).replace(/\s+/g, " ").trim();
+  const ask = interactionAsk(ix);
+  return ix.kind === "permission" || ix.kind === "screen" ? ask.replace(/\s+/g, " ").trim() : plainMarkdown(ask);
 }
 
 export function ownerCard(interactions: Interaction[], agent: TodoAgent, lookup: SessionLookup): Interaction | undefined {

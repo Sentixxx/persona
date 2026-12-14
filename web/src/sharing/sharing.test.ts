@@ -18,6 +18,14 @@ function setup(fetch: typeof globalThis.fetch) { vi.stubGlobal("fetch", fetch); 
 beforeEach(() => setToken("synthetic-credential-a"));
 afterEach(() => { vi.unstubAllGlobals(); setToken(""); });
 describe("sharing uses the frozen HTTP contract", () => {
+  it("previews the owner's paragraphs and commands as written", () => {
+    const text = "First line\n\n1) find ~/project -not -path '*/.*' | sort\n2) du -sh ~/project/*\nThen summarize **briefly**.";
+    const host = document.createElement("div");
+    host.innerHTML = renderToStaticMarkup(createElement(PlainMessage, { message: { message_id: "input", role: "user", text } }));
+    expect(host.querySelector(".share-text")?.textContent).toBe(text);
+    expect(host.querySelector("ol, strong")).toBeNull();
+  });
+
   it("previews pending tool calls and hides empty completed output", () => {
     const preview = (results?: { text: string }[] | null) => renderToStaticMarkup(createElement(PlainMessage, { message: {
       message_id: "preview-1", role: "assistant", text: "Answer",

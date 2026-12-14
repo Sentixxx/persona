@@ -35,7 +35,8 @@ function sharedText(text: string) {
 export function messageView(m: PublicMessage, t: Translator, open = false) {
   const article = element("article", undefined, `public-message public-${m.role}`);
   article.dataset.messageId = m.message_id;
-  article.append(element("h2", t(m.role === "user" ? "public-share.user" : "public-share.assistant"), "public-role"), sharedText(m.text));
+  const body = m.role === "user" ? element("div", m.text, "share-text") : sharedText(m.text);
+  article.append(element("h2", t(m.role === "user" ? "public-share.user" : "public-share.assistant"), "public-role"), body);
   if (m.execution?.length) {
     const details = element("details", undefined, "share-work");
     details.open = open;

@@ -507,7 +507,8 @@ export function waitingCard(interactions: readonly Interaction[], s: Pick<Sessio
  *  (hub interactionPayloadIn); empty when it says nothing. */
 function cardLine(ix: Interaction): string {
   if (ix.kind === "plan") return plainMarkdown((ix.plan ?? "").split("\n").find((l) => l.trim()) ?? ix.summary ?? "");
-  return plainMarkdown(interactionAsk(ix));
+  const ask = interactionAsk(ix);
+  return ix.kind === "permission" || ix.kind === "screen" ? ask : plainMarkdown(ask);
 }
 
 const oneLine = (text: string | undefined) => text?.replace(/\s+/g, " ").trim() ?? "";
