@@ -929,14 +929,22 @@ func (c *Connector) thingForGroup(ctx context.Context, group *inboxGroup, auth a
 		Tags:          tags,
 		OwnerAssigned: cardAssignsOwner(latest, auth),
 	}
-	if group.addressed || thing.OwnerAssigned {
+	switch {
+	case thing.OwnerAssigned:
 		thing.Tier = connectorwire.TierAction
 		thing.Why = i18n.T(lang, "hub-connectors.larkcli_addressed_rule")
+	case group.addressed:
+		// A plain card @ of the user, or a message @ing the bot, is not yet rule-certain: the model sorts it first
+		// (a real ask vs. an FYI mention), and only its own failure falls back to action.
+		thing.Extra = &connectorwire.ThingExtra{RuleTier: string(connectorwire.TierAction)}
 	}
 	if group.handoff {
 		thing.Kind = "bot_handoff"
 		thing.Tier = connectorwire.TierFYI
 		thing.Why = i18n.T(lang, "hub-connectors.larkcli_handoff_rule")
+		// The handoff rule is itself rule-certain (FYI): it overrides any plain-@-mention Extra.RuleTier set above
+		// rather than leaving a stale "action" alongside the forced FYI tier.
+		thing.Extra = nil
 	}
 	// Keep the CLI's link opaque: it includes the message position and, for a
 	// topic, the source thread. Do not guess a link from a sender or a thread id.
@@ -1210,6 +1218,16 @@ func mentionsOwner(message adapter.Message, me string) bool {
 	return false
 }
 
+// cardMentionsOwner: an interactive card's structured @ or responsibility element names the owner. A card's content
+// elements never populate the text Mentions field mentionsOwner reads (they are a separate structured shape,
+// cardOwnerMatch); a plain card @ is now sorted by the model (thingForGroup, Extra.RuleTier) instead of a forced
+// tier, so it needs the same （@了我） signal in Context a text @ gets, or tiers.md's marker-only rule reads the
+// card as never having mentioned the owner at all. Reuses cardAddressesOwner's structured-identity match; the
+// (rarer) compact-card text-name fallback there needs the owner's display name, which this caller does not have.
+func cardMentionsOwner(message adapter.Message, me string) bool {
+	return cardAddressesOwner(message, adapter.AuthStatus{OpenID: me})
+}
+
 // mentionsAll: the message @'s everyone.
 func mentionsAll(message adapter.Message) bool {
 	if atAll.MatchString(rawText(message.Content)) {
@@ -1432,7 +1450,7 @@ func contextLines(messages []adapter.Message, me string, runes int) string {
 			name = message.Sender.ID
 		}
 		b.WriteString(name)
-		if mentionsOwner(message, me) {
+		if mentionsOwner(message, me) || cardMentionsOwner(message, me) {
 			b.WriteString(markOwner)
 		}
 		if mentionsAll(message) {
