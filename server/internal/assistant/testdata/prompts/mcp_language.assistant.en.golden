@@ -647,7 +647,7 @@
   },
   {
     "name": "agent_send",
-    "description": "Send the user's request; busy Agents may queue it. Resume stopped Agents with resume and resume_why, including unknown stops; user/exit stops need the owner's Resume. Give task unless it has your open task. Full contexts compact first. Use agent_start for unrelated work; ask_user if unsure. Unused branches start on first send. /exit or /quit stops and keeps the tab. Only the owner closes other chats' Agents.\n\nFor dialog_open, retry with dismiss_notice only when Enter alone closes the notice. For permissions and pickers, tell the user or use interaction_answer.\n\nGive task for new work, with done_when in text. Your task keeps its title and updates criteria; a changed scope restarts user_check. Other titles or owners are refused. Failed sends create no task. Omit task for replies; blank fields are omitted. Same-feature follow-ups use this Agent, not a new task.\n\nUse `handoff` for your stopped to-do. A node ack starts its result wait. Resume a stopped Agent onto its own open to-do with `todo_id` (never `task`).\n\n`wait_seconds` observes up to 50s after dispatch. `Inline observation` JSON: `completed` (this input's `reply`), `question` (pending `interaction_id`), `timeout`/`cancelled`/`unavailable`/`interrupted`/`failed`, known input/session ids. It never answers questions, accepts tasks, resends or cancels work. Normal supervision via `task_review` applies. Older nodes may time out rather than return an unrelated reply.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "Send the user's request; busy Agents may queue it. Resume stopped Agents with resume and resume_why, including unknown stops; user/exit stops need the owner's Resume. Give task unless it has your open task. Full contexts compact first. Use agent_start for unrelated work; ask_user if unsure. Unused branches start on first send. /exit or /quit stops and keeps the tab. Only the owner closes other chats' Agents.\n\nFor dialog_open, retry with dismiss_notice only when Enter alone closes the notice. For permissions and pickers, tell the user or use interaction_answer.\n\nGive task for new work, with done_when in text. Your task keeps its title and updates criteria; a changed scope restarts user_check. Other titles or owners are refused. Failed sends create no task. Omit task for replies; blank fields are omitted. Same-feature follow-ups use this Agent, not a new task.\n\nUse `handoff` for your stopped to-do. A node ack starts its result wait. Resume a stopped Agent onto its own open to-do with `todo_id` (never `task`).\n\nPositive `wait_seconds` observes up to 50s after dispatch. Inline observation JSON includes known input/session IDs and `completed` (this input's `reply`), `question` (pending `interaction_id`), `timeout`, `cancelled`, `unavailable`, `interrupted` or `failed`. It never answers questions, accepts tasks, resends or cancels work. Normal `task_review` supervision applies. Older nodes may time out to avoid an unrelated reply.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -656,6 +656,13 @@
         "text"
       ],
       "properties": {
+        "communication_scope": {
+          "type": "object",
+          "description": "Main-only approval request; no dispatch"
+        },
+        "communication_authorization_id": {
+          "type": "string"
+        },
         "wait_seconds": {
           "type": "integer",
           "minimum": 0,
@@ -672,11 +679,11 @@
         },
         "inbox_item": {
           "type": "string",
-          "description": "Inbox ID to link to the task. Omit to skip linking."
+          "description": "Optional Inbox ID to link to the task"
         },
         "resume": {
           "type": "boolean",
-          "description": "resume this stopped agent with its context, text as its first message"
+          "description": "Keep context and send text first on resume"
         },
         "resume_why": {
           "type": "string",
@@ -684,11 +691,11 @@
         },
         "todo_id": {
           "type": "string",
-          "description": "with resume: the stopped Agent's open unassigned to-do to re-link; omit for task adoption"
+          "description": "Resume with its open unassigned to-do or omit for task adoption"
         },
         "dismiss_notice": {
           "type": "boolean",
-          "description": "Press Enter first to close a notice that only says \"Enter to continue\" (no options). Any other dialog still refuses the send."
+          "description": "Press Enter only for an optionless \"Enter to continue\" notice. Other dialogs block sends."
         },
         "attachments": {
           "type": "array",
@@ -696,7 +703,7 @@
           "items": {
             "type": "string"
           },
-          "description": "absolute paths of pictures/files the user gave in this conversation (Claude Code path or app attachment); copied to the agent, appended to its message with mentions updated; others refused"
+          "description": "Only absolute paths of files/images the user shared here via Claude Code or app attachments. Copies to Agent, appends to text and updates mentions."
         },
         "handoff": {
           "type": "object",
@@ -746,11 +753,11 @@
               "items": {
                 "type": "string"
               },
-              "description": "results you can check when it says it is done (a PR merged, a sheet's link, what the live system answers)"
+              "description": "Verifiable results at completion (merged PR, sheet link, live response)"
             },
             "expect_minutes": {
               "type": "integer",
-              "description": "how long it should take from now; longer without progress counts as stuck"
+              "description": "Time from now until lack of progress counts as stuck"
             }
           }
         }

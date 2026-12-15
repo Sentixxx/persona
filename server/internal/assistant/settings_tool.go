@@ -305,6 +305,12 @@ func (s *Service) allOwnSettings() []ownSetting {
 			About: "default Lark message sender; bot preserves existing behavior; changing it never broadens a standing message grant",
 			Value: `"bot" or "user"; only supported identity-aware transports use this setting`},
 			get: s.outboundIdentity, set: s.setOutboundIdentity},
+		{Setting: Setting{Key: agentCommunicationKey, Title: "Agent communication", Actions: getSet,
+			About: "Allow coding Agents to communicate only within owner-approved scopes", Value: "true or false (default false)"},
+			get: func(ctx context.Context) (string, error) {
+				enabled, err := s.agentCommunicationEnabled(ctx)
+				return fmt.Sprint(enabled), err
+			}, set: s.setAgentCommunication},
 		s.hiddenDirSetting(),
 		s.blockedHerdrSessionsSetting(),
 		{Setting: Setting{Key: modulesKey, Title: "Built-in modules", Actions: getSet,
@@ -881,7 +887,7 @@ func (s *Service) lookupManagedOwnSetting(ctx context.Context, key string) (ownS
 }
 
 func (s *Service) checkPersonaSettingLocation(ctx context.Context, call ToolCall, a personaSettingsInput) error {
-	if a.Key == standingAuthorizationsKey && a.Action == "set" && (call.SessionID == "" || call.SessionID != s.settings(ctx).Main || call.MachineID != s.settings(ctx).MachineID) {
+	if (a.Key == standingAuthorizationsKey || a.Key == agentCommunicationKey) && a.Action == "set" && (call.SessionID == "" || call.SessionID != s.settings(ctx).Main || call.MachineID != s.settings(ctx).MachineID) {
 		return errors.New("only the main conversation may change standing authorizations")
 	}
 	if _, ok := directionPromptSettingID(a.Key); ok && a.Action == "set" && (call.SessionID == "" || call.SessionID != s.settings(ctx).Main) {

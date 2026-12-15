@@ -100,6 +100,9 @@ func mcpDiscoveryUnchanged(cursor string, decision assistantwire.ToolVisibilityD
 
 func (s *Service) mcpVisibilityCursor(ctx context.Context, machine, session string, assistant bool, base string, decision assistantwire.ToolVisibilityDecision) string {
 	base = s.guardDiscoveryCursor(ctx, machine, session, assistant, base)
+	if !assistant && s.hasCommunicationGrant(ctx, machine, session) {
+		base += ":agent_communication"
+	}
 	if decision.Mode == assistantwire.ToolVisibilityOpen {
 		return base
 	}

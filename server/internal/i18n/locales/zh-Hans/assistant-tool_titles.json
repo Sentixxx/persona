@@ -10,6 +10,7 @@
   "external_sources_write": "收件箱转发规则变更",
   "subscription_save": "修改订阅",
   "agent_send": "给 Agent 发消息",
+  "agent_communication": "Agent 代我沟通",
   "agent_start": "新建 Agent",
   "task_plan": "任务计划",
   "agent_interrupt": "打断 Agent",

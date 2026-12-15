@@ -6,13 +6,15 @@ Give task for new work, with done_when in text. Your task keeps its title and up
 
 Use `handoff` for your stopped to-do. A node ack starts its result wait. Resume a stopped Agent onto its own open to-do with `todo_id` (never `task`).
 
-`wait_seconds` observes up to 50s after dispatch. `Inline observation` JSON: `completed` (this input's `reply`), `question` (pending `interaction_id`), `timeout`/`cancelled`/`unavailable`/`interrupted`/`failed`, known input/session ids. It never answers questions, accepts tasks, resends or cancels work. Normal supervision via `task_review` applies. Older nodes may time out rather than return an unrelated reply.{{template "shared/mcp_language" .}}
+Positive `wait_seconds` observes up to 50s after dispatch. Inline observation JSON includes known input/session IDs and `completed` (this input's `reply`), `question` (pending `interaction_id`), `timeout`, `cancelled`, `unavailable`, `interrupted` or `failed`. It never answers questions, accepts tasks, resends or cancels work. Normal `task_review` supervision applies. Older nodes may time out to avoid an unrelated reply.{{template "shared/mcp_language" .}}
 
 ```json
 {
   "type": "object",
   "required": ["machine", "session_id", "text"],
   "properties": {
+    "communication_scope": {"type":"object","description":"Main-only approval request; no dispatch"},
+    "communication_authorization_id": {"type":"string"},
     "wait_seconds": {
       "type": "integer",
       "minimum": 0,
@@ -29,11 +31,11 @@ Use `handoff` for your stopped to-do. A node ack starts its result wait. Resume 
     },
     "inbox_item": {
       "type": "string",
-      "description": "Inbox ID to link to the task. Omit to skip linking."
+      "description": "Optional Inbox ID to link to the task"
     },
     "resume": {
       "type": "boolean",
-      "description": "resume this stopped agent with its context, text as its first message"
+      "description": "Keep context and send text first on resume"
     },
     "resume_why": {
       "type": "string",
@@ -41,17 +43,17 @@ Use `handoff` for your stopped to-do. A node ack starts its result wait. Resume 
     },
     "todo_id": {
       "type": "string",
-      "description": "with resume: the stopped Agent's open unassigned to-do to re-link; omit for task adoption"
+      "description": "Resume with its open unassigned to-do or omit for task adoption"
     },
     "dismiss_notice": {
       "type": "boolean",
-      "description": "Press Enter first to close a notice that only says \"Enter to continue\" (no options). Any other dialog still refuses the send."
+      "description": "Press Enter only for an optionless \"Enter to continue\" notice. Other dialogs block sends."
     },
     "attachments": {
       "type": "array",
       "maxItems": 8,
       "items": { "type": "string" },
-      "description": "absolute paths of pictures/files the user gave in this conversation (Claude Code path or app attachment); copied to the agent, appended to its message with mentions updated; others refused"
+      "description": "Only absolute paths of files/images the user shared here via Claude Code or app attachments. Copies to Agent, appends to text and updates mentions."
     },
     "handoff": {
       "type": "object",
@@ -78,11 +80,11 @@ Use `handoff` for your stopped to-do. A node ack starts its result wait. Resume 
           "type": "array",
           "maxItems": 6,
           "items": { "type": "string" },
-          "description": "results you can check when it says it is done (a PR merged, a sheet's link, what the live system answers)"
+          "description": "Verifiable results at completion (merged PR, sheet link, live response)"
         },
         "expect_minutes": {
           "type": "integer",
-          "description": "how long it should take from now; longer without progress counts as stuck"
+          "description": "Time from now until lack of progress counts as stuck"
         }
       }
     }

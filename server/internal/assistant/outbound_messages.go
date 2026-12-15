@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/outboundgate"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/sessiontree"
 )
 
 const outboundIdentityKey = "assistant.outbound_identity"
@@ -44,15 +46,24 @@ var (
 // MessageAuthorization is deliberately separate from a computer/directory grant:
 // a repository's "send" permission must never authorize an unrelated chat message.
 type MessageAuthorization struct {
-	Channel  string `json:"channel"`
-	Target   string `json:"target"` // empty explicitly means every chat in this channel
-	Scenario string `json:"scenario"`
-	Identity string `json:"identity"`
+	Delegation *agentCommunicationScope `json:"delegation,omitempty"`
+	Channel    string                   `json:"channel"`
+	Target     string                   `json:"target"` // empty explicitly means every chat in this channel
+	Scenario   string                   `json:"scenario"`
+	Identity   string                   `json:"identity"`
 }
 
 func validMessageIdentity(identity string) bool { return identity == "bot" || identity == "user" }
 
 func messageScopeText(l i18n.Lang, scope MessageAuthorization) string {
+	if delegated := scope.Delegation; delegated != nil {
+		return i18n.T(l, "assistant-agent_communication.scope", i18n.Args{
+			"agent": delegated.MachineID + "/" + delegated.SessionID, "task": delegated.TodoID,
+			"recipients": strings.Join(delegated.Recipients, ", "), "topic": delegated.Topic,
+			"deadline": delegated.ExpiresAt.UTC().Format(time.RFC3339), "identity": scope.Channel + "/" + scope.Identity,
+			"groups": fmt.Sprint(delegated.AllowGroups), "everyone": fmt.Sprint(delegated.AllowEveryone),
+		})
+	}
 	target := scope.Target
 	if target == "" {
 		target = i18n.T(l, "assistant-outbound.all_chats")
@@ -66,6 +77,9 @@ func messageScopeText(l i18n.Lang, scope MessageAuthorization) string {
 
 func checkMessageAuthorization(g StandingAuthorization) error {
 	m := g.Messages
+	if m.Delegation != nil {
+		return checkAgentCommunicationAuthorization(g)
+	}
 	if m.Channel != "larkcli" || !validMessageIdentity(m.Identity) ||
 		!slices.Contains([]string{"inbox_reply", "assistant_message"}, m.Scenario) ||
 		(m.Target != "" && !validMessageChat(m.Target)) {
@@ -140,7 +154,7 @@ func (s *Service) messageGrant(ctx context.Context, channel, target, scenario, i
 	}
 	for _, g := range list.Authorizations {
 		m := g.Messages
-		if m != nil && g.ID != "" && !g.GrantedAt.IsZero() && checkStandingGrant(g) == nil && m.Channel == channel && m.Scenario == scenario &&
+		if m != nil && m.Delegation == nil && g.ID != "" && !g.GrantedAt.IsZero() && checkStandingGrant(g) == nil && m.Channel == channel && m.Scenario == scenario &&
 			m.Identity == identity && (m.Target == "" || m.Target == target) {
 			return &g, nil
 		}
@@ -149,6 +163,8 @@ func (s *Service) messageGrant(ctx context.Context, channel, target, scenario, i
 }
 
 type outboundApproval struct {
+	Recipient                                                                                                   string
+	delegated                                                                                                   *StandingAuthorization
 	ID, Kind, Surface, Scenario, Identity, Machine, Session, Thread, EditedFrom, SelectedSender, Decision, Todo string
 }
 type outboundApprovalKey struct{}
@@ -267,6 +283,14 @@ func (s *Service) auditedOutboundMessage(ctx context.Context, source, target, te
 		}
 	}
 	targetMeta := map[string]string{"chat": target, "identity": a.Identity}
+	if a.Recipient != "" && a.Recipient != target {
+		targetMeta["recipient"] = a.Recipient
+	}
+	if a.delegated != nil {
+		through["selected_sender"] = a.SelectedSender
+		through["todo_id"] = a.Todo
+		through["topic"] = a.delegated.Messages.Delegation.Topic
+	}
 	if a.Thread != "" {
 		targetMeta["thread"] = a.Thread
 	}
@@ -555,7 +579,30 @@ func (s *Service) sendPreparedOutbound(ctx context.Context, chosen *assistantwir
 			return false, err
 		}
 	}
-	return s.auditedOutboundMessage(ctx, chosen.Connector, dispatchTarget, auditText, sendID, sendApproval, func() (outboundSendSettlement, error) {
+	auditTarget := dispatchTarget
+	if sendApproval.delegated != nil && chosen.ResolvedTarget != "" {
+		auditTarget = chosen.ResolvedTarget
+	}
+	return s.auditedOutboundMessage(ctx, chosen.Connector, auditTarget, auditText, sendID, sendApproval, func() (outboundSendSettlement, error) {
+		if sendApproval.Kind == assistantwire.AgentCommunicationTool {
+			cfg, err := s.inboxConfigFresh(ctx)
+			if err != nil || outboundTargetExcludedByVisibility(cfg.Visibility, channel, chosen.Connector, dispatchTarget, chosen.DispatchTarget, chosen.ResolvedTarget, chosen.ChatScope) {
+				return outboundSendSettlement{}, errors.New("recipient excluded by visibility settings")
+			}
+			if err := s.checkOutbound(ctx, sendApproval.Machine, sendApproval.Session, "message_send", sendText); err != nil {
+				return outboundSendSettlement{}, err
+			}
+			if s.outboundPrivacyNeedsOwner(ctx, sendText) {
+				return outboundSendSettlement{}, errors.New("message needs separate privacy approval")
+			}
+			current, err := s.agentCommunicationGrant(ctx, sendApproval.Machine, sendApproval.Session, sendApproval.ID, dispatchTarget, time.Now())
+			if err != nil {
+				return outboundSendSettlement{}, err
+			}
+			if !reflect.DeepEqual(current, sendApproval.delegated) || current.Messages.Channel != chosen.Connector || current.Messages.Identity != string(chosen.Identity) {
+				return outboundSendSettlement{}, errors.New("communication grant changed before delivery")
+			}
+		}
 		var out assistantwire.InboxOutboundSendResult
 		if callErr := s.appCall(ctx, AppInbox, assistantwire.InboxOutboundSend, assistantwire.InboxOutboundSendParams{
 			Connector:      chosen.Connector,
@@ -1060,7 +1107,7 @@ func validOutboundToken(raw string, maxBytes int) bool {
 }
 
 func validOutboundTarget(target string) bool {
-	if target == "agent_communication" || !validOutboundToken(target, 200) {
+	if target == agentCommunicationLegacyTarget || !validOutboundToken(target, 200) {
 		return false
 	}
 	if strings.HasPrefix(target, "oc_") {
@@ -1154,4 +1201,401 @@ func (s *Service) prepareOutboundRequest(ctx context.Context, params assistantwi
 		return assistantwire.InboxOutboundPrepareResult{}, err
 	}
 	return res, nil
+}
+
+const agentCommunicationKey = "assistant.agent_communication"
+
+const agentCommunicationLegacyTarget = assistantwire.AgentCommunicationTool
+
+type agentCommunicationScope struct {
+	MachineID     string    `json:"machine_id"`
+	SessionID     string    `json:"session_id"`
+	TodoID        string    `json:"todo_id,omitempty"`
+	Recipients    []string  `json:"recipients"`
+	Topic         string    `json:"topic"`
+	ExpiresAt     time.Time `json:"expires_at"`
+	AllowGroups   bool      `json:"allow_groups"`
+	AllowEveryone bool      `json:"allow_everyone"`
+}
+
+func checkAgentCommunicationAuthorization(g StandingAuthorization) error {
+	m := g.Messages
+	d := m.Delegation
+	if !validOutboundChannel(m.Channel) || !validMessageIdentity(m.Identity) || m.Scenario != "assistant_message" ||
+		(m.Target != "" && m.Target != agentCommunicationLegacyTarget) ||
+		g.MachineID != "" || g.Directory != "" || len(g.Actions) != 1 || g.Actions[0] != "send" || len(g.Conditions) != 0 || !g.Reversible {
+		return errors.New("communication grants allow only reversible messaging with an explicit channel and identity")
+	}
+	if !validOutboundToken(d.MachineID, 200) || !validOutboundToken(d.SessionID, 200) ||
+		(d.TodoID != "" && !validOutboundToken(d.TodoID, 200)) || strings.ContainsAny(d.Topic, "\r\n\x00") ||
+		strings.TrimSpace(d.Topic) == "" || len(d.Topic) > 1000 || d.ExpiresAt.IsZero() || len(d.Recipients) == 0 || len(d.Recipients) > 32 {
+		return errors.New("communication grants need an exact machine/session, topic, deadline and 1–32 recipients")
+	}
+	seen := map[string]bool{}
+	for _, recipient := range d.Recipients {
+		if !validOutboundTarget(recipient) || seen[recipient] {
+			return errors.New("communication recipients must be unique exact identifiers")
+		}
+		seen[recipient] = true
+	}
+	return nil
+}
+
+func (s *Service) agentCommunicationEnabled(ctx context.Context) (bool, error) {
+	var enabled bool
+	if s.store() == nil {
+		return false, nil
+	}
+	_, err := s.store().Setting(ctx, agentCommunicationKey, &enabled)
+	return enabled, err
+}
+
+func (s *Service) setAgentCommunication(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
+	var enabled bool
+	if json.Unmarshal(raw, &enabled) != nil || string(raw) == "null" {
+		return nil, errors.New("agent communication must be true or false")
+	}
+	before, err := s.agentCommunicationEnabled(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if before == enabled {
+		return &ownChange{summary: "assistant.agent_communication is unchanged."}, nil
+	}
+	return &ownChange{decisionClass: "outward", cardText: func(l i18n.Lang) string {
+		return i18n.T(l, "assistant-agent_communication.setting_change", i18n.Args{"enabled": fmt.Sprint(enabled)})
+	}, apply: func(ctx context.Context) (string, error) {
+		s.standingMu.Lock()
+		defer s.standingMu.Unlock()
+		if s.store() == nil {
+			return "", errors.New("communication grants need persistent settings")
+		}
+		if current, err := s.agentCommunicationEnabled(ctx); err != nil || current != before {
+			return "", errOutboundSettingsChanged
+		}
+		err := s.store().PutSetting(ctx, agentCommunicationKey, enabled)
+		if err == nil {
+			s.mcpChanges.Notify()
+		}
+		return fmt.Sprint(enabled), err
+	}}, nil
+}
+
+func (s *Service) communicationOriginAllowed(ctx context.Context, machine, session string) bool {
+	allowed := func(machine, session string) bool {
+		row, found := s.nodeSession(machine, session)
+		return machine != "" && session != "" && (!found || row.Origin != OriginInbox) &&
+			!s.isInboxSession(ctx, session) && !s.isInboxOrigin(ctx, machine, session, true)
+	}
+	caller := outboundgate.NewCaller(s.canonical(machine), session)
+	tree := s.sessionTreeStore()
+	if !caller.Known() || tree == nil || !allowed(machine, session) {
+		return false
+	}
+	check := func(lookup outboundgate.Lookup) outboundgate.Lookup {
+		return func(ctx context.Context, machine, session string) (*proto.SessionTreeNode, error) {
+			node, err := lookup(ctx, machine, session)
+			if err != nil || node == nil {
+				return nil, err
+			}
+			if !allowed(node.MachineID, node.SessionID) ||
+				node.ResumeHandle != "" && !allowed(sessiontree.RuntimeMachine(*node), node.ResumeHandle) ||
+				node.Depth > 0 && node.ParentSessionID == "" {
+				return nil, errors.New("unverified communication origin")
+			}
+			return node, nil
+		}
+	}
+	gate := outboundgate.NewGate(check(outboundgate.NewProjectFallbackLookup(tree.SessionTreeGet)), nil).
+		WithResumeLookup(check(tree.SessionTreeGetByHandle))
+	return gate.CheckPolicy(ctx, caller, "message_send") == nil
+}
+
+func (s *Service) agentCommunicationGrant(ctx context.Context, machine, session, id, target string, now time.Time) (*StandingAuthorization, error) {
+	enabled, err := s.agentCommunicationEnabled(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !enabled {
+		return nil, errors.New("agent communication is disabled")
+	}
+	list, err := s.standingAuthorizations(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, g := range list.Authorizations {
+		if g.ID != id {
+			continue
+		}
+		if id == "" || g.Messages == nil || g.Messages.Delegation == nil || checkStandingGrant(g) != nil || g.GrantedAt.IsZero() {
+			break
+		}
+		d := g.Messages.Delegation
+		if d.MachineID != machine || d.SessionID != session {
+			return nil, errors.New("communication grant belongs to another Agent")
+		}
+		if now.Before(g.GrantedAt) || !now.Before(d.ExpiresAt) || d.ExpiresAt.After(g.GrantedAt.Add(24*time.Hour)) {
+			return nil, errors.New("communication grant expired")
+		}
+		if target != "" && !slices.Contains(d.Recipients, target) {
+			return nil, errors.New("recipient is outside the communication grant")
+		}
+		if err := s.ensureTodosLoaded(ctx); err != nil {
+			return nil, err
+		}
+		if row, ok := s.nodeSession(machine, session); ok && (row.Assistant || row.Origin == OriginInbox) {
+			return nil, errors.New("Assistant and Inbox sessions cannot read communication grant messages or send them")
+		}
+		if _, guest, err := s.guestOf(ctx, machine, session); err != nil || guest ||
+			!s.communicationOriginAllowed(ctx, machine, session) || s.outboundSendBlocked(ctx, machine, session) {
+			return nil, errors.New("this conversation cannot read communication grant messages or send them")
+		}
+		if err := s.checkOutboundFor(ctx, outboundgate.NewCaller(s.canonical(machine), session), "message_send", ""); err != nil {
+			return nil, err
+		}
+		if d.TodoID != "" {
+			t, found, err := s.todo(ctx, d.TodoID)
+			if err != nil {
+				return nil, err
+			}
+			if !found || t.DoneAt != nil || t.CancelledAt != nil {
+				return nil, errors.New("communication grant task has ended")
+			}
+			// The task is an additional fence, not a replacement for the exact session: once this Agent is
+			// detached or reassigned, an old, still-open task must not keep the grant usable.
+			active, ok := s.openTodoOfAgent(d.MachineID, d.SessionID)
+			if !ok || active.ID != d.TodoID {
+				return nil, errors.New("communication grant task is no longer attached to this Agent")
+			}
+		}
+		if !time.Now().Before(d.ExpiresAt) {
+			return nil, errors.New("communication grant expired")
+		}
+		return &g, nil
+	}
+	return nil, errors.New("communication grant was revoked or does not exist")
+}
+
+func (s *Service) hasCommunicationGrant(ctx context.Context, machine, session string) bool {
+	if machine == "" || session == "" {
+		return false
+	}
+	enabled, err := s.agentCommunicationEnabled(ctx)
+	if err != nil || !enabled {
+		return false
+	}
+	list, err := s.standingAuthorizations(ctx)
+	if err != nil {
+		return false
+	}
+	for _, grant := range list.Authorizations {
+		if grant.Messages == nil || grant.Messages.Delegation == nil || grant.Messages.Delegation.SessionID != session {
+			continue
+		}
+		if _, err := s.agentCommunicationGrant(ctx, machine, session, grant.ID, "", time.Now()); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) toolAgentCommunication(ctx context.Context, machine, session string, raw json.RawMessage) (string, error) {
+	var in struct {
+		Action          string            `json:"action"`
+		AuthorizationID string            `json:"authorization_id"`
+		Target          string            `json:"target"`
+		Text            string            `json:"text"`
+		Key             string            `json:"idempotency_key"`
+		Mentions        []outboundMention `json:"mentions,omitempty"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&in); err != nil {
+		return "", err
+	}
+	if _, guest, err := s.guestOf(ctx, machine, session); err != nil || guest {
+		return "", errors.New("communication grants are unavailable to guests")
+	}
+	if s.outboundSendBlocked(ctx, machine, session) {
+		return "", errors.New("this conversation cannot use communication grants")
+	}
+	if in.Action == "list" {
+		s.standingMu.Lock()
+		defer s.standingMu.Unlock()
+		list, err := s.standingAuthorizations(ctx)
+		if err != nil {
+			return "", err
+		}
+		grants := []StandingAuthorization{}
+		for _, g := range list.Authorizations {
+			if current, err := s.agentCommunicationGrant(ctx, machine, session, g.ID, "", time.Now()); err == nil {
+				grants = append(grants, *current)
+			}
+		}
+		b, err := json.Marshal(grants)
+		return string(b), err
+	}
+	if in.Action != "send" && in.Action != "read" {
+		return "", errors.New("action must be list, send or read")
+	}
+	if !validOutboundTarget(in.Target) {
+		return "", errors.New("an exact recipient is required")
+	}
+	s.standingMu.Lock()
+	g, err := s.agentCommunicationGrant(ctx, machine, session, in.AuthorizationID, in.Target, time.Now())
+	s.standingMu.Unlock()
+	if err != nil {
+		return "", err
+	}
+	if in.Action == "read" {
+		// Newest page only, no cursor/history or arbitrary connector action is exposed.
+		var page connectorwire.ThreadPage
+		err := s.appCall(ctx, assistantwire.AppInbox, assistantwire.InboxThreadPage,
+			assistantwire.InboxThreadPageParams{Source: g.Messages.Channel, Thread: in.Target}, &page)
+		if err != nil {
+			return "", err
+		}
+		if page.Chat.ID != in.Target || (page.Chat.Kind != "dm" && !(page.Chat.Kind == "group" && g.Messages.Delegation.AllowGroups)) {
+			return "", errors.New("read destination is outside the communication grant")
+		}
+		s.standingMu.Lock()
+		defer s.standingMu.Unlock()
+		current, err := s.agentCommunicationGrant(ctx, machine, session, in.AuthorizationID, in.Target, time.Now())
+		if err != nil {
+			return "", err
+		}
+		page.Messages = slices.DeleteFunc(page.Messages, func(m connectorwire.ThreadMessage) bool { return m.At.Before(current.GrantedAt) })
+		// A quote carries the quoted text without its original timestamp. Do not let a new message disclose
+		// something said before approval through that embedded copy; expose only the new message itself.
+		for i := range page.Messages {
+			page.Messages[i].ReplyTo = nil
+		}
+		// The Agent needs the conversation identity and new messages, not the thread's side-panel body,
+		// labels, URLs, avatar or reply action.
+		page.Chat = connectorwire.ThreadChat{ID: page.Chat.ID, Kind: page.Chat.Kind}
+		cfg, err := s.inboxConfigFresh(ctx)
+		if err != nil {
+			return "", err
+		}
+		scope := connectorwire.OutboundChatScopeOwnerDM
+		if page.Chat.Kind == "group" {
+			scope = connectorwire.OutboundChatScopeGroup
+		}
+		if outboundTargetExcludedByVisibility(cfg.Visibility, g.Messages.Channel, g.Messages.Channel, in.Target, in.Target, page.Chat.ID, scope) {
+			return "", errors.New("recipient excluded by visibility settings")
+		}
+		// Privacy policy may have changed while the connector read was in flight, and a visibility query may
+		// outlast the grant as well. Release nothing unless both the grant and the current conversation policy
+		// still allow it.
+		if s.outboundSendBlocked(ctx, machine, session) {
+			return "", errors.New("this conversation cannot read communication grant messages")
+		}
+		final, err := s.agentCommunicationGrant(ctx, machine, session, in.AuthorizationID, in.Target, time.Now())
+		if err != nil {
+			return "", err
+		}
+		if !reflect.DeepEqual(g, final) || !reflect.DeepEqual(current, final) {
+			return "", errors.New("communication grant changed during read")
+		}
+		page.Before = ""
+		b, err := json.Marshal(page)
+		return string(b), err
+	}
+	if strings.TrimSpace(in.Key) == "" || len(in.Key) > 200 {
+		return "", errors.New("a stable idempotency_key is required")
+	}
+	if inboxRawAtTagRe.MatchString(in.Text) {
+		return "", errors.New("delegated messages require structured mentions")
+	}
+	prepared, err := prepareOutboundMessage(in.Text, in.Mentions)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(prepared.wireText) == "" || len(prepared.wireText) > maxOutboundMessageBytes || utf8.RuneCountInString(prepared.wireText) > 4000 || strings.ContainsRune(prepared.wireText, 0) {
+		return "", errors.New("delegated message text must contain 1–4000 characters and at most 16000 bytes")
+	}
+	for _, m := range prepared.bindings {
+		if m.isAll && !g.Messages.Delegation.AllowEveryone {
+			return "", errors.New("communication grant does not allow everyone mentions")
+		}
+	}
+	if s.outboundPrivacyNeedsOwner(ctx, prepared.wireText) {
+		return "", errors.New("message needs separate privacy approval; communication grant cannot bypass it")
+	}
+	if err := s.checkOutbound(ctx, machine, session, "message_send", prepared.wireText); err != nil {
+		return "", err
+	}
+	prep, err := s.prepareOutboundRequest(ctx, assistantwire.InboxOutboundPrepareParams{Channel: g.Messages.Channel, Target: in.Target, Text: prepared.editableText, Mentions: preparedOutboundMentions(prepared.bindings), DefaultIdentity: connectorwire.OutboundIdentity(g.Messages.Identity)})
+	if err != nil {
+		return "", err
+	}
+	cfg, err := s.inboxConfigFresh(ctx)
+	if err != nil {
+		return "", err
+	}
+	if outboundAnyAliasExcludedByChats(cfg.Visibility, g.Messages.Channel, in.Target, prep.CanonicalTargets, prep.Options) {
+		return "", errors.New("recipient excluded by visibility settings")
+	}
+	var chosen *assistantwire.InboxOutboundOption
+	for i := range prep.Options {
+		opt := &prep.Options[i]
+		if opt.Disabled || opt.Connector != g.Messages.Channel || string(opt.Identity) != g.Messages.Identity {
+			continue
+		}
+		// Never authorize a connector redirect or an unclassified destination.
+		if opt.DispatchTarget != "" && opt.DispatchTarget != in.Target {
+			continue
+		}
+		resolvedTarget := strings.TrimSpace(opt.ResolvedTarget)
+		if resolvedTarget != "" && !validOutboundTarget(opt.ResolvedTarget) {
+			continue
+		}
+		if resolvedTarget != "" && resolvedTarget != in.Target {
+			// A recipient may be a person's user id rather than a conversation id.
+			// Only accept the unique canonical target reported by this prepare call;
+			// visibility and the final transport check still use both identifiers.
+			if opt.ChatScope != connectorwire.OutboundChatScopeOwnerDM || len(prep.CanonicalTargets) != 1 || prep.CanonicalTargets[0] != resolvedTarget {
+				continue
+			}
+		}
+		switch opt.ChatScope {
+		case connectorwire.OutboundChatScopeGroup:
+			if !g.Messages.Delegation.AllowGroups {
+				continue
+			}
+		case connectorwire.OutboundChatScopeOwnerDM, connectorwire.OutboundChatScopeBotDM:
+		default:
+			continue
+		}
+		if outboundTargetExcludedByVisibility(cfg.Visibility, g.Messages.Channel, opt.Connector, in.Target, opt.DispatchTarget, opt.ResolvedTarget, opt.ChatScope) {
+			continue
+		}
+		if chosen != nil {
+			return "", errors.New("communication sender is ambiguous")
+		}
+		chosen = opt
+	}
+	if chosen == nil {
+		return "", errors.New("no verified sender within the communication grant (group permission or identity unavailable)")
+	}
+	s.standingMu.Lock()
+	defer s.standingMu.Unlock()
+	current, err := s.agentCommunicationGrant(ctx, machine, session, in.AuthorizationID, in.Target, time.Now())
+	if err != nil {
+		return "", err
+	}
+	if s.outboundSendBlocked(ctx, machine, session) {
+		return "", errors.New("this conversation cannot send outward messages")
+	}
+	if !reflect.DeepEqual(g, current) {
+		return "", errors.New("communication grant changed during preparation")
+	}
+	a := outboundApproval{ID: current.ID, Kind: assistantwire.AgentCommunicationTool, Scenario: current.Messages.Scenario, Identity: current.Messages.Identity, Machine: machine, Session: session, Todo: current.Messages.Delegation.TodoID, SelectedSender: string(chosen.Key), Recipient: in.Target, delegated: current}
+	sendID := "agent-communication:" + namedClientID(machine+"\n"+session+"\n"+in.Key)
+	already, err := s.sendPreparedOutbound(ctx, chosen, g.Messages.Channel, in.Target, prepared.wireText, prepared.wireText, sendID, preparedOutboundMentions(prepared.bindings), a)
+	if err != nil {
+		return "", err
+	}
+	b, err := json.Marshal(map[string]bool{"sent": !already, "already_delivered": already})
+	return string(b), err
 }

@@ -238,6 +238,8 @@ const WorkCardTool = "persona_triage"
 var AgentOwnTools = []string{"report_to_supervisor", "todo_decisions", "todo_decision_add", "todo_bind_thread", "task_plan", "task_review",
 	"show_event"}
 
+const AgentCommunicationTool = "agent_communication"
+
 // AgentToolNames are the manager's tools of the agents (not the assistant's conversations), its agentToolNames:
 // reporting to the supervisor, the to-do it works on (decisions, thread, repositories and their links) and reading back
 // an event Persona shortened before it reached the agent (show_event). Each acts

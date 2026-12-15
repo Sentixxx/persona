@@ -232,6 +232,9 @@ func (s *Service) sessionMCPToolsVisible(ctx context.Context, machine, session s
 			tools = append(tools, s.spaceTools(ctx, machine, session)...) // space_state_update (track_space_md.go)
 		}
 		if !assistant {
+			if s.hasCommunicationGrant(ctx, machine, session) {
+				tools = append(tools, toolsNamed([]string{assistantwire.AgentCommunicationTool})...)
+			}
 			if s.agentKnowledgeAllowed(ctx, machine, session) {
 				tools = append(tools, toolsNamed(agentKnowledgeToolNames)...)
 			}
@@ -331,6 +334,16 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 	}
 	if slices.Contains(resourceToolNames, name) {
 		return s.resourceTool(ctx, machine, session, name, args)
+	}
+	if name == assistantwire.AgentCommunicationTool {
+		if assistant || origin == OriginInbox {
+			return proto.TextResult("agent_communication is available only to coding Agent sessions", true)
+		}
+		text, err := s.toolAgentCommunication(ctx, machine, session, args)
+		if err != nil {
+			return proto.TextResult(err.Error(), true)
+		}
+		return proto.TextResult(text, false)
 	}
 	if name == "secret_store" {
 		return s.toolSecretStoreFor(ctx, machine, session, args, assistant)

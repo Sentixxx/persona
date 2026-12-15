@@ -10,6 +10,7 @@
   "external_sources_write": "受信トレイの転送ルール変更",
   "subscription_save": "購読の変更",
   "agent_send": "エージェントへのメッセージ",
+  "agent_communication": "エージェントによる代理連絡",
   "agent_start": "新しいエージェント",
   "task_plan": "タスク計画",
   "agent_interrupt": "エージェントの中断",

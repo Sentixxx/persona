@@ -122,6 +122,7 @@ func (h treeHost) ApplyTodoMemberships(snapshot map[string][]db.TodoAgentRow) {
 	h.todos.mu.Unlock()
 }
 func (h treeHost) TodoMembershipsChanged(ctx context.Context, todoID string) {
+	h.mcpChanges.Notify()
 	h.linksChanged(ctx)
 	h.todosChanged(ctx)
 	if todoID != "" {

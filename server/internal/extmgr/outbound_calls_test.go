@@ -364,6 +364,12 @@ func TestExtmgrOutboundRecallActionSanitization(t *testing.T) {
 	}
 }
 
+func TestOutboundLegacyCommunicationTargetCannotRoute(t *testing.T) {
+	if sanitizeOutboundCanonicalTarget(assistantwire.AgentCommunicationTool) != "" {
+		t.Fatal("a legacy scope marker cannot name a chat")
+	}
+}
+
 func TestExtmgrOutboundPrepareTwoPhaseCanonicalTarget(t *testing.T) {
 	reg := connector.NewRegistry(nil)
 

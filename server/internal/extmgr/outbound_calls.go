@@ -554,7 +554,11 @@ func sanitizeOutboundPathSafeToken(raw string, maxBytes int) string {
 // characters, path separators, dot-dot traversal, and URL query/fragment/
 // percent delimiters.
 func sanitizeOutboundCanonicalTarget(raw string) string {
-	return sanitizeOutboundPathSafeToken(raw, maxOutboundTargetBytes)
+	target := sanitizeOutboundPathSafeToken(raw, maxOutboundTargetBytes)
+	if target == assistantwire.AgentCommunicationTool {
+		return ""
+	}
+	return target
 }
 
 // sanitizeOutboundRecallAction enforces a strict non-gate action token

@@ -39,7 +39,7 @@ var (
 	// inboxRawAtTagRe rejects any raw <at ...> or </at> XML markup in user-supplied
 	// or inbox reply text on outbound-selected sends so untrusted markup can never
 	// smuggle <at user_id="all"> into lark-cli or leak raw XML to external plugins.
-	inboxRawAtTagRe = lazyre.New(`(?i)<\s*/?\s*at(?:\s|/|>|$)`)
+	inboxRawAtTagRe = lazyre.New(`(?i)<[\s\v\x{85}\p{Z}]*/?[\s\v\x{85}\p{Z}]*at(?:[^\p{L}]|$)`)
 )
 
 // ownFullDevice reports whether r was relayed from one of the user's own
