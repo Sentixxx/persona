@@ -3,13 +3,25 @@ package assistantwire
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"iter"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+const MaxInboxSourceLabel = 24
+
+func CheckInboxSourceLabel(label string) error {
+	if !utf8.ValidString(label) || strings.ContainsFunc(label, unicode.IsControl) || utf8.RuneCountInString(strings.TrimSpace(label)) > MaxInboxSourceLabel {
+		return errors.New("inbox source labels must be at most 24 characters and contain no control characters")
+	}
+	return nil
+}
 
 // The inbox (docs/assistant/inbox.md) is the manager's: the items and their state (admission, triage, events, mutes, done,
 // the AI twin, translations) and the /api/v1/inbox… routes, which the hub relays like Routes. The sources are the

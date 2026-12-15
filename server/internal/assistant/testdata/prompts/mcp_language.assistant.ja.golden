@@ -1598,7 +1598,7 @@
   },
   {
     "name": "inbox_post",
-    "description": "Put this conversation into the user's Inbox as a row that opens it, so a result is not missed behind a quiet unread dot. Call it only when the user explicitly asked for it (for example \"tell me if there is anything worth a look\", \"send me the briefing every time\") or when the scheduled task you are running is set to put findings in the Inbox. Never decide on your own to interrupt the user: an ordinary reply, a run with nothing new, or something merely interesting does not go there. `title` is a short name for the row (the task's name or what was found), `summary` one or two sentences saying what to look at, `tier` is `action` when the user has to do something and `fyi` (the default) when it is worth knowing, and `reason` names the request or task setting that makes this post (the user can read it on the row). Calling it again for this conversation soon after updates the same row instead of adding another. It does not push to the phone: use notify_user for that when the user asked for a push.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "description": "Post this conversation to the user's Inbox. The row opens it. Call only when the user explicitly asked or the scheduled task you are running is set to post findings to the Inbox. Never post ordinary replies, runs with nothing new or merely interesting results on your own. Give a short `title` and a one- or two-sentence `summary` of what to check. Use `tier` `action` if the user must act, otherwise `fyi` (default). The user sees `reason`, so name the authorizing request or task setting. Calling again soon updates the same row. This does not push to the phone. Use notify_user only if the user asked for a push.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "input_schema": {
       "type": "object",
       "required": [
@@ -1622,6 +1622,11 @@
         },
         "reason": {
           "type": "string"
+        },
+        "source_label": {
+          "type": "string",
+          "maxLength": 24,
+          "description": "Optional short label for filtering Inbox items. Omit it to keep the current label."
         }
       }
     },

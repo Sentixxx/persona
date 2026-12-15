@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -110,10 +111,11 @@ func (s *Service) inboxPostOn(ctx context.Context) bool {
 
 // inboxPostArgs are inbox_post's arguments.
 type inboxPostArgs struct {
-	Title   string `json:"title"`
-	Summary string `json:"summary"`
-	Tier    string `json:"tier"`
-	Reason  string `json:"reason"`
+	Title       string `json:"title"`
+	Summary     string `json:"summary"`
+	Tier        string `json:"tier"`
+	Reason      string `json:"reason"`
+	SourceLabel string `json:"source_label"`
 }
 
 // toolInboxPost puts the conversation the call comes from into the user's Inbox (prompts/mcp/inbox/inbox_post.md).
@@ -165,6 +167,10 @@ type inboxPostConversation struct{}
 // source "assistant", thread = the conversation. A post within inboxPostWindow of the conversation's row updates that
 // row, reopened when it was handled; any other makes a new one. The user's own policy for the source still applies.
 func (s *Service) postToInbox(ctx context.Context, machine, session string, a inboxPostArgs, now time.Time) (inboxPosted, error) {
+	if err := assistantwire.CheckInboxSourceLabel(a.SourceLabel); err != nil {
+		return inboxPosted{}, err
+	}
+	a.SourceLabel = strings.TrimSpace(a.SourceLabel)
 	// A delayed tool call or scheduled completion must not copy a deleted
 	// transcript into a new or existing Inbox row. Keep the check and save
 	// together with respect to deletion, while preserving already saved rows.
@@ -208,6 +214,9 @@ func (s *Service) postToInbox(ctx context.Context, machine, session string, a in
 	apply := func(row *InboxItem) {
 		prev := seenOf(row)
 		fillConnectorItem(row, thing)
+		if a.SourceLabel != "" {
+			row.SourceLabel = a.SourceLabel
+		}
 		row.DoneAt, row.DoneBy, row.Read = nil, "", false
 		b.noteReceived(row, prev, said)
 		row.Summary, row.Body, row.TriagedBy, row.Urgent = summary, body, "rules", false

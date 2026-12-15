@@ -32,6 +32,38 @@ func postItems(h *inboxHub) (out []*InboxItem) {
 	return out
 }
 
+func TestInboxPostSourceLabel(t *testing.T) {
+	h := postHub(t)
+	post := func(label string) error {
+		raw, err := json.Marshal(inboxPostArgs{Title: "Report", Summary: "One result", Reason: "Requested", SourceLabel: label})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = h.Service.toolInboxPost(t.Context(), "m1", "s1", raw)
+		return err
+	}
+	for _, label := range []string{"  Reports  ", ""} {
+		if err := post(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items := postItems(h)
+	if len(items) != 1 || items[0].Source != "assistant" || items[0].SourceLabel != "Reports" {
+		t.Fatalf("repeated post changed source or lost label: %+v", items)
+	}
+	for _, label := range []string{strings.Repeat("報", 25), "a\nb", "\tReports", "Reports\r", "a\u007fb"} {
+		if err := post(label); err == nil {
+			t.Fatalf("accepted %q", label)
+		}
+	}
+	if got := postItems(h); len(got) != 1 || got[0].SourceLabel != "Reports" {
+		t.Fatalf("invalid post changed the item: %+v", got)
+	}
+	if err := post(strings.Repeat("報", 24)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestInboxPostMakesAGenericRow(t *testing.T) {
 	ctx := context.Background()
 	h := postHub(t)
