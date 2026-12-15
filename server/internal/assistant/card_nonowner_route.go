@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/projects"
@@ -114,7 +115,7 @@ func (s *Service) handNonOwnerCard(ix proto.Interaction) bool {
 	supervisorConversation := cfg.supervisorConversation(ix.SessionID) || s.isLeader(ctx, ix.SessionID)
 	unattended, turnErr := s.unattendedAssistantPermission(ctx, ix)
 	if turnErr != nil && !supervisorConversation {
-		s.workEvent(ix.MachineID, ix.SessionID, "ask_internal_unavailable", map[string]any{"id": ix.ID, "source": src, "reason": "turn_unavailable"})
+		s.workEvent(ix.MachineID, ix.SessionID, "ask_internal_unavailable", reviewerUnavailableEvent(ix.ID, src, "turn_unavailable", turnErr))
 		_ = s.resolveRemembered(ix.ID, proto.Resolution{Dismiss: true, Reason: "internal_turn_unavailable"}, false)
 		return true
 	}
@@ -134,22 +135,34 @@ func (s *Service) handNonOwnerCard(ix proto.Interaction) bool {
 	if supervisorConversation && s.ownerStartedSupervisorPermission(ctx, ix) {
 		return false
 	}
-	to, home := s.internalReviewer(ctx, ix)
+	to, home, reviewerErr := s.internalReviewer(ctx, ix)
 	if to != "" && to == ix.SessionID {
 		return false // never a reviewer of its own card: the owner's (#18719)
 	}
 	if to == "" || home == "" {
-		// Legacy node questions outside the five manager-owned sources keep
-		// their manual-session fallback when Assistant has not been configured.
 		if src == cardAgentQuestion && ix.ToolName != "ask_user" {
-			return false
+			// Legacy node questions keep their manual-session fallback only when
+			// Assistant has not been configured at all.
+			if cfg.Main == "" {
+				// The owner gets this card by design, so no work event: the log names why no reviewer took it.
+				s.logf("card %s: no internal reviewer (%s), legacy owner fallback: %v", ix.ID, reviewerUnavailableReason(reviewerErr), reviewerErr)
+				return false
+			}
+			// Otherwise an Agent's question (or a manager triage card about one) is
+			// never pushed for want of a reviewer: it stays answerable in the apps.
+			s.showUnreviewedQuestion(ix, src, reviewerErr)
+			return true
 		}
-		s.workEvent(ix.MachineID, ix.SessionID, "ask_internal_unavailable", map[string]any{"id": ix.ID, "source": src})
+		reason := reviewerUnavailableReason(reviewerErr)
+		if reason == "reviewer_transient" {
+			s.logf("card %s: %v", ix.ID, reviewerErr)
+		}
+		s.workEvent(ix.MachineID, ix.SessionID, "ask_internal_unavailable", reviewerUnavailableEvent(ix.ID, src, reason, reviewerErr))
 		_ = s.resolveRemembered(ix.ID, proto.Resolution{Dismiss: true, Reason: "internal_reviewer_unavailable"}, false)
 		return true
 	}
 	if err := s.checkCardReviewerReference(ctx, s.referenceKey(home, to), ix); err != nil {
-		s.workEvent(ix.MachineID, ix.SessionID, "ask_internal_unavailable", map[string]any{"id": ix.ID, "source": src, "reason": "card_source_unavailable"})
+		s.workEvent(ix.MachineID, ix.SessionID, "ask_internal_unavailable", reviewerUnavailableEvent(ix.ID, src, "card_source_unavailable", err))
 		_ = s.resolveRememberedOccurrence(ix, proto.Resolution{Dismiss: true, Reason: "internal_reviewer_unavailable"})
 		return true
 	}
@@ -227,6 +240,90 @@ func (s *Service) handNonOwnerCard(ix proto.Interaction) bool {
 		"id":     ix.ID,
 	})
 	return true
+}
+
+// reviewerRetryMax bounds how many supervise ticks retry a reviewer lookup that failed transiently.
+const reviewerRetryMax = 5
+
+// showUnreviewedQuestion keeps an Agent's question whose reviewer could not be resolved on the apps without a push
+// (fail closed: an owner push would be none of the six). A transient lookup failure is retried on the next supervise
+// ticks (retryUnreviewedQuestions), up to reviewerRetryMax; "no reviewer configured" is not retried.
+func (s *Service) showUnreviewedQuestion(ix proto.Interaction, src string, cause error) {
+	reason := reviewerUnavailableReason(cause)
+	transient := reason == "reviewer_transient"
+	if transient {
+		s.logf("card %s: %v", ix.ID, cause)
+	}
+	s.fleet.mu.Lock()
+	p := s.fleet.interactions[ix.ID]
+	if p == nil || p.claimed || p.told || p.route != nil || !p.ix.CreatedAt.Equal(ix.CreatedAt) {
+		s.fleet.mu.Unlock()
+		return
+	}
+	retry := false
+	if transient {
+		p.reviewerRetries++
+		retry = p.reviewerRetries <= reviewerRetryMax
+	}
+	p.reviewerRetry = retry
+	first := !p.reviewerShown
+	p.reviewerShown = true
+	p.ix.Delegating = false
+	shown := p.ix
+	s.fleet.mu.Unlock()
+	if first {
+		s.show(shown)
+	}
+	event := reviewerUnavailableEvent(ix.ID, src, reason, cause)
+	event["retry"] = retry
+	s.workEvent(ix.MachineID, ix.SessionID, "ask_internal_unavailable", event)
+}
+
+// reviewerErrorMax bounds the error text an ask_internal_unavailable event carries.
+const reviewerErrorMax = 300
+
+// reviewerUnavailableReason names why internalReviewer found no reviewer: reviewer_unconfigured when nothing is set
+// up to review (errNoInternalReviewer, or no error at all), reviewer_transient for any lookup failure worth retrying.
+func reviewerUnavailableReason(cause error) string {
+	if cause == nil || errors.Is(cause, errNoInternalReviewer) {
+		return "reviewer_unconfigured"
+	}
+	return "reviewer_transient"
+}
+
+// reviewerUnavailableEvent is the ask_internal_unavailable payload for a card left without a reviewer: always the
+// reason, and the cause's text (truncated) when there is one, so a leaked or held card can be traced to its error.
+func reviewerUnavailableEvent(id, src, reason string, cause error) map[string]any {
+	event := map[string]any{"id": id, "source": src, "reason": reason}
+	if cause != nil {
+		msg := cause.Error()
+		if len(msg) > reviewerErrorMax {
+			msg = strings.ToValidUTF8(msg[:reviewerErrorMax], "") + "…"
+		}
+		event["error"] = msg
+	}
+	return event
+}
+
+// retryUnreviewedQuestions hands questions whose reviewer lookup failed transiently back to handNonOwnerCard, once
+// per supervise tick each, off the tick's way.
+func (s *Service) retryUnreviewedQuestions(now time.Time) {
+	var retry []proto.Interaction
+	s.fleet.mu.Lock()
+	for _, p := range s.fleet.interactions {
+		if !p.reviewerRetry {
+			continue
+		}
+		p.reviewerRetry = false
+		if p.claimed || p.told || p.route != nil || !p.ix.NoExpiry && !p.ix.ExpiresAt.IsZero() && !now.Before(p.ix.ExpiresAt) {
+			continue
+		}
+		retry = append(retry, p.ix)
+	}
+	s.fleet.mu.Unlock()
+	for _, ix := range retry {
+		go s.handNonOwnerCard(ix)
+	}
 }
 
 // outboundCardTarget reads the bound address and open to-do metadata for an internal review.

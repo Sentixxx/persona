@@ -147,8 +147,13 @@ func (c *Component) triageFolderMatcherFor(ctx context.Context, canon, hintHome,
 
 // triageRouteContext fingerprints what a triage routing verdict depended on. A
 // cached verdict is reused only while the session's machine and cwd are unchanged.
+// It is printable JSON ("v2" plus the quoted machine and cwd): the verdict is kept
+// in a jsonb setting, which refuses U+0000, and the settings writer strips NULs, so
+// the former "v1\x00machine\x00cwd" never matched its stored copy. A v1 value (with
+// or without its NULs) no longer matches, so such a session is judged once more.
 func triageRouteContext(machine, cwd string) string {
-	return "v1\x00" + strings.TrimSpace(machine) + "\x00" + strings.TrimSpace(cwd)
+	raw, _ := json.Marshal([]string{"v2", strings.TrimSpace(machine), strings.TrimSpace(cwd)})
+	return string(raw)
 }
 
 // triagePreAssigned returns the master a new triage call must echo instead of

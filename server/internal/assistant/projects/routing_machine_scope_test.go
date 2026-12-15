@@ -210,3 +210,38 @@ func TestProjectModelCandidateFoldersKeepMachine(t *testing.T) {
 		t.Fatalf("candidate JSON lacks machine-scoped folders: %s", raw)
 	}
 }
+
+// The route context is stored in a jsonb setting: it must hold no U+0000 (SQLSTATE 22P05, and the settings writer
+// strips it, so a NUL fingerprint never matched its stored copy), must survive a JSON round trip unchanged, and a
+// legacy v1 value with or without its NULs is judged once more.
+func TestTriageRouteContextIsJSONBSafe(t *testing.T) {
+	key := triageRouteContext(" devbox ", "/home/dev/a|b")
+	if strings.ContainsRune(key, 0) || strings.Contains(key, `\u0000`) {
+		t.Fatalf("route context carries a NUL: %q", key)
+	}
+	raw, err := json.Marshal(SessionTriageClassification{DirectionID: "lead-a", RouteContext: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `\u0000`) {
+		t.Fatalf("stored classification carries a NUL escape: %s", raw)
+	}
+	var back SessionTriageClassification
+	if err := json.Unmarshal(raw, &back); err != nil || back.RouteContext != key {
+		t.Fatalf("round trip changed the route context: %q -> %q (%v)", key, back.RouteContext, err)
+	}
+	if triageRouteContext("devbox", "/home/dev/a|b") != key {
+		t.Fatal("the route context is not trimmed consistently")
+	}
+	if triageRouteContext("dev|box", "x") == triageRouteContext("dev", "box|x") {
+		t.Fatal("a separator inside the machine or cwd made two contexts collide")
+	}
+	sess := proto.Session{SessionID: "s1", Cwd: "/home/dev/wksp"}
+	for _, legacy := range []string{"v1\x00devbox\x00/home/dev/wksp", "v1devbox/home/dev/wksp"} {
+		res := SessionRouteResolution{Source: RouteSourceTriage, DirectionID: "lead-a",
+			Classification: &SessionTriageClassification{DirectionID: "lead-a", RouteContext: legacy}}
+		if got := triagePreAssigned(res, "devbox", sess); got != "" {
+			t.Fatalf("legacy context %q was reused instead of judged once more", legacy)
+		}
+	}
+}

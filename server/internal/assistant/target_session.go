@@ -67,7 +67,14 @@ type targetSession struct {
 	Project   assistantwire.ProjectEffective
 	ReportTo  []string
 	Routed    bool
+	// General: the route is the general (unsorted) manager, not a project or direction master assigned to the source.
+	General bool
 }
+
+// errProjectManagerStarting: project routing names a Project Master whose activation returned no conversation handle
+// yet. Callers that may retry (the internal reviewer lookup) treat it as transient; callers with their own fallback for
+// "no receiver" treat it like an empty target.
+var errProjectManagerStarting = errors.New("project manager is starting: no conversation handle yet")
 
 // resolveTargetSession chooses the receiving conversation for an outgoing
 // delivery. Reading or previewing a route passes wake=false.
@@ -155,6 +162,11 @@ func (s *Service) resolveTargetSession(ctx context.Context, subject deliverySubj
 			if err != nil {
 				return target, err
 			}
+			if node.ResumeHandle == "" {
+				// An activated master without a conversation handle is still starting (or stuck hibernated):
+				// it is no receiver yet, and a reviewer lookup must count it as transient, not as success.
+				return target, errProjectManagerStarting
+			}
 			target.SessionRef = SessionRef{MachineID: sessiontree.RuntimeMachine(node), SessionID: node.ResumeHandle}
 			if current, err := store.GetProject(ctx, p.ID); err == nil {
 				target.Direction = current.MasterDirectionID.String()
@@ -177,7 +189,7 @@ func (s *Service) resolveTargetSession(ctx context.Context, subject deliverySubj
 	if slices.Contains(cfg.Leaders, general) {
 		target := s.targetConversation(ctx, cfg, general)
 		if target.SessionID != subject.Source.SessionID {
-			target.Routed = true
+			target.Routed, target.General = true, true
 			if _, exists, _ := s.directionSnapshot(ctx, general); wake && exists {
 				manager, err := s.wakeUnsortedLeader(ctx)
 				if err != nil {

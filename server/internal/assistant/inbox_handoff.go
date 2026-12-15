@@ -261,6 +261,9 @@ func (s *Service) recordHandoff(ctx context.Context, id string, in handoffReq) (
 // sendHandoff delivers to the item's receiving conversation once per client message ID.
 func (s *Service) sendHandoff(ctx context.Context, inboxID, text, op string) (SessionRef, error) {
 	target, err := s.resolveTargetSession(ctx, deliverySubject{Kind: deliveryInbox, InboxID: inboxID}, true)
+	if errors.Is(err, errProjectManagerStarting) {
+		target, err = targetSession{}, nil // no receiver yet: the main-conversation fallback below, as before
+	}
 	if err != nil {
 		return SessionRef{}, err
 	}
