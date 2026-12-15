@@ -1,9 +1,9 @@
-// Groups inside the inbox's sections (docs/assistant/inbox.md "Grouping and selection", #2059): Needs you, FYI and Collapsed by source
-// or by time (the switch at the top, kept on this device), Done always by time. Pure functions: tests give `now`.
+// Groups inside the inbox's sections (docs/assistant/inbox.md "Grouping and selection", #2059): Needs you, FYI and Collapsed by source,
+// by channel or by time (the switch at the top, kept on this device), Done always by time. Pure functions: tests give `now`.
 import { formatDate, t } from "../i18n";
 import { isLarkSource, type InboxItem } from "./inbox";
 
-export type Grouping = "source" | "time";
+export type Grouping = "source" | "channel" | "time";
 
 /** A group of a section: its key (stable for the folds kept on this device), title and items, in the section's order. */
 export type InboxGroup = { key: string; title: string; items: InboxItem[] };
@@ -94,9 +94,57 @@ export function groupBySource(items: InboxItem[], order: string[], mailName: (ac
   }));
 }
 
-/** The groups of one section: by source or by time (the last message's), or none when there would be only one. */
+/** An item's channel group (docs/assistant/inbox.md "Channels and scopes"): its source and its connector's channel id
+ *  together, since two connectors may use the same id; undefined for an item without a channel. */
+export function channelKey(it: InboxItem): string | undefined {
+  const channel = it.connector?.channel;
+  if (!channel?.id) return undefined;
+  const parts = [it.source, channel.id];
+  if (it.manager || it.account !== it.source || it.lark || it.mail) parts.push(accountKey(it));
+  return `ch:${parts.map(encodeURIComponent).join(":")}`;
+}
+
+function accountKey(item: InboxItem): string {
+  return JSON.stringify([item.manager ?? "", item.source, item.account, item.lark?.ol_account, item.lark?.account_id ?? 1, item.mail?.account_id]);
+}
+
+/**
+ * The items by channel: one group per source and channel, titled by the channel's name (its id without one); an item
+ * without a channel stays in its source's group as By source draws it. Sources keep By source's order (`order`, then the
+ * order they first show up); inside one, its groups go by their newest item (the list is newest first). Two groups of a
+ * section with one title get their source's name after it. Without a channel anywhere this is groupBySource's result.
+ */
+export function groupByChannel(items: InboxItem[], order: string[], mailName: (account: string) => string): InboxGroup[] {
+  const groups = new Map<string, InboxItem[]>();
+  const sources = new Map<string, number>();
+  for (const it of items) {
+    const source = sourceKey(it);
+    if (!sources.has(source)) sources.set(source, sources.size);
+    const k = channelKey(it) ?? source;
+    groups.set(k, [...(groups.get(k) ?? []), it]);
+  }
+  const rank = (it: InboxItem) => {
+    const source = sourceKey(it);
+    return order.includes(source) ? order.indexOf(source) : order.length + sources.get(source)!;
+  };
+  const sorted = [...groups].sort((a, b) => rank(a[1][0]) - rank(b[1][0]));
+  const bySource = new Map(groupBySource(items.filter((it) => !channelKey(it)), order, mailName).map((g) => [g.key, g.title]));
+  const titled = sorted.map(([key, list]) => {
+    const channel = key.startsWith("ch:") ? list[0].connector?.channel : undefined;
+    return { key, title: channel ? channel.name || channel.id : bySource.get(key) ?? key, items: list, channel: Boolean(channel) };
+  });
+  const seen = new Map<string, number>();
+  for (const g of titled) seen.set(g.title, (seen.get(g.title) ?? 0) + 1);
+  return titled.map(({ key, title, items: list, channel }) => ({
+    key,
+    title: channel && seen.get(title)! > 1 ? `${title} · ${list[0].account_name || list[0].source}` : title,
+    items: list,
+  }));
+}
+
+/** The groups of one section: by source, by channel or by time (the last message's), or none when there would be only one. */
 export function sectionGroups(items: InboxItem[], grouping: Grouping, now: number, order: string[], mailName: (account: string) => string): InboxGroup[] {
-  const groups = grouping === "time" ? groupByTime(items, now, (it) => it.updated_at) : groupBySource(items, order, mailName);
+  const groups = grouping === "time" ? groupByTime(items, now, (it) => it.updated_at) : grouping === "channel" ? groupByChannel(items, order, mailName) : groupBySource(items, order, mailName);
   return groups.length > 1 ? groups : [];
 }
 

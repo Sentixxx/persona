@@ -2,7 +2,10 @@ package connectorwire
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Tier is the inbox's tier a connector's rules decide for a thing (InboxThing.Tier).
@@ -95,7 +98,71 @@ type InboxThing struct {
 	// OwnerPromise is an observation from the built-in Lark CLI pilot. The
 	// assistant consumes it before admitting an ordinary Inbox item.
 	OwnerPromise *OwnerPromise `json:"owner_promise,omitempty"`
+	Channel      *ThingChannel `json:"channel,omitempty"`
 }
+
+// ThingChannel is the conversation a thing came from within its connector: ID is stable for it (the connector's own,
+// compared only with the same connector's), Kind what it is and Name what people read.
+type ThingChannel struct {
+	ID   ThingChannelID   `json:"id"`
+	Kind ThingChannelKind `json:"kind"`
+	Name string           `json:"name,omitempty"`
+}
+
+// ThingChannelID is a connector's own id of one of its conversations: stable for it, compared only with ids of the
+// same connector.
+type ThingChannelID string
+
+// ThingChannelKind is what a channel is, a closed set. A kind the hub does not know is kept as ChannelOther.
+type ThingChannelKind string
+
+// The kinds of a channel.
+const (
+	ChannelDirect   ThingChannelKind = "direct"
+	ChannelGroup    ThingChannelKind = "group"
+	ChannelTopic    ThingChannelKind = "topic"
+	ChannelMail     ThingChannelKind = "mail"
+	ChannelWebhook  ThingChannelKind = "webhook"
+	ChannelSchedule ThingChannelKind = "schedule"
+	ChannelRepo     ThingChannelKind = "repo"
+	ChannelDoc      ThingChannelKind = "doc"
+	ChannelOther    ThingChannelKind = "other"
+)
+
+// Known says whether k is one of the kinds.
+func (k ThingChannelKind) Known() bool {
+	switch k {
+	case ChannelDirect, ChannelGroup, ChannelTopic, ChannelMail, ChannelWebhook, ChannelSchedule, ChannelRepo, ChannelDoc, ChannelOther:
+		return true
+	}
+	return false
+}
+
+// The most a channel's id (bytes) and name (runes) may be.
+const (
+	ChannelIDMost   = 128
+	ChannelNameMost = 80
+)
+
+// Usable gives the channel as the hub keeps it (its name trimmed, a kind it does not know as ChannelOther), and
+// whether it holds: an id of 1 to ChannelIDMost bytes without control characters and a name of at most
+// ChannelNameMost characters without control characters.
+func (c *ThingChannel) Usable() (ThingChannel, bool) {
+	if c == nil || c.ID == "" || len(c.ID) > ChannelIDMost || hasControl(string(c.ID)) {
+		return ThingChannel{}, false
+	}
+	name := strings.TrimSpace(c.Name)
+	if utf8.RuneCountInString(name) > ChannelNameMost || hasControl(name) {
+		return ThingChannel{}, false
+	}
+	kind := c.Kind
+	if !kind.Known() {
+		kind = ChannelOther
+	}
+	return ThingChannel{ID: c.ID, Kind: kind, Name: name}, true
+}
+
+func hasControl(s string) bool { return strings.ContainsFunc(s, unicode.IsControl) }
 
 // OwnerPromise carries the exact source of a hand-typed follow-up. Request
 // identifies the preceding request when the connector could verify it.

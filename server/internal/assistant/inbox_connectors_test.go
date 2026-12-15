@@ -9,6 +9,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/extwire"
 )
 
@@ -45,6 +46,22 @@ func openItems(h *inboxHub) []*InboxItem {
 		}
 	}
 	return out
+}
+
+func TestInboxConnectorChannelListed(t *testing.T) {
+	move := thing("first", time.Now())
+	move.Channel = &connectorwire.ThingChannel{ID: "room", Kind: "group", Name: " Room "}
+	var row InboxItem
+	fillConnectorItem(&row, move)
+	move.Channel.Name = "Renamed"
+	if got := row.listed().Connector.Channel; got == nil || got.ID != "room" || got.Name != "Room" {
+		t.Fatalf("listed channel = %+v", got)
+	}
+	move.Channel.ID = ""
+	fillConnectorItem(&row, move)
+	if row.listed().Connector.Channel != nil {
+		t.Fatal("invalid channel kept on the updated item")
+	}
 }
 
 // One open item per thread gathers its moves; done, a later move starts a new item, the same one does not; a thing

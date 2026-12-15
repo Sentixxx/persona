@@ -86,6 +86,7 @@
   "selected_count_other": "{count} selected",
   "grouping": "Group by",
   "by_source": "By source",
+  "by_channel": "By channel",
   "by_time": "By time",
   "jump_to": "Jump to",
   "fold_all": "Collapse all",

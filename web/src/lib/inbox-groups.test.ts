@@ -2,8 +2,9 @@
 // The inbox's groups (#2059): the time boundaries (local calendar days; just now only in Done; the last week by day,
 // then 7+ days and 1+ month), the source order (the chips'), one group means none.
 import { describe, expect, it } from "vitest";
+import { t } from "../i18n";
 import type { InboxItem } from "./inbox";
-import { dayGroupCounts, doneGroups, groupBySource, openAtFirst, sectionGroups, sortTimeKeys, sourceKey, timeKey, timeRange } from "./inbox-groups";
+import { channelKey, dayGroupCounts, doneGroups, groupByChannel, groupBySource, openAtFirst, sectionGroups, sortTimeKeys, sourceKey, timeKey, timeRange } from "./inbox-groups";
 
 // Mon 9 Nov 2026, 15:00 local
 const now = new Date(2026, 10, 9, 15, 0).getTime();
@@ -73,6 +74,82 @@ describe("groups", () => {
     expect(openAtFirst("action", "lark")).toBe(true);
     expect(openAtFirst("noise", "mail:acc1")).toBe(true);
     expect(["just", "today", "yesterday", "week"].map((k) => openAtFirst("done", k))).toEqual([true, true, false, false]);
+  });
+});
+
+// docs/assistant/inbox.md "Channels and scopes" (#21259): a channel is its item's source and the connector's channel id.
+describe("By channel", () => {
+  type Channel = NonNullable<NonNullable<InboxItem["connector"]>["channel"]>;
+  const names: Record<string, string> = { examplechat: "Example chat", otherchat: "Other chat" };
+  const chat = (id: string, source: string, channel?: Channel, patch: Partial<InboxItem> = {}) =>
+    item(id, { source, account: source, account_name: names[source] ?? source, connector: { thread: id, ...(channel && { channel }) }, ...patch });
+  const order = ["lark", "c:examplechat", "c:otherchat"];
+  const mailName = (a: string) => a;
+  const release: Channel = { id: "oc_release", kind: "group", name: "Release room" };
+  it("keeps the same channel id and name apart across accounts and managers", () => {
+    const items = [
+      chat("one", "chat", release, { account: "work", manager: "first" }),
+      chat("two", "chat", release, { account: "home", manager: "first" }),
+      chat("three", "chat", release, { account: "work", manager: "second" }),
+    ];
+    expect(groupByChannel(items, order, mailName).map(group => group.items.map(row => row.id))).toEqual([["one"], ["three"], ["two"]]);
+  });
+  const rows = (groups: { key: string; title: string; items: InboxItem[] }[]) => groups.map((g) => [g.key, g.title, g.items.map((it) => it.id)]);
+
+  it("a group per channel, titled by its name (its id without one); items without one stay in their source's group", () => {
+    const list = [
+      chat("e1", "examplechat", release),
+      chat("e2", "examplechat", { id: "hook_ci", kind: "webhook" }),
+      chat("e3", "examplechat", release),
+      chat("e4", "examplechat"),
+      chat("e5", "examplechat", { id: "dm_lucy", kind: "direct", name: "Lucy" }),
+    ];
+    // inside a source, by newest item (the list is newest first)
+    expect(rows(groupByChannel(list, order, mailName))).toEqual([
+      ["ch:examplechat:oc_release", "Release room", ["e1", "e3"]],
+      ["ch:examplechat:hook_ci", "hook_ci", ["e2"]],
+      ["c:examplechat", "Example chat", ["e4"]],
+      ["ch:examplechat:dm_lucy", "Lucy", ["e5"]],
+    ]);
+    expect(channelKey(list[0])).toBe("ch:examplechat:oc_release");
+    expect(channelKey(list[3])).toBeUndefined();
+    // both halves encoded, so neither can run into the other
+    expect(channelKey(chat("x", "a:b", { id: "c:d/e", kind: "group" }))).toBe("ch:a%3Ab:c%3Ad%2Fe");
+  });
+
+  it("keeps By source's order of sources, two connectors' channels of one id apart, and names the source when titles meet", () => {
+    const list = [
+      chat("o1", "otherchat", release),
+      chat("e1", "examplechat", release),
+      item("l1"),
+      chat("e2", "examplechat", { id: "oc_design", kind: "group", name: "Design" }),
+      chat("u1", "unlisted", { id: "room", kind: "topic", name: "Room" }),
+    ];
+    expect(rows(groupByChannel(list, order, mailName))).toEqual([
+      ["lark", t("lib-inbox-groups.group_lark"), ["l1"]],
+      ["ch:examplechat:oc_release", "Release room · Example chat", ["e1"]],
+      ["ch:examplechat:oc_design", "Design", ["e2"]],
+      ["ch:otherchat:oc_release", "Release room · Other chat", ["o1"]],
+      // a source the chips don't name comes after them, as By source puts it
+      ["ch:unlisted:room", "Room", ["u1"]],
+    ]);
+  });
+
+  it("is By source exactly while no item has a channel, and sectionGroups draws it", () => {
+    const list = [
+      item("g1", { source: "github", account: "github", account_name: "GitHub", connector: { thread: "t" } }),
+      item("x1", { source: "moments", account: "x", account_name: "Moments" }),
+      item("m1", { source: "mail", account: "acc1" }),
+      item("l1"),
+      item("y1", { source: "other", account: "y", account_name: "Other" }),
+      item("x2", { source: "moments", account: "x", account_name: "Moments" }),
+    ];
+    const chips = ["lark", "mail:acc1", "c:github"];
+    expect(groupByChannel(list, chips, mailName)).toEqual(groupBySource(list, chips, mailName));
+    expect(sectionGroups([chat("e1", "examplechat", release), chat("e2", "examplechat", { id: "oc_design", kind: "group" })], "channel", now, order, mailName).map((g) => g.key))
+      .toEqual(["ch:examplechat:oc_release", "ch:examplechat:oc_design"]);
+    // one channel: one group, so no titles
+    expect(sectionGroups([chat("e1", "examplechat", release), chat("e3", "examplechat", release)], "channel", now, order, mailName)).toEqual([]);
   });
 });
 

@@ -77,6 +77,7 @@
   "selected_count": "已选 {count} 项",
   "grouping": "分组方式",
   "by_source": "按来源",
+  "by_channel": "按频道",
   "by_time": "按时间",
   "jump_to": "跳转至",
   "fold_all": "全部折叠",

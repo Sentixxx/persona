@@ -86,8 +86,9 @@ function GroupingButton({ open, onClick }: { open: boolean; onClick: MouseEventH
 
 /** `grouping`: the list's grouping, chosen in the menu at the row's end; `groupable`: false where the choice is not grouped
  *  (Done, In progress), which hides the menu's button (out of sight, the keyboard's and screen readers' reach) but keeps
- *  its place, so All doesn't move under the pointer between choices. */
-export function InboxBar({ entries, chosen, onPick, grouping, groupable, onGrouping }: { entries: BarEntry[]; chosen: BarChoice; onPick: (choice: BarChoice) => void; grouping: Grouping; groupable: boolean; onGrouping: (g: Grouping) => void }) {
+ *  its place, so All doesn't move under the pointer between choices. `channels`: some item names its connector's channel,
+ *  so the menu offers By channel (also while it is the grouping, so it can be seen and changed). */
+export function InboxBar({ entries, chosen, onPick, grouping, groupable, onGrouping, channels = false }: { entries: BarEntry[]; chosen: BarChoice; onPick: (choice: BarChoice) => void; grouping: Grouping; groupable: boolean; onGrouping: (g: Grouping) => void; channels?: boolean }) {
   const pills = useRef<(HTMLButtonElement | null)[]>([]);
   const strip = useRef<HTMLDivElement>(null);
   const stripRow = useSidewaysRow({ ref: strip });
@@ -167,9 +168,9 @@ export function InboxBar({ entries, chosen, onPick, grouping, groupable, onGroup
       </div>
       {menu.anchor && groupable && (
         <Menu anchor={menu.anchor} onClose={menu.close} align="right" width={180} header={t("inbox-inboxlist.grouping")}
-          items={(["source", "time"] as const).map((g) => ({
+          items={(["source", "channel", "time"] as const).filter((g) => g !== "channel" || channels || grouping === "channel").map((g) => ({
             key: g,
-            label: g === "source" ? t("inbox-inboxlist.by_source") : t("inbox-inboxlist.by_time"),
+            label: g === "source" ? t("inbox-inboxlist.by_source") : g === "channel" ? t("inbox-inboxlist.by_channel") : t("inbox-inboxlist.by_time"),
             radio: true,
             checked: grouping === g,
             onSelect: () => onGrouping(g),

@@ -254,7 +254,12 @@ export interface InboxConnector {
    *  hub, a connector that sends none), the initial. */
   avatar_url?: string;
   rule_tier?: string;
+  /** The connector's conversation the thread is in (docs/assistant/inbox.md "Channels and scopes"); none unless it names one. */
+  channel?: { id: string; kind: InboxChannelKind; name?: string };
 }
+
+/** What kind of conversation a connector channel is (#21259): a closed set; the hub records any other kind as "other". */
+export type InboxChannelKind = "direct" | "group" | "topic" | "mail" | "webhook" | "schedule" | "repo" | "doc" | "other";
 
 // ── one item ─────────────────────────────────────────────
 

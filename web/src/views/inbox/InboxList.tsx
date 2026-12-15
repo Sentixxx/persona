@@ -6,7 +6,7 @@ import { agentDraft, conversationRoute, interactionAsk, interactionTitle, isDone
 import { lineSummary, markdownInSummary, withoutMarks } from "../../lib/inbox-markdown";
 import { agentWorking, connectorSources, KIND_FILTERS, labelIsUrgent, mailAccounts, repeatsSummary, interactionAgentTitle, listInboxMutes, muteLine, muteShortName, muteTitle, policyMenuTitle, unmuteInbox, BULK_CONFIRM_AT, bulkScope, bulkScopeName, mailShort } from "../../lib/inbox-page";
 import { nowText, rowMeta } from "../../lib/inbox-now";
-import { dayGroupCounts, doneGroups, groupBySource, groupByTime, openAtFirst, sortTimeKeys, timeRange, timeTitle, type Grouping, type InboxGroup } from "../../lib/inbox-groups";
+import { dayGroupCounts, doneGroups, groupByChannel, groupBySource, groupByTime, openAtFirst, sortTimeKeys, timeRange, timeTitle, type Grouping, type InboxGroup } from "../../lib/inbox-groups";
 import { barLanding, barRows, barSectionOf, barStep, inboxBar, searching, type BarChoice } from "../../lib/inbox-bar";
 import { useMailAccounts } from "../../lib/mail";
 import { hubTranslation, useTranslatePrefs } from "../../lib/translate";
@@ -131,7 +131,7 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
   }, [sourceVisibility.lark, source, sourceVisibility.mail, kind]);
   // Needs you, FYI and Collapsed by source or by time (#2059), kept on this device; Done is always by time
   const [groupingSaved, setGrouping] = useStored("inbox.grouping");
-  const grouping: Grouping = groupingSaved === "time" ? "time" : "source";
+  const grouping: Grouping = groupingSaved === "time" || groupingSaved === "channel" ? groupingSaved : "source";
   const [folds, putFold] = useFolds();
   const history = useInbox((st) => st.history);
   const historyMore = useInbox((st) => st.historyMore);
@@ -203,6 +203,7 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
   // current one's items name
   const chips = mailAccounts(mine.several ? [] : accounts, items);
   const connectors = useMemo(() => connectorSources(items), [items]);
+  const channels = useMemo(() => items.some(item => item.connector?.channel?.id), [items]);
   const failed = Boolean(error) && !items.length;
   const empty = !s.tiers.action.length && !s.tiers.working.length && !s.tiers.fyi.length && !s.tiers.noise.length && !agents.length;
   // the current assistant offline (several assistants): the hub's merged list leaves it out, so nothing here means it
@@ -289,7 +290,7 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
     const tiers = TIERS.map((tier) => {
       const list = sec.tiers[tier.key];
       const waiting = tier.key === "action" ? ags : [];
-      const groups: InboxGroup[] = tier.key === "working" ? [] : grouping === "time" ? groupByTime(list, now, (it) => it.updated_at) : groupBySource(list, order, mailName);
+      const groups: InboxGroup[] = tier.key === "working" ? [] : grouping === "time" ? groupByTime(list, now, (it) => it.updated_at) : grouping === "channel" ? groupByChannel(list, order, mailName) : groupBySource(list, order, mailName);
       return { tier, list, waiting, groups, titled: tier.key !== "working" && (groups.length > 1 || (waiting.length > 0 && list.length > 0)) };
     });
     const done = doneWithHistory(sec.done, scoped(history, mine), { source, kind, query, folder });
@@ -510,7 +511,7 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
         own side padding (its trailing grouping button's mark, not its box, lines up with the search field's end) */}
     <div className="shrink-0 px-3 pt-3 sm:px-4">
       <div className="mx-auto max-w-[760px]">
-        <InboxBar entries={sectionBar.bar} chosen={choice} onPick={pickChoice} grouping={grouping} groupable={choice !== "done" && choice !== "working"} onGrouping={(g) => setGrouping(g === "source" ? "" : g)} />
+        <InboxBar entries={sectionBar.bar} chosen={choice} onPick={pickChoice} grouping={grouping} groupable={choice !== "done" && choice !== "working"} onGrouping={(g) => setGrouping(g === "source" ? "" : g)} channels={channels} />
       </div>
     </div>
     {/* `overflow-y-auto` alone makes this a scroll container on both axes, so a row or a long chip (a connector's name)

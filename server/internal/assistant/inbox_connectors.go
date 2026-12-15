@@ -40,6 +40,7 @@ type InboxConnector struct {
 	// Tags are what the thread is about (its repository, chat, sender…): what it can be muted by.
 	Tags         []connector.Tag             `json:"tags,omitempty"`
 	OwnerPromise *connectorwire.OwnerPromise `json:"owner_promise,omitempty"`
+	Channel      *connectorwire.ThingChannel `json:"channel,omitempty"`
 }
 
 // settleConnector files the connector's open items its rules now leave out (made under older rules, a muted
@@ -320,6 +321,9 @@ func fillConnectorItem(it *InboxItem, t connector.InboxThing) {
 	}
 	it.Connector = &InboxConnector{Thread: t.Thread, Label: t.Label, URL: t.URL, ThreadState: t.ThreadState, OpenURL: t.OpenURL, ReplyTo: t.ReplyTo, CanReply: t.CanReply,
 		Avatar: thingAvatar(t), RuleTier: string(rule), OwnerAssigned: t.OwnerAssigned, Tags: t.Tags, OwnerPromise: t.OwnerPromise}
+	if channel, ok := t.Channel.Usable(); ok {
+		it.Connector.Channel = &channel
+	}
 	if where := whereOf(t.Tags); where != "" {
 		it.Where = where
 	}
