@@ -2905,6 +2905,7 @@ func (s *Service) runTaskDispatch(t Task, due, now time.Time, manual, retried bo
 		s.logf("task %s: %v", t.ID, err)
 		return s.failTaskRun(ctx, t, run, err, unknown)
 	}
+	s.seedTaskConversationPick(ctx, &sess, model.override)
 	run.MachineID, run.SessionID = sess.MachineID, sess.SessionID
 	s.logf("task %s ran %s after its time (new conversation %s, kept for the next runs)", t.ID, lateness(due, time.Now()), short(sess.SessionID))
 	s.adoptConversation(t.ID, sess.MachineID, sess.SessionID, sess.Launcher, ex)
@@ -2923,6 +2924,32 @@ func (s *Service) runTaskDispatch(t Task, due, now time.Time, manual, retried bo
 	}
 	startRun(m)
 	return sess, nil
+}
+
+func (s *Service) seedTaskConversationPick(ctx context.Context, sess *proto.Session, override ModelBinding) {
+	if sess.MachineID == "" || sess.ModelPick != nil || (override.Provider == "" && override.Model == "" && override.Effort == "") {
+		return
+	}
+	pick := s.startPick(ctx, sess, sess.Launcher, sess.Model, sess.Effort, "", "", true)
+	if pick == nil {
+		return
+	}
+	selected := pick
+	err := s.updateModelPick(ctx, sess.SessionID, func(current modelPick, exists bool) (*modelPick, bool) {
+		if exists {
+			selected = nil
+			if current.MachineID == sess.MachineID {
+				selected = &current
+			}
+			return nil, false
+		}
+		return pick, true
+	})
+	if err != nil {
+		s.logf("[%s] %s: keep the scheduled conversation's model choice: %v", sess.MachineID, short(sess.SessionID), err)
+	} else if selected != nil {
+		sess.ModelPick = selected.wire()
+	}
 }
 
 // resumeOwn sends a run into the task's own conversation sid on machine (params: its assistant.send). A conversation

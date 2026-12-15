@@ -261,6 +261,25 @@ describe("a Persona chat's pill on a hub that keeps picks", () => {
     expect(pill().textContent).toContain("Haiku 5.5");
   });
 
+  it("shows a scheduled task's pinned model in its composer once the hub seeds the conversation pick", async () => {
+    // The task runs on its own launcher/model (here Haiku), while Main chat's default is Opus. The hub seeds the new
+    // task conversation with that binding as model_pick; the pill must show the pick, not the inherited default.
+    await show(chat({
+      origin: "task",
+      origin_ref: "fu_watch",
+      launcher: "claude",
+      model: "haiku",
+      effort: "high",
+      model_pick: { launcher: "claude", model: "haiku", effort: "high" },
+    }));
+    expect(pill().textContent).toContain("Haiku 5.5");
+    expect(pill().textContent).not.toContain("Opus 5.5");
+    await open();
+    expect(strip()!.getAttribute("data-pick-strip")).toBe("pick");
+    act(() => root.render(<></>));
+    await flush();
+  });
+
   it("shows the background supervisor what its own model purpose runs, not Main chat's (#9248)", async () => {
     Object.assign(getState().assistant!, { main: "other", background_supervisor: "c1" });
     superviseSetup = { provider: "claude", model: "haiku", effort: "low" }; // Model configuration set the supervisor apart: Haiku, Main chat stays Opus

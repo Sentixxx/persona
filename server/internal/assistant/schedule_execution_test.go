@@ -17,6 +17,88 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+func TestTaskConversationSeedsItsModelPick(t *testing.T) {
+	service, hub := pickFixture(t)
+	ctx := context.Background()
+	setTasks(service, Task{ID: "fu_watch", Title: "watch", Prompt: "run", MachineID: "server", Repeat: repeatOnce, Enabled: true})
+	setModel(t, service, "task.fu_watch", ModelBinding{Provider: "launcher.gw", Model: "m1", Effort: "high"})
+	sess, err := runNow(t, service, "fu_watch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess.SessionID == "" {
+		t.Fatal("no session id")
+	}
+	if sess.ModelPick == nil || sess.ModelPick.Launcher != "gw" || sess.ModelPick.Model != "m1" || sess.ModelPick.Effort != "high" {
+		t.Fatalf("the new task conversation carries the task pick: %+v", sess.ModelPick)
+	}
+	if params := hub.lastSend(t); params["launcher"] != "gw" || params["model"] != "m1" || params["effort"] != "high" {
+		t.Fatalf("the task's own start send uses the task binding: %v", params)
+	}
+	stored, ok, err := service.readModelPick(ctx, "server", sess.SessionID)
+	if err != nil || !ok {
+		t.Fatalf("pick not persisted: ok=%v err=%v", ok, err)
+	}
+	if stored.Launcher != "gw" || stored.Model != "m1" || stored.Effort != "high" {
+		t.Fatalf("stored pick differs: %+v", stored)
+	}
+	hub.setSessions("server", proto.Session{SessionID: sess.SessionID, Assistant: true, Launcher: "gw", Model: "m1", Effort: "high"})
+	if params, err := send(t, service, sess.SessionID, map[string]any{}); err != nil {
+		t.Fatalf("manual reply: %v", err)
+	} else if params["launcher"] != "gw" || params["model"] != "m1" || params["effort"] != "high" {
+		t.Fatalf("manual reply must keep the task's pick: %v", params)
+	}
+}
+
+func TestTaskConversationWithoutOwnModelKeepsFollowingDefault(t *testing.T) {
+	service, hub := pickFixture(t)
+	setTasks(service, Task{ID: "fu_plain", Title: "plain", Prompt: "run", MachineID: "server", Repeat: repeatOnce, Enabled: true})
+	sess, err := runNow(t, service, "fu_plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess.ModelPick != nil {
+		t.Fatalf("an inherited task must not get a seeded pick: %+v", sess.ModelPick)
+	}
+	if _, ok, err := service.readModelPick(t.Context(), "server", sess.SessionID); ok || err != nil {
+		t.Fatalf("no pick should be persisted for an inherited task: ok=%v err=%v", ok, err)
+	}
+	hub.setSessions("server", proto.Session{SessionID: sess.SessionID, Assistant: true, Launcher: "gw"})
+	if params, err := send(t, service, sess.SessionID, map[string]any{}); err != nil {
+		t.Fatalf("manual reply: %v", err)
+	} else if params["launcher"] != "gw" {
+		t.Fatalf("inherited task conversation follows the default launcher: %v", params)
+	}
+}
+
+func TestTaskConversationSeedDoesNotOverwritePick(t *testing.T) {
+	service, hub := pickFixture(t)
+	ctx := context.Background()
+	setTasks(service, Task{ID: "fu_keep", Title: "keep", Prompt: "run", MachineID: "server", Repeat: repeatOnce, Enabled: true})
+	override := ModelBinding{Provider: "launcher.gw", Model: "m1", Effort: "high"}
+	setModel(t, service, "task.fu_keep", override)
+	sess, err := runNow(t, service, "fu_keep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub.setSessions("server", proto.Session{SessionID: sess.SessionID, Assistant: true, Launcher: "gw", Model: "m1"})
+	if response := putPick(t, service, sess.SessionID, `{"launcher":"claude","model":"opus"}`); response.Code != 200 {
+		t.Fatalf("PUT owner pick: %d %s", response.Code, response.Body.String())
+	}
+	sess.ModelPick = nil
+	service.seedTaskConversationPick(ctx, &sess, override)
+	stored, ok, err := service.readModelPick(ctx, "server", sess.SessionID)
+	if err != nil || !ok {
+		t.Fatalf("pick unreadable: ok=%v err=%v", ok, err)
+	}
+	if stored.Launcher != "claude" || stored.Model != "opus" {
+		t.Fatalf("owner pick was overwritten: %+v", stored)
+	}
+	if sess.ModelPick == nil || sess.ModelPick.Model != "opus" || sess.ModelPick.Launcher != "claude" {
+		t.Fatalf("reconciled start missed the owner's pick: %+v", sess.ModelPick)
+	}
+}
+
 func TestTaskExecutionSaveAndRun(t *testing.T) {
 	f := newFakeHub().withMachine()
 	f.sessions["remote"] = nil

@@ -646,14 +646,26 @@ func validPickEffort(effort string) bool {
 }
 
 func (s *Service) keepStartPick(ctx context.Context, sess *proto.Session, launcher, model, effort, runtime, channel string, allowEffortOnly bool) {
+	pick := s.startPick(ctx, sess, launcher, model, effort, runtime, channel, allowEffortOnly)
+	if pick == nil {
+		return
+	}
+	if err := s.setModelPick(ctx, sess.SessionID, pick); err != nil {
+		s.logf("[%s] %s: keep the model it started on: %v", sess.MachineID, short(sess.SessionID), err)
+		return
+	}
+	sess.ModelPick = pick.wire()
+}
+
+func (s *Service) startPick(ctx context.Context, sess *proto.Session, launcher, model, effort, runtime, channel string, allowEffortOnly bool) *modelPick {
 	launcher, model, effort = strings.TrimSpace(launcher), strings.TrimSpace(model), strings.TrimSpace(effort)
 	runtime, channel = strings.TrimSpace(runtime), strings.TrimSpace(channel)
 	if sess == nil || sess.SessionID == "" || sess.Launcher == "" {
-		return
+		return nil
 	}
 	hasRoute := launcher != "" || model != "" || runtime != "" || channel != ""
 	if !hasRoute && (!allowEffortOnly || !validPickEffort(effort)) {
-		return // an effort alone without a purpose (iOS sends its last one with every start) is no pick: Model configuration still holds
+		return nil // an effort alone without a purpose (iOS sends its last one with every start) is no pick: Model configuration still holds
 	}
 	model, effort = s.normalizeAgyVariantOn(ctx, sess.MachineID, sess.Launcher, cmp.Or(runtime, sess.Agent), model, effort, false)
 	ranModel := sess.Model
@@ -661,12 +673,12 @@ func (s *Service) keepStartPick(ctx context.Context, sess *proto.Session, launch
 		ranModel = *sess.RequestedModel
 	}
 	if launcher != "" && launcher != sess.Launcher {
-		return // it fell back: the pick is not what runs
+		return nil // it fell back: the pick is not what runs
 	}
 	if model == "default" && ranModel == "" {
 		model = ""
 	} else if model != "" && !startModelMatches(model, effort, ranModel) {
-		return // it fell back: the pick is not what runs
+		return nil // it fell back: the pick is not what runs
 	}
 	if !validPickEffort(effort) {
 		effort = ""
@@ -674,12 +686,7 @@ func (s *Service) keepStartPick(ctx context.Context, sess *proto.Session, launch
 	if !hasRoute {
 		model = ranModel
 	}
-	p := modelPick{MachineID: sess.MachineID, Launcher: sess.Launcher, Model: model, Effort: effort, Runtime: runtime, Channel: channel, At: time.Now().UTC()}
-	if err := s.setModelPick(ctx, sess.SessionID, &p); err != nil {
-		s.logf("[%s] %s: keep the model it started on: %v", sess.MachineID, short(sess.SessionID), err)
-		return
-	}
-	sess.ModelPick = p.wire()
+	return &modelPick{MachineID: sess.MachineID, Launcher: sess.Launcher, Model: model, Effort: effort, Runtime: runtime, Channel: channel, At: time.Now().UTC()}
 }
 
 func startModelMatches(asked, effort, ran string) bool {
