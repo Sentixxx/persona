@@ -166,10 +166,11 @@ type pushPolicy struct {
 	// (so notify_user.main / notify_user.others apply only to explicit notify_user alerts when
 	// grading or attention mode is active); mainConv records whether the notification originated
 	// from the assistant's main conversation.
-	derivedLevel bool
-	asked        bool
-	mainConv     bool
-	gateClass    assistantwire.PushGateClass
+	derivedLevel      bool
+	asked             bool
+	mainConv          bool
+	gateClass         assistantwire.PushGateClass
+	scheduledBriefing bool
 	// link is the page the push opens (assistantwire.Notification.Link, checked): the payload carries it as `link`.
 	link string
 }

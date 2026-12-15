@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -162,6 +163,151 @@ func TestScheduledRoundToolMediaAndRestart(t *testing.T) {
 	}
 	if _, ok := restarted.liveRound("server", "round", now); ok {
 		t.Fatal("a persisted run restored a live authorization")
+	}
+}
+
+func TestBriefingNoticeBasisAndExecutionGrantAreIndependent(t *testing.T) {
+	task := depsTask()
+	task.EveryRunNotice = true
+	task.NoticeGrant = task.noticeBasis()
+	if !task.scheduledBriefingAllowed() || task.liveGrant() != nil {
+		t.Fatal("notice permission must not authorize task execution")
+	}
+	executionOnly := granted(depsTask())
+	if executionOnly.scheduledBriefingAllowed() || executionOnly.liveGrant() == nil {
+		t.Fatal("execution permission must not authorize a briefing")
+	}
+	for name, change := range map[string]func(*Task){
+		"task id":  func(next *Task) { next.ID = "other" },
+		"clock":    func(next *Task) { next.Time = "23:00" },
+		"weekdays": func(next *Task) { next.Weekdays = []int{2} },
+		"content":  func(next *Task) { next.Prompt += " revised" },
+		"delivery": func(next *Task) { next.Delivery = &TaskDelivery{} },
+		"asked":    func(next *Task) { next.Push = pushAsked },
+	} {
+		t.Run(name, func(t *testing.T) {
+			next := []Task{task}
+			change(&next[0])
+			if next[0].scheduledBriefingAllowed() {
+				t.Fatal("changed task retained the exemption")
+			}
+			dropEditedTaskGrants([]Task{task}, next)
+			if next[0].NoticeGrant != "" {
+				t.Fatal("stale notice grant survived the edit")
+			}
+			restored := task
+			restored.NoticeGrant = next[0].NoticeGrant
+			if restored.scheduledBriefingAllowed() {
+				t.Fatal("changing the configuration back revived the grant")
+			}
+		})
+	}
+	task.Push = pushAsked
+	task.NoticeGrant = task.noticeBasis()
+	if task.scheduledBriefingAllowed() {
+		t.Fatal("asked cannot be exempt even with a matching digest")
+	}
+	for _, original := range tasksFrom(defaultRoutines(i18n.En), nil) {
+		if !original.scheduledBriefingAllowed() {
+			t.Fatalf("unmodified built-in %q was held", original.ID)
+		}
+		altered := original
+		altered.Time = "03:05"
+		if altered.scheduledBriefingAllowed() {
+			t.Fatal("retimed built-in was exempt")
+		}
+		altered = original
+		altered.Prompt += " "
+		if altered.scheduledBriefingAllowed() {
+			t.Fatal("a modified prompt passed as the built-in")
+		}
+		altered = original
+		altered.ID = "custom"
+		if altered.scheduledBriefingAllowed() {
+			t.Fatal("a copied prompt passed as the built-in")
+		}
+	}
+}
+
+func TestBriefingNoticeClaimOncePerRun(t *testing.T) {
+	task := depsTask()
+	task.EveryRunNotice = true
+	task.NoticeGrant = task.noticeBasis()
+	fixture := newGrantFixture(t, task)
+	service := fixture.s
+	for _, runID := range []string{"first", "second"} {
+		now := time.Now()
+		task.promptRunID = runID
+		service.noteRound("server", "chat", task.ID, task.grantBasis(), now, task)
+		fixture.setItems([]proto.Item{{Role: "user", Kind: proto.KindText, Text: task.Prompt, TS: now, Source: taskMessageSource(task)}})
+		claims := make(chan bool, 12)
+		for range cap(claims) {
+			go func() { claims <- service.scheduledBriefingTurn(t.Context(), "server", "chat") }()
+		}
+		count := 0
+		for range cap(claims) {
+			if <-claims {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Fatalf("run %q claimed %d exemptions", runID, count)
+		}
+		service.noteRound("server", "other", task.ID, task.grantBasis(), now, task)
+		if service.scheduledBriefingTurn(t.Context(), "server", "other") {
+			t.Fatal("the same run claimed another exemption in a different session")
+		}
+	}
+}
+
+func TestBriefingNoticeFirstTurnAndRestart(t *testing.T) {
+	task := depsTask()
+	task.EveryRunNotice = true
+	task.NoticeGrant = task.noticeBasis()
+	fixture := newGrantFixture(t, task)
+	service := fixture.s
+	ctx := t.Context()
+	now := time.Now()
+	task.promptRunID = "run-first"
+	service.noteRound("server", "chat", task.ID, task.grantBasis(), now, task)
+	first := proto.Item{Role: "user", Kind: proto.KindText, Text: task.Prompt, TS: now, Source: taskMessageSource(task)}
+	fixture.setItems([]proto.Item{first, toolUse("notify_user")})
+	if !service.scheduledBriefingTurn(ctx, "server", "chat") {
+		t.Fatal("owner-approved first turn was held")
+	}
+	task.promptRunID = "run-unclaimed"
+	service.noteRound("server", "chat", task.ID, task.grantBasis(), now, task)
+	first.Source = taskMessageSource(task)
+	forged := first
+	forged.Source = taskMessageSource(task)
+	forged.Source.ScheduleRunID = "another-run"
+	for _, items := range [][]proto.Item{
+		{forged}, {first, {Role: "user", Kind: proto.KindText, Text: "another message", TS: now}},
+		{first, {Role: "user", Kind: proto.KindImage}}, {first, turnDurationItem()},
+	} {
+		fixture.setItems(items)
+		if service.scheduledBriefingTurn(ctx, "server", "chat") {
+			t.Fatalf("unrelated turn retained notice authorization: %+v", items)
+		}
+	}
+	fixture.setItems([]proto.Item{first})
+	service.endRound("server", "chat", task.ID)
+	service.noteRound("server", "chat", "forged", task.grantBasis(), now, task)
+	if service.scheduledBriefingTurn(ctx, "server", "chat") {
+		t.Fatal("unrelated task id acquired notice authorization")
+	}
+	store := &memStore{}
+	if err := store.PutSetting(ctx, tasksKey, []Task{task}); err != nil {
+		t.Fatal(err)
+	}
+	restarted := newServiceOn(t, fixture.f, store)
+	saved, exists := restarted.scheduledTask(ctx, task.ID)
+	if !exists || saved.NoticeGrant != "" || saved.scheduledBriefingAllowed() {
+		t.Fatalf("restart restored the notice grant: %+v", saved)
+	}
+	restarted.noteRound("server", "chat", task.ID, task.grantBasis(), now, task)
+	if restarted.scheduledBriefingTurn(ctx, "server", "chat") {
+		t.Fatal("replayed snapshot revived an expired grant")
 	}
 }
 

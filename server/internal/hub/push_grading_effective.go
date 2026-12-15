@@ -40,7 +40,7 @@ func evaluatePushGradingEffective(
 		level = assistantwire.LevelP2
 	}
 	outcome := pushGradingOutcome{Allow: true, Level: level}
-	if policy.system || !cfg.Enabled {
+	if policy.system || policy.scheduledBriefing || !cfg.Enabled {
 		return outcome
 	}
 
@@ -329,6 +329,15 @@ func evaluatePushGradingDecision(
 		}
 	}
 
+	if policy.scheduledBriefing {
+		return pushGradingEvaluation{
+			Allow:          true,
+			InputLevel:     inputLevel,
+			EffectiveLevel: effectiveLevel,
+			Action:         "push",
+			Source:         "scheduled_briefing",
+		}
+	}
 	evalPolicy := policy
 	evalPolicy.level = effectiveLevel
 	outcome := evaluatePushGradingEffective(now, cfg, evalPolicy, lastAlert)

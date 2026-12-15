@@ -315,12 +315,13 @@ type NotifyRequest struct {
 // the hub is away (never on the wire). The assistant's notify_user tool tells the model what happened from it, so the
 // model never assumes the user was alerted when nobody was.
 type NotifyResult struct {
-	OK      bool   `json:"ok"`
-	Held    bool   `json:"held,omitempty"`
-	Reason  string `json:"reason,omitempty"`
-	Devices *int   `json:"devices,omitempty"`
-	Kept    int    `json:"kept,omitempty"`
-	Queued  bool   `json:"-"`
+	GradingBasis string `json:"grading_basis,omitempty"`
+	OK           bool   `json:"ok"`
+	Held         bool   `json:"held,omitempty"`
+	Reason       string `json:"reason,omitempty"`
+	Devices      *int   `json:"devices,omitempty"`
+	Kept         int    `json:"kept,omitempty"`
+	Queued       bool   `json:"-"`
 }
 
 // Notification is one notification intent: a push (kind assistant) to every device whose settings take it, like an
@@ -335,8 +336,9 @@ type Notification struct {
 	SessionID string `json:"session_id,omitempty"`
 	// Asked: the conversation asked for this push itself (notify_user): the conversation's own finished push is left
 	// out. (The assistant sends it to the Feishu bot and the channels with pushes on itself.)
-	Asked     bool          `json:"asked,omitempty"`
-	GateClass PushGateClass `json:"gate_class,omitempty"`
+	Asked             bool          `json:"asked,omitempty"`
+	GateClass         PushGateClass `json:"gate_class,omitempty"`
+	ScheduledBriefing bool          `json:"scheduled_briefing,omitempty"`
 	// Interaction is a NotifyInput push's card.
 	Interaction *proto.Interaction `json:"interaction,omitempty"`
 	// TookMS and LongMS are a NotifyDone push's turn: how long it took, and from how long a turn counts as long (the
@@ -405,6 +407,8 @@ type NotifyTodo struct {
 
 // NotifyPush is the kind of the assistant's pushes.
 const NotifyPush = "assistant"
+
+const GradingBasisScheduledBriefing = "scheduled_briefing"
 
 // Broadcast is ws.broadcast's params: a JSON object with a string "type", sent to the apps unchanged.
 type Broadcast struct {

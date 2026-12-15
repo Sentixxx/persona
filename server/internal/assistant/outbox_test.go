@@ -71,6 +71,26 @@ func (m *memOutbox) len() int {
 	return len(m.items)
 }
 
+func TestBriefingNoticeOutboxDropsFirstTurnGrant(t *testing.T) {
+	store := &memOutbox{}
+	hub := &BusHub{out: newOutbox(store)}
+	hub.out.waiting.Store(1)
+	notice := Notification{ID: "briefing", Asked: true, ScheduledBriefing: true, GateClass: assistantwire.PushGateSubscribed}
+	result, err := hub.sendPush(t.Context(), NotifyRequest{Notification: notice})
+	if err != nil || !result.Queued || store.len() != 1 {
+		t.Fatalf("outbox did not queue the notice: %+v, %v", result, err)
+	}
+	var saved Notification
+	if err := json.Unmarshal(store.items[0].Body, &saved); err != nil || saved.ID != notice.ID || !saved.Asked ||
+		saved.ScheduledBriefing || saved.GateClass != assistantwire.PushGateSilent {
+		t.Fatalf("outbox retained first-turn authority: %+v, %v", saved, err)
+	}
+	notice.ScheduledBriefing = false
+	if queuedNotification(notice).GateClass != assistantwire.PushGateSubscribed {
+		t.Fatal("ordinary subscription changed")
+	}
+}
+
 // outboxHub is a hub on the bus that can be away (dials refused), and records what reaches it, in order.
 type outboxHub struct {
 	srv         *httptest.Server

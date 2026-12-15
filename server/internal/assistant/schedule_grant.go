@@ -86,6 +86,69 @@ func (t Task) grantEligible() bool {
 	return t.WakeOn == nil && !t.PromptSelections && !t.Facts && !t.Report && t.SessionID == "" && t.Space == "" && (t.StateNote == nil || strings.TrimSpace(t.StateNote.Text) == "")
 }
 
+func (t Task) noticeBasis() string {
+	basis := t.grantBasis()
+	if basis == "" || t.ID == "" {
+		return ""
+	}
+	var intervalStart time.Time
+	if t.Repeat == repeatInterval {
+		intervalStart = t.ArmedAt
+	}
+	config, err := json.Marshal([]any{
+		t.ID, t.Title, t.Prompt, basis, t.CreatedAt, t.CreatedBy, t.Internal, t.Repeat, t.Time, t.Weekdays,
+		t.Cron, t.EveryMinutes, intervalStart, t.Until, t.Push, t.EveryRunNotice, t.Inbox, t.TodoID, t.Delivery,
+		t.RunIf, t.Signals, t.FreshEachRun, t.PermissionMode, t.PageID, t.WorkoutID, t.WakeOn,
+	})
+	if err != nil {
+		return ""
+	}
+	digest := sha256.Sum256(config)
+	return hex.EncodeToString(digest[:])
+}
+
+func (t Task) scheduledBriefingAllowed() bool {
+	if t.Push != pushEvery || t.Repeat == repeatOnce || !t.ownerSubscribed() || t.WakeOn != nil {
+		return false
+	}
+	if t.EveryRunNotice && t.NoticeGrant != "" && t.NoticeGrant == t.noticeBasis() {
+		return true
+	}
+	if !t.Facts || (t.ID != "morning" && t.ID != "evening") {
+		return false
+	}
+	for _, lang := range []i18n.Lang{i18n.ZhHans, i18n.En, i18n.Ja} {
+		for _, original := range tasksFrom(defaultRoutines(lang), nil) {
+			if t.ID == original.ID && t.noticeBasis() == original.noticeBasis() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Service) askBriefingNotice(ctx context.Context, machine, session string, task Task) (bool, error) {
+	proposal, err := json.Marshal(map[string]any{
+		"id": task.ID, "title": task.Title, "prompt": task.Prompt, "push": "every",
+		"time": task.Time, "weekdays": task.Weekdays, "cron": task.Cron, "every_minutes": task.EveryMinutes,
+		"until": task.Until, "delivery": task.Delivery, "facts": task.Facts, "report": task.Report,
+	})
+	if err != nil {
+		return false, err
+	}
+	key := routineCheckApprovalKey{machine: machine, session: session, check: "notice:" + task.noticeBasis()}
+	return s.routineChecks.wait(ctx, key, func(ctx context.Context) (bool, error) {
+		now := time.Now().UTC()
+		answer, err := s.ask(ctx, proto.Interaction{
+			ID: "ix_" + randomHex(6), MachineID: machine, SessionID: session, Kind: proto.IxPermission,
+			ToolName: "schedule_routine", ToolInput: proposal, SessionTitle: "Persona",
+			DecisionClass: proto.DecisionDirection, Summary: i18n.T(s.lang(ctx), "assistant-schedule.briefing_approval"),
+			CreatedAt: now, ExpiresAt: now.Add(settingCardWait),
+		})
+		return answer.UserAllowed(), err
+	})
+}
+
 // liveGrant is t's grant while it still applies: given under t as it is now, with a kind in it.
 func (t Task) liveGrant(basis ...string) *StartGrant {
 	want := t.grantBasis()
@@ -111,6 +174,9 @@ func dropEditedTaskGrants(previous, tasks []Task) {
 	for i := range tasks {
 		if old, ok := bases[tasks[i].ID]; ok && tasks[i].StartGrant != nil && old != tasks[i].grantBasis() {
 			tasks[i].StartGrant = nil
+		}
+		if tasks[i].NoticeGrant != "" && tasks[i].NoticeGrant != tasks[i].noticeBasis() {
+			tasks[i].NoticeGrant = ""
 		}
 	}
 }
@@ -264,9 +330,11 @@ func (s *Service) scheduleGrantRoutes() {
 // schedRound is a round the hub sent for scheduled task task into a conversation: what task_plan from that
 // conversation checks its turn against (scheduledRoundOf). In memory only: after a hub restart a round's plan asks.
 type schedRound struct {
-	task  string
-	at    time.Time
-	basis string
+	task        string
+	at          time.Time
+	basis       string
+	noticeBasis string
+	runID       string
 }
 
 // roundTTL bounds how long after it was sent a round's turn may still hand out work under its schedule's grant.
@@ -275,7 +343,7 @@ const roundTTL = 2 * time.Hour
 func roundKey(machine, session string) string { return machine + "\x00" + session }
 
 // noteRound records that the hub is sending a round of task into session on machine.
-func (s *Service) noteRound(machine, session, task, basis string, at time.Time) {
+func (s *Service) noteRound(machine, session, task, basis string, at time.Time, snapshot ...Task) {
 	if machine == "" || session == "" {
 		return
 	}
@@ -287,7 +355,63 @@ func (s *Service) noteRound(machine, session, task, basis string, at time.Time) 
 	k := roundKey(machine, session)
 	// Its own earlier round there is over by now (one round of a task at a time, sched.begin): this one replaces it.
 	list := slices.DeleteFunc(s.sched.rounds[k], func(r schedRound) bool { return r.task == task || at.Sub(r.at) > roundTTL })
-	s.sched.rounds[k] = append(list, schedRound{task: task, at: at, basis: basis})
+	round := schedRound{task: task, at: at, basis: basis}
+	if len(snapshot) == 1 && snapshot[0].ID == task && snapshot[0].promptRunID != "" && snapshot[0].scheduledBriefingAllowed() {
+		round.noticeBasis, round.runID = snapshot[0].noticeBasis(), snapshot[0].promptRunID
+	}
+	s.sched.rounds[k] = append(list, round)
+}
+
+func (s *Service) scheduledBriefingTurn(ctx context.Context, machine, session string) bool {
+	round, live := s.liveRound(machine, session, time.Now())
+	if !live || round.noticeBasis == "" || round.runID == "" || round.basis == "" {
+		return false
+	}
+	items, read := s.lastTurnItems(ctx, machine, session)
+	if !read {
+		return false
+	}
+	_, turn := splitLastTurn(items)
+	task, found := s.scheduledTask(ctx, round.task)
+	if !found || !task.scheduledBriefingAllowed() || task.noticeBasis() != round.noticeBasis || !roundTurn(turn, round.at, task.label()) {
+		return false
+	}
+	source := prompts.ItemSource(turn[0])
+	if source == nil || !source.OwnerSubscribed || source.Kind != proto.SourcePatrol || source.ScheduleRunID != round.runID ||
+		source.Push != pushEvery || turn[0].ClientMsgID != "" || turn[0].From != "" {
+		return false
+	}
+	for _, item := range turn[1:] {
+		if item.TurnDuration != nil || item.Kind == "turn_duration" {
+			return false
+		}
+	}
+	basis, err := s.taskGrantBasis(ctx, task)
+	if err != nil || basis != round.basis {
+		return false
+	}
+	sc := &s.sched
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	now := time.Now()
+	current, live := s.liveRoundLocked(machine, session, now)
+	index := sc.indexLocked(round.task)
+	if !live || current != round || index < 0 || !sc.tasks[index].scheduledBriefingAllowed() || sc.tasks[index].noticeBasis() != round.noticeBasis {
+		return false
+	}
+	if _, claimed := sc.briefingClaims[round.runID]; claimed {
+		return false
+	}
+	if sc.briefingClaims == nil {
+		sc.briefingClaims = make(map[string]time.Time)
+	}
+	for id, claimedAt := range sc.briefingClaims {
+		if now.Sub(claimedAt) > roundTTL {
+			delete(sc.briefingClaims, id)
+		}
+	}
+	sc.briefingClaims[round.runID] = now
+	return true
 }
 
 // endRound forgets task's round in session once its turn ended (watchScheduledRun), and its clean mark.
@@ -340,6 +464,10 @@ func (s *Service) roundUnderWay(machine, session string) bool {
 func (s *Service) liveRound(machine, session string, now time.Time) (schedRound, bool) {
 	s.sched.mu.Lock()
 	defer s.sched.mu.Unlock()
+	return s.liveRoundLocked(machine, session, now)
+}
+
+func (s *Service) liveRoundLocked(machine, session string, now time.Time) (schedRound, bool) {
 	var live []schedRound
 	for _, r := range s.sched.rounds[roundKey(machine, session)] {
 		if now.Sub(r.at) <= roundTTL {

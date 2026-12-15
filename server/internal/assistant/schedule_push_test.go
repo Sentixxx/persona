@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -76,6 +77,49 @@ func TestTaskPushThroughTheApp(t *testing.T) {
 	}
 }
 
+func TestTaskBriefingNoticeRequiresOwnerConfiguration(t *testing.T) {
+	service := newStorelessService(t, newFakeHub())
+	save := func(method, path, body string, owner bool) Task {
+		t.Helper()
+		request := httptest.NewRequest(method, path, strings.NewReader(body))
+		request.Header.Set(RoleHeader, roleFull)
+		if owner {
+			request.Header.Set(assistantwire.PersonHeader, "1")
+		}
+		response := httptest.NewRecorder()
+		service.ServeHTTP(response, request)
+		var result struct{ Task Task }
+		if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &result) != nil {
+			t.Fatalf("%d %s", response.Code, response.Body)
+		}
+		task, ok := taskByID(service, result.Task.ID)
+		if !ok || strings.Contains(response.Body.String(), "notice_grant") {
+			t.Fatalf("invalid task response: %s", response.Body)
+		}
+		return task
+	}
+	const body = `{"title":"Briefing","prompt":"Daily recap","repeat":"daily","time":"09:00","enabled":true`
+	const path = "/api/v1/assistant/tasks"
+	for _, config := range []string{`,"push":""`, `,"facts":true`, `,"every_run_notice":true,"notice_grant":"forged"`} {
+		task := save("POST", path, body+config+`}`, false)
+		if task.NoticeGrant != "" || task.scheduledBriefingAllowed() {
+			t.Fatalf("non-owner minted a notice grant: %+v", task)
+		}
+	}
+	task := save("POST", path, body+`,"push":""}`, true)
+	if !task.scheduledBriefingAllowed() {
+		t.Fatal("explicit owner approval was lost")
+	}
+	edited := save("PUT", path+"/"+task.ID, strings.Replace(body, "09:00", "10:00", 1)+`,"push":""}`, true)
+	if edited.NoticeGrant != "" || edited.scheduledBriefingAllowed() {
+		t.Fatal("saving a new time silently renewed the grant")
+	}
+	restored := save("PUT", path+"/"+task.ID, body+`,"push":""}`, false)
+	if restored.NoticeGrant != "" || restored.scheduledBriefingAllowed() {
+		t.Fatal("restoring the previous time revived a revoked grant")
+	}
+}
+
 // The scheduling tools take push: "asked" for a task that watches something, "every" to go back; left out, a new task
 // pushes every run and an existing one keeps what it had. Changing push alone does not turn a follow-up into a daily
 // routine.
@@ -115,8 +159,19 @@ func TestScheduleToolsTakePush(t *testing.T) {
 	if _, err := tool("main", "schedule_routine", map[string]any{"id": rt.ID, "enabled": false}); err != nil || only("rt_").Push != pushAsked {
 		t.Fatalf("a change without push keeps it: %v %+v", err, only("rt_"))
 	}
+	approved := make(chan proto.Interaction, 1)
+	go answerArchiveCard(t, h, true, approved)
 	if _, err := tool("main", "schedule_routine", map[string]any{"id": rt.ID, "push": "every"}); err != nil || only("rt_").Push != pushEvery {
 		t.Fatalf("push every: %v %+v", err, only("rt_"))
+	}
+	if card := <-approved; card.ToolName != "schedule_routine" || !only("rt_").scheduledBriefingAllowed() {
+		t.Fatalf("missing owner approval: %+v", card)
+	}
+	repeatCtx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	same, _ := json.Marshal(map[string]any{"id": rt.ID, "push": "every"})
+	if _, err := h.toolScheduleRoutine(repeatCtx, "server", "main", same); err != nil || !only("rt_").scheduledBriefingAllowed() || len(h.pendingQuestions()) != 0 {
+		t.Fatalf("unchanged approval asked again: %v", err)
 	}
 	if _, err := tool("main", "schedule_routine", map[string]any{"id": rt.ID, "push": "sometimes"}); err == nil || only("rt_").Push != pushEvery {
 		t.Fatalf("an unknown push is refused: %v %+v", err, only("rt_"))
@@ -151,8 +206,12 @@ func TestScheduleToolsTakePush(t *testing.T) {
 		t.Fatal(err)
 	}
 	// schedule_routine with an id changes any task's push, and only that.
+	go answerArchiveCard(t, h, true, approved)
 	if _, err := tool("main", "schedule_routine", map[string]any{"id": fu.ID, "push": "every"}); err != nil {
 		t.Fatal(err)
+	}
+	if card := <-approved; card.ToolName != "schedule_routine" || !only("fu_").scheduledBriefingAllowed() {
+		t.Fatalf("missing follow-up approval: %+v", card)
 	}
 	if got := only("fu_"); got.Push != pushEvery || got.Repeat != repeatInterval || got.EveryMinutes != 5 {
 		t.Fatalf("push changed, nothing else: %+v", got)
@@ -178,6 +237,48 @@ func TestScheduleToolsTakePush(t *testing.T) {
 	for _, l := range strings.Split(list, "\n") {
 		if strings.Contains(l, rt.ID) && strings.Contains(l, "notify_user") {
 			t.Fatalf("a task that pushes every run is listed plainly: %s", l)
+		}
+	}
+}
+
+func TestBriefingApprovalRejectsDenialAndStaleEdits(t *testing.T) {
+	for _, stale := range []bool{false, true} {
+		hub := readyHub()
+		hub.ownModels = true
+		service := newStorelessService(t, hub)
+		task := depsTask()
+		task.Push = pushAsked
+		setTasks(service, task)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			_, err := service.toolScheduleRoutine(ctx, "server", "main", json.RawMessage(`{"id":"deps","push":"every"}`))
+			done <- err
+		}()
+		for len(service.pendingQuestions()) == 0 {
+			select {
+			case err := <-done:
+				t.Fatalf("routine skipped approval: %v", err)
+			case <-ctx.Done():
+				t.Fatal("no briefing approval")
+			case <-time.After(time.Millisecond):
+			}
+		}
+		if stale {
+			task.Time = "19:00"
+			setTasks(service, task)
+		}
+		shown := make(chan proto.Interaction, 1)
+		answerArchiveCard(t, service, stale, shown)
+		if card := <-shown; card.Kind != proto.IxPermission || card.ToolName != "schedule_routine" {
+			t.Fatalf("incorrect approval: %+v", card)
+		}
+		if err := <-done; (err != nil) != stale {
+			t.Fatalf("stale=%t: %v", stale, err)
+		}
+		if saved, _ := service.scheduledTask(ctx, task.ID); saved.Push != pushAsked || saved.NoticeGrant != "" || saved.Time != task.Time {
+			t.Fatalf("unexpected change after approval: %+v", saved)
 		}
 	}
 }

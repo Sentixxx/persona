@@ -1199,6 +1199,12 @@ func (h *Hub) deliverManagerPush(from string, n assistantwire.Notification, repl
 		policy.skipDecisionGate = from != assistantwire.AssistantID || n.GateClass == "" && (replay || n.Level != "")
 		if from == assistantwire.AssistantID {
 			policy.gateClass = n.GateClass
+			if replay && n.ScheduledBriefing {
+				policy.skipDecisionGate = false
+				policy.gateClass = assistantwire.PushGateSilent
+			}
+			policy.scheduledBriefing = !replay && n.Asked && n.ScheduledBriefing && n.GateClass == assistantwire.PushGateSubscribed &&
+				n.DeviceID != "" && n.SessionID != "" && policy.level != assistantwire.LevelP2 && h.push.pushGradingOn()
 		}
 		if assistantwire.PushLinkOK(n.Link) {
 			policy.link = n.Link // anything else is dropped: the push opens what it would without one

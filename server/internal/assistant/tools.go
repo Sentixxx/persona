@@ -354,11 +354,15 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			a.Title, a.Body = s.redactedNotice(ctx, s.lang(ctx), space)
 		}
 		level := cappedLevel(NotifyPush, a.PushLevel, s.trackPushCap(ctx, self))
-		gate, reason := s.notifyGate(ctx, machine, self, level, a.OwnerQuote)
+		briefing := level != assistantwire.LevelP2 && s.scheduledBriefingTurn(ctx, machine, self)
+		gate, reason := assistantwire.PushGateSubscribed, ""
+		if !briefing {
+			gate, reason = s.notifyGate(ctx, machine, self, level, a.OwnerQuote)
+		}
 		// Asked for explicitly: every device, the Feishu bot too, and no separate push when this turn ends. pushResult holds
 		// it to its track's push_cap (track_attention.go), and the track tells immersive mode where it is from.
 		res, err := s.pushResult(withCard(ctx, cardNotifyUser), Notification{Subtitle: "Persona", DeviceID: machine, SessionID: self, Title: a.Title, Body: a.Body,
-			Asked: true, GateClass: gate, Level: level, RelatedKey: clip(strings.TrimSpace(a.RelatedKey), 200), Track: space})
+			Asked: true, GateClass: gate, ScheduledBriefing: briefing, Level: level, RelatedKey: clip(strings.TrimSpace(a.RelatedKey), 200), Track: space})
 		if err != nil {
 			return "", err
 		}
@@ -369,12 +373,13 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if res.Held && res.Reason == assistantwire.PushHeldDecisionGate && reason != "" {
 			res.Reason = reason
 		}
-		if !notifySuppressesCopies(res) {
+		var copies *copyReport
+		if !notifySuppressesCopies(res) && !(briefing && res.Queued) {
 			if err := s.promoteSupervision(self); err != nil {
 				return "", err
 			}
+			copies = s.notificationCopies(res, machine, self, a.Title, a.Body)
 		}
-		copies := s.notificationCopies(res, machine, self, a.Title, a.Body)
 		s.recordNotify(ctx, machine, self, notifyMissed(res)) // an interruption when a device took it (north_star.go)
 		s.recordNotification(ctx, notificationEntry{
 			kind:       assistantwire.NotificationKindNotifyUser,

@@ -65,6 +65,7 @@
   "signal_merged": "「{title}」に統合",
   "signal_unknown": "不明なルーティンシグナル {signal}",
   "run_if_approval": "定期実行の前に、タスクのコンピューターでこのコマンドを実行しますか？",
+  "briefing_approval": "このタスクの実行ごとに、通知を抑えるモードでもブリーフィングを送信することを許可しますか？",
   "run_if_skipped": "事前チェックにより、この回の実行をスキップしました。",
   "run_if_failed": "事前チェックに失敗しました：{error}",
   "retry_unknown": "自動再試行中に Persona が再起動したため、送信できたか確認できません。重複を避けるため、再送していません。",

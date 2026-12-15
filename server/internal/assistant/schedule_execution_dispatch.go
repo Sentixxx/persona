@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -37,6 +38,25 @@ func taskStartParams(t Task, text string, ex TaskExecution) startParams {
 		Purpose: "task." + t.ID, Space: t.Space, Origin: OriginTask, OriginRef: t.ID, MachineID: ex.MachineID, Cwd: ex.Cwd,
 		TaskExecution: true, LegacyTaskExecution: ex.LegacyCompatible, PromptSelections: t.PromptSelections,
 		TaskModel: &ModelBinding{Provider: launcherProvider(ex.Launcher), Model: ex.Model, Effort: ex.Effort, PermissionMode: ex.PermissionMode}}
+}
+
+func (s *Service) sendNativeBriefing(ctx context.Context, task, snapshot Task, session proto.Session, execution TaskExecution, text, onceID string) (bool, error) {
+	if session.SessionID == "" || session.MachineID != execution.MachineID {
+		return false, errors.New("briefing startup did not identify a session on the selected machine")
+	}
+	task.RunSessionID = session.SessionID
+	params := taskResumeParams(task, text, execution)
+	params["once_id"] = onceID
+	launched := ModelBinding{Provider: launcherProvider(execution.Launcher), Model: execution.Model, Effort: execution.Effort}
+	if err := s.finishModel(ctx, "task."+task.ID, params, launched); err != nil {
+		return false, err
+	}
+	s.noteRound(session.MachineID, session.SessionID, task.ID, task.runGrantBasis, time.Now(), snapshot)
+	if err := s.resumeOwn(ctx, session.MachineID, session.SessionID, params, task.PromptSelections); err != nil {
+		s.endRound(session.MachineID, session.SessionID, task.ID)
+		return sendUnknown(err), err
+	}
+	return false, nil
 }
 
 func (s *Service) sourceTaskExecution(ctx context.Context, t Task, params map[string]any) *TaskExecution {

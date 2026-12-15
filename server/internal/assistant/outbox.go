@@ -150,13 +150,21 @@ func (b *BusHub) keep(ctx context.Context, id, kind string, body []byte) bool {
 // queued: new items go behind kept ones (or the hub is away).
 func (b *BusHub) queued() bool { return b.out.waiting.Load() > 0 || !b.Connected() }
 
+func queuedNotification(notice Notification) Notification {
+	if notice.ScheduledBriefing {
+		notice.ScheduledBriefing = false
+		notice.GateClass = assistantwire.PushGateSilent
+	}
+	return notice
+}
+
 // sendPush is notify.request, kept in the outbox while the hub is away (or while older ones wait there), and when the
 // call may not have reached it: the hub takes each notification id once. A kept push answers Queued.
 func (b *BusHub) sendPush(ctx context.Context, p NotifyRequest) (NotifyResult, error) {
 	o, id := b.out, p.Notification.ID
 	var raw []byte
 	if o != nil && id != "" {
-		raw, _ = json.Marshal(p.Notification)
+		raw, _ = json.Marshal(queuedNotification(p.Notification))
 	}
 	if raw != nil && b.queued() && b.keep(ctx, id, outboxPush, raw) {
 		return NotifyResult{OK: true, Queued: true}, nil
@@ -267,6 +275,7 @@ func (b *BusHub) handOver(ctx context.Context) error {
 					stale = append(stale, it.ID)
 					continue
 				}
+				n = queuedNotification(n)
 				w.Notification = &n
 			default:
 				if discard, err := b.deletedBroadcast(ctx, it.Body); err != nil {

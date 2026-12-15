@@ -104,7 +104,9 @@ type Task struct {
 	// Push is what of a run reaches the phone (schedule_push.go): "" every run's answer, "asked" only what the run
 	// pushes itself (notify_user). Set where the request has it; a client that leaves it out keeps it (PUT, the old
 	// app's routines PUT, the tools without push).
-	Push string `json:"push,omitempty"`
+	Push           string `json:"push,omitempty"`
+	EveryRunNotice bool   `json:"every_run_notice,omitempty"`
+	NoticeGrant    string `json:"-"`
 	// Inbox is what of a run goes into the Inbox (inbox_post.go): "" nothing, "worthy" what the run puts there itself
 	// when it finds something worth a look (inbox_post), "every" a row after every run. Independent of Push. Set where
 	// the request has it; a client that leaves it out keeps it.
@@ -431,7 +433,8 @@ type schedule struct {
 	// In memory only: a hub restart pushes a wait once more.
 	waitTold map[string]string
 	// rounds: by machine NUL conversation, the rounds the hub is sending there (schedule_grant.go noteRound); in memory only.
-	rounds map[string][]schedRound
+	rounds         map[string][]schedRound
+	briefingClaims map[string]time.Time
 	// clean: by conversation, the scheduled task whose clean round it is (schedule_grant.go noteCleanRound).
 	clean map[string]string
 	// deletedBy: by deleted task, the conversation whose cancel_followup / delete_routine deleted it, and when
@@ -1589,6 +1592,9 @@ func (s *Service) toolScheduleRoutine(ctx context.Context, machine, self string,
 	}
 	if push != nil {
 		t.Push = *push
+		if *a.Push != "every" {
+			t.EveryRunNotice, t.NoticeGrant = false, ""
+		}
 	}
 	if inbox != nil {
 		t.Inbox = *inbox
@@ -1640,6 +1646,25 @@ func (s *Service) toolScheduleRoutine(ctx context.Context, machine, self string,
 			return "", err
 		}
 		rearm(old, &t, now)
+	}
+	if a.Push != nil && *a.Push == "every" && t.Repeat != repeatOnce && t.ownerSubscribed() && !t.scheduledBriefingAllowed() {
+		t.EveryRunNotice = true
+		sc.mu.Unlock()
+		approved, err := s.askBriefingNotice(ctx, machine, self, t)
+		if err != nil {
+			return "", err
+		}
+		if !approved {
+			return "The owner did not approve the briefing notification. The routine was not changed.", nil
+		}
+		sc.mu.Lock()
+		current := sc.indexLocked(t.ID)
+		if (i < 0 && current >= 0) || (i >= 0 && (current < 0 || mergeTaskEditRuntime(&t, old, sc.tasks[current]) != nil)) {
+			sc.mu.Unlock()
+			return "", errors.New("the routine changed during notification approval; retry the update")
+		}
+		i = current
+		t.NoticeGrant = t.noticeBasis()
 	}
 	tasks := slices.Clone(sc.tasks)
 	if i < 0 {
@@ -2459,6 +2484,8 @@ func (s *Service) runTaskDispatch(t Task, due, now time.Time, manual, retried bo
 	run.noticeOrigin = failureNoticeOrigin{MachineID: t.MachineID, SessionID: t.SessionID}
 	run.noticeOriginSet = true
 	t, model, err := s.taskRunSnapshot(ctx, t)
+	noticeSnapshot := t
+	noticeSnapshot.promptRunID = ""
 	run.Kind, run.Title = t.kind(), t.label()
 	if t.TodoID != "" && t.Repeat != repeatOnce {
 		run.TodoProgress = &ScheduleTodoAssessment{TodoID: t.TodoID, State: "pending"}
@@ -2622,10 +2649,14 @@ func (s *Service) runTaskDispatch(t Task, due, now time.Time, manual, retried bo
 			t.MachineID, t.SessionID = ref.MachineID, ref.SessionID
 		}
 	}
-	if prefix, body := t.promptParts(); prefix != "" && strings.TrimSpace(body) == "" {
+	briefing := !manual && !retried && len(group) == 0 && noticeSnapshot.scheduledBriefingAllowed()
+	if prefix, body := t.promptParts(); briefing || prefix != "" && strings.TrimSpace(body) == "" {
 		// Identical titles and references can occur in consecutive runs in the same chat.
 		run.ID = "run_" + randomHex(12)
 		t.promptRunID = run.ID
+		if briefing {
+			noticeSnapshot.promptRunID = run.ID
+		}
 	}
 	isolateScheduledConversation(&t, s.mayBeMainNow(ctx))
 	s.retargetFormerMainTask(ctx, &t, &run)
@@ -2652,7 +2683,7 @@ func (s *Service) runTaskDispatch(t Task, due, now time.Time, manual, retried bo
 			unsent := err != nil // model preparation has not sent the task's message
 			if err == nil {
 				t.turnBaseline = s.scheduledRunBaseline(ctx, m.ID, t.SessionID)
-				s.noteRound(m.ID, t.SessionID, t.ID, t.runGrantBasis, time.Now()) // before it is sent: its turn may plan at once (schedule_grant.go)
+				s.noteRound(m.ID, t.SessionID, t.ID, t.runGrantBasis, time.Now(), noticeSnapshot)
 				s.clearConversationOriginDevice(t.SessionID)
 				params["once_id"] = scheduleOnceID(t.ID, due, now)
 				if err = s.call(ctx, m.ID, DeviceAssistantSend, params, nil); err != nil {
@@ -2718,7 +2749,8 @@ func (s *Service) runTaskDispatch(t Task, due, now time.Time, manual, retried bo
 		ex.Cwd = s.resolvedTaskCwd(ctx, here, ex.Cwd)
 	}
 	run.Execution = &ex
-	if clean && s.launcherAgent(ctx, here, launcher) != "claude" {
+	canNameSession := (clean || briefing) && s.launcherAgent(ctx, here, launcher) == "claude"
+	if clean && !canNameSession {
 		clean = false // only Claude Code starts a conversation under the id the hub picks: another keeps its own
 	}
 	if t.RunSessionID != "" {
@@ -2751,7 +2783,7 @@ func (s *Service) runTaskDispatch(t Task, due, now time.Time, manual, retried bo
 			preparationFailed := err != nil // no task text has been sent while building the model parameters
 			if err == nil {
 				t.turnBaseline = s.scheduledRunBaseline(ctx, m.ID, t.RunSessionID)
-				s.noteRound(m.ID, t.RunSessionID, t.ID, t.runGrantBasis, time.Now())
+				s.noteRound(m.ID, t.RunSessionID, t.ID, t.runGrantBasis, time.Now(), noticeSnapshot)
 				params["once_id"] = scheduleOnceID(t.ID, due, now)
 				if err = s.resumeOwn(ctx, m.ID, t.RunSessionID, params, t.PromptSelections); err != nil {
 					s.endRound(m.ID, t.RunSessionID, t.ID)
@@ -2790,23 +2822,34 @@ func (s *Service) runTaskDispatch(t Task, due, now time.Time, manual, retried bo
 	if !splitGroup() {
 		return proto.Session{}, nil
 	}
-	sp := taskStartParams(t, taskPrompt(t, due, now, loc, manual, kb, false), ex)
-	if clean {
+	text := taskPrompt(t, due, now, loc, manual, kb, false)
+	sp := taskStartParams(t, text, ex)
+	startedAt := time.Now()
+	if clean || briefing && canNameSession {
 		sp.NewSessionID = newGuestSessionID()
-		// Before it starts: its first message's context asks, and its turn may plan at once.
-		s.noteCleanRound(sp.NewSessionID, t.ID)
-		s.noteRound(here, sp.NewSessionID, t.ID, t.runGrantBasis, time.Now().Add(-roundEarly))
+		if clean {
+			s.noteCleanRound(sp.NewSessionID, t.ID)
+		}
+		s.noteRound(here, sp.NewSessionID, t.ID, t.runGrantBasis, startedAt, noticeSnapshot)
+	} else if briefing {
+		sp.Text, sp.Source = "", nil
 	}
 	sess, err := s.startConversation(ctx, sp)
-	if clean && (err != nil || sess.SessionID != sp.NewSessionID || sess.MachineID != here) {
+	matched := sp.NewSessionID != "" && sess.SessionID == sp.NewSessionID && sess.MachineID == here
+	if sp.NewSessionID != "" && (err != nil || !matched) {
 		s.endRound(here, sp.NewSessionID, t.ID) // not started as asked: an ordinary round, its plans ask
+	}
+	unknown := err != nil && sendUnknown(err)
+	if briefing && !canNameSession && err == nil {
+		unknown, err = s.sendNativeBriefing(ctx, t, noticeSnapshot, sess, ex, text, scheduleOnceID(t.ID, due, now))
+	} else if !matched && err == nil {
+		s.noteRound(sess.MachineID, sess.SessionID, t.ID, t.runGrantBasis, startedAt, noticeSnapshot)
 	}
 	if err != nil {
 		s.logf("task %s: %v", t.ID, err)
-		return s.failTaskRun(ctx, t, run, err, sendUnknown(err))
+		return s.failTaskRun(ctx, t, run, err, unknown)
 	}
 	run.MachineID, run.SessionID = sess.MachineID, sess.SessionID
-	s.noteRound(sess.MachineID, sess.SessionID, t.ID, t.runGrantBasis, time.Now().Add(-roundEarly)) // sent already: its prompt is older
 	s.logf("task %s ran %s after its time (new conversation %s, kept for the next runs)", t.ID, lateness(due, time.Now()), short(sess.SessionID))
 	s.adoptConversation(t.ID, sess.MachineID, sess.SessionID, sess.Launcher, ex)
 	if trainingDay != "" {
@@ -3932,7 +3975,7 @@ func (s *Service) scheduleRoutes() {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
 		}
-		push, _, err := pushIn(raw)
+		push, hasPush, err := pushIn(raw)
 		if err != nil {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
@@ -3982,6 +4025,7 @@ func (s *Service) scheduleRoutes() {
 			t.PromptSelections = true
 		}
 		t.SessionID, t.Push, t.Inbox, t.RunIf, t.Delivery = "", push, inbox, runIf, delivery
+		t.Facts = in.Facts
 		t.setSignals(in.Signals)
 		if err := editTaskState(&t, in, raw, now); err != nil {
 			writeTaskStateError(w, err)
@@ -4010,6 +4054,10 @@ func (s *Service) scheduleRoutes() {
 		if err := s.validateTaskInput(r.Context(), t, edit.record); err != nil {
 			apierr.Call(w, err)
 			return
+		}
+		if hasPush && push == pushEvery && t.Repeat != repeatOnce && ownerFindingDropRequest(r) {
+			t.EveryRunNotice = true
+			t.NoticeGrant = t.noticeBasis()
 		}
 		if err := s.commitTaskExecutionEdit(r.Context(), nil, t, edit); err != nil {
 			writeTaskExecutionCommitError(w, err)
@@ -4104,6 +4152,9 @@ func (s *Service) scheduleRoutes() {
 		}
 		if has { // an app that does not know the field leaves it out: the task keeps its push
 			t.Push = push
+			if push != pushEvery {
+				t.EveryRunNotice, t.NoticeGrant = false, ""
+			}
 		}
 		if mode, has, err := inboxIn(raw); err != nil {
 			apierr.Write(w, http.StatusBadRequest, err)
@@ -4148,6 +4199,10 @@ func (s *Service) scheduleRoutes() {
 				apierr.Call(w, err)
 				return
 			}
+		}
+		if has && push == pushEvery && old.Push == pushAsked && t.Repeat != repeatOnce && t.ownerSubscribed() && ownerFindingDropRequest(r) {
+			t.EveryRunNotice = true
+			t.NoticeGrant = t.noticeBasis()
 		}
 		if err := s.commitTaskExecutionEdit(r.Context(), &old, t, edit); err != nil {
 			writeTaskExecutionCommitError(w, err)

@@ -663,3 +663,97 @@ func TestPushGradingStaleRefreshDoesNotUndoSet(t *testing.T) {
 		t.Fatal("a stale refresh turned the switch back off")
 	}
 }
+
+func TestPushGradingReplayedBriefingLosesExemption(t *testing.T) {
+	for _, grading := range []bool{false, true} {
+		hub, _ := gradingHub(t)
+		attempts := gradingAttempts(hub)
+		if err := hub.push.setPushGrading(t.Context(), grading); err != nil {
+			t.Fatal(err)
+		}
+		notice := gradingNotifyUserPush("routine-conv", assistantwire.LevelP1)
+		notice.ScheduledBriefing, notice.GateClass = true, assistantwire.PushGateSubscribed
+		outcome, err := hub.deliverManagerPush(assistantwire.AssistantID, notice, true)
+		if err != nil || heldOf(outcome) == "" || *attempts != 0 || notifyAnswer(outcome).GradingBasis != "" {
+			t.Fatalf("replayed briefing with grading %t: %+v, %v, attempts %d", grading, outcome, err, *attempts)
+		}
+	}
+}
+
+func TestPushGradingScheduledBriefingRespectsAttention(t *testing.T) {
+	for _, tc := range []struct{ mode, level, reason string }{
+		{assistantwire.AttentionImmersive, assistantwire.LevelP1, assistantwire.AttentionReasonImmersiveHeld},
+		{assistantwire.AttentionFragment, assistantwire.LevelP0, assistantwire.AttentionReasonDeepDeferred},
+		{assistantwire.AttentionQuiet, assistantwire.LevelP1, assistantwire.AttentionReasonQuietHeld},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			hub, _ := gradingHub(t)
+			attempts := gradingAttempts(hub)
+			if err := hub.push.setPushGrading(t.Context(), true); err != nil {
+				t.Fatal(err)
+			}
+			setAttention(hub, tc.mode, time.Hour, &assistantwire.AttentionFocus{Track: "other"})
+			notice := trackNotification(tc.level, "report", assistantwire.DepthDeep, "Report")
+			notice.DeviceID, notice.SessionID = "mac", "routine-conv"
+			notice.Asked, notice.ScheduledBriefing, notice.GateClass = true, true, assistantwire.PushGateSubscribed
+			out, err := hub.deliverPushFrom(assistantwire.AssistantID, notice)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := notifyAnswer(out)
+			if !result.Held || result.Reason != tc.reason || result.GradingBasis != "" || *attempts != 0 {
+				t.Fatalf("briefing under attention: %+v, attempts %d", result, *attempts)
+			}
+		})
+	}
+}
+
+func TestPushGradingScheduledBriefingDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		asked, briefing, delivered bool
+		gradingOff                 bool
+	}{
+		{name: "ordinary P1", asked: true},
+		{name: "scheduled briefing", asked: true, briefing: true, delivered: true},
+		{name: "implicit push with briefing marker", briefing: true},
+		{name: "grading disabled", asked: true, briefing: true, delivered: true, gradingOff: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hub, apns := gradingHub(t)
+			if err := hub.push.setPushGrading(t.Context(), !tc.gradingOff); err != nil {
+				t.Fatal(err)
+			}
+			notification := gradingNotification(assistantwire.LevelP1, "report", "Report")
+			notification.DeviceID, notification.SessionID = "mac", "routine-conv"
+			notification.GateClass = assistantwire.PushGateSubscribed
+			notification.Asked, notification.ScheduledBriefing = tc.asked, tc.briefing
+			out, err := hub.deliverPushFrom(assistantwire.AssistantID, notification)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := notifyAnswer(out)
+			if result.Held == tc.delivered || result.Devices == nil || (*result.Devices > 0) != tc.delivered {
+				t.Fatalf("unexpected routing result: %+v", result)
+			}
+			if tc.delivered {
+				wantBasis := assistantwire.GradingBasisScheduledBriefing
+				if tc.gradingOff {
+					wantBasis = ""
+				}
+				if result.GradingBasis != wantBasis || len(apns.calls(t, 1)) != 1 {
+					t.Fatalf("missing briefing routing evidence: %+v", result)
+				}
+				if !tc.gradingOff {
+					notification.ScheduledBriefing = false
+					repeat, err := hub.deliverPushFrom(assistantwire.AssistantID, notification)
+					if err != nil || heldOf(repeat) != interceptReasonDedup || notifyAnswer(repeat).GradingBasis != "" {
+						t.Fatalf("repeat notice was not deduplicated: %+v, %v", repeat, err)
+					}
+				}
+			} else if result.Reason != interceptReasonP1 || result.GradingBasis != "" {
+				t.Fatalf("unexpected hold: %+v", result)
+			}
+		})
+	}
+}

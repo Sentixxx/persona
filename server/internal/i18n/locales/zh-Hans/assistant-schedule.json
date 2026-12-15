@@ -65,6 +65,7 @@
   "signal_merged": "已合并到「{title}」",
   "signal_unknown": "未知的例行任务信号 {signal}",
   "run_if_approval": "允许在每次定时运行前，在任务电脑上执行此命令吗？",
+  "briefing_approval": "允许这个任务每次运行都发送简报，即使在低打扰模式下也发送吗？",
   "run_if_skipped": "运行前检查要求跳过本次运行。",
   "run_if_failed": "运行前检查失败：{error}",
   "retry_unknown": "定时任务自动重试时 Persona 重启了，无法确认是否已发送，因此没有再次发送。",
