@@ -114,7 +114,12 @@ export function ImageViewer({
   /** Opens the current picture's file after closing the viewer. */
   openInFiles?: (index: number) => void;
 }) {
-  const [index, setIndex] = useState(() => Math.min(Math.max(start, 0), images.length - 1));
+  const [selectedId, setSelectedId] = useState(() => images[Math.min(Math.max(start, 0), images.length - 1)].id);
+  const selectedIndex = images.findIndex((image) => image.id === selectedId);
+  const index = Math.max(0, selectedIndex);
+  useLayoutEffect(() => {
+    if (selectedIndex < 0) onClose();
+  }, [selectedIndex, onClose]);
   const [view, setView] = useState<View>(IDENTITY);
   const [editing, setEditing] = useState(false);
   const editable = !!attach;
@@ -208,7 +213,10 @@ export function ImageViewer({
 
   const go = (d: number) => {
     setView(IDENTITY);
-    setIndex((i) => Math.min(Math.max(i + d, 0), images.length - 1));
+    setSelectedId((current) => {
+      const from = images.findIndex((image) => image.id === current);
+      return images[Math.min(Math.max(from + d, 0), images.length - 1)].id;
+    });
   };
   /** A zoom step from the keyboard, at the area's middle; 0 is back to fit. */
   const zoomBy = (factor: number) => update((v, fit, whole) => (factor === 0 ? IDENTITY : zoomAt(v, factor, { x: whole.width / 2, y: whole.height / 2 }, fit, whole)));
@@ -254,7 +262,7 @@ export function ImageViewer({
     addEventListener("keydown", key, true);
     return () => removeEventListener("keydown", key, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editing, note, images.length, onClose]);
+  }, [editing, note, images, onClose]);
 
   // focus in, Tab kept in, back to what opened it on close; the editor on top (portaled beside the viewer) has its own
   useModalFocus(box);
