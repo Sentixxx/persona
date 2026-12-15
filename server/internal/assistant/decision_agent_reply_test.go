@@ -105,6 +105,43 @@ func TestHookPromptReadOnceItLandsDecidesTheDecision(t *testing.T) {
 	}
 }
 
+func TestHookPromptWaitsForItsLinesJudgement(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		pause      bool
+	}{
+		{"the owner's line", "Please wait for me.", true},
+		{"another sender's line", prompts.MessageSourceText("B", prompts.SentSource("conv-other", "B")), false},
+		{"no line", "", false},
+	} {
+		s, hub, todo := decisionAgentReplyService(t)
+		a, at := askOf(s, todo.ID), time.Now()
+		hub.setItems(proto.Item{Seq: 1, Role: "user", Kind: proto.KindText, TS: at.Add(-time.Minute), Text: "earlier"})
+		params, _ := json.Marshal(map[string]any{"session_id": a.SessionID, "event": "UserPromptSubmit", "prompt_source": "user"})
+		if !s.NodeEvent(a.MachineID, "hook.event", params) {
+			t.Fatal("hook event was not accepted")
+		}
+		held := func() bool { return s.supervisorSettles.prompts.Holds(todo.ID, a.AskedAt, time.Now()) }
+		waitFor(t, "the prompt held", held)
+		pastDeadline(t, s, todo.ID)
+		reached := false
+		s.deadlineDefaultHook = func(id string) { reached = reached || id == todo.ID }
+		s.sweepDecisionDeadlines(time.Now())
+		s.deadlineDefaultHook = nil
+		if got := askOf(s, todo.ID); reached || !got.DueAt.IsZero() || got.AgentReply != nil {
+			t.Fatalf("%s: the deadline reached its default (%v) or paused while the prompt waited: %+v", tc.name, reached, got)
+		}
+		if tc.text != "" {
+			hub.setItems(proto.Item{Seq: 2, Role: "user", Kind: proto.KindText, TS: at, Text: tc.text})
+		}
+		waitFor(t, "the prompt released", func() bool { return !held() })
+		waitFleetOrder(t, s)
+		if got := askOf(s, todo.ID); (got.AgentReply != nil) != tc.pause || held() || got.Chosen != "" || !got.AcceptedAt.IsZero() {
+			t.Fatalf("%s: paused %v, want %v", tc.name, got.AgentReply != nil, tc.pause)
+		}
+	}
+}
+
 // An accept holds its todo's action lock across session.send. Its own UserPromptSubmit must not wait for that lock on
 // the manager's read loop: the event returns now and the ordered decision work runs once the send has completed.
 func TestDecisionPromptDoesNotBlockOnAcceptActionLock(t *testing.T) {

@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode"
 
+	"github.com/nwverse/persona/server/internal/assistant/decisionformat"
 	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -56,14 +56,14 @@ const hookPromptClockSkew = 5 * time.Second
 
 var hookPromptSyncWait = 15 * time.Second
 
-func (s *Service) hookPromptAllowsDecision(ctx context.Context, r SessionRef, at time.Time) (allow, seen bool) {
+func (s *Service) hookDecisionLine(ctx context.Context, r SessionRef, at time.Time) (text string, seen bool) {
 	var res struct {
 		Items []proto.Item `json:"items"`
 	}
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if err := s.call(cctx, r.MachineID, DeviceSessionItems, map[string]any{"session_id": r.SessionID, "turns": 1, "lazy_images": true}, &res); err != nil {
-		return true, false
+		return "", false
 	}
 	_, items := splitLastTurn(res.Items)
 	threshold := at.Add(-hookPromptClockSkew)
@@ -72,14 +72,17 @@ func (s *Service) hookPromptAllowsDecision(ctx context.Context, r SessionRef, at
 			continue
 		}
 		if it.TS.Before(threshold) || it.TS.After(at.Add(hookPromptClockSkew)) {
-			return true, false
+			return "", false
 		}
 		if src := prompts.ItemSource(it); src != nil && src.Kind != "" {
-			return false, true
+			return "", true
 		}
-		return ownerAuthoredDecisionText(it.Text), true
+		if !ownerAuthoredDecisionText(it.Text) {
+			return "", true
+		}
+		return it.Text, true
 	}
-	return true, false
+	return "", false
 }
 
 type decisionAgentReply struct {
@@ -326,7 +329,7 @@ func (s *Service) agentDecisionSpoke(ctx context.Context, r SessionRef, at time.
 	// before touching the ask. The read happens only for a genuinely pending decision. The hook
 	// time bounds the read: an older transcript turn must not judge the current submission.
 	if text == "" {
-		if allow, _ := s.hookPromptAllowsDecision(ctx, r, at); !allow {
+		if line, seen := s.hookDecisionLine(ctx, r, at); seen && line == "" {
 			return
 		}
 	}
@@ -389,40 +392,14 @@ func exactDecisionOption(text string, options []DecisionOption) string {
 }
 
 func matchDecisionOption(text string, options []DecisionOption, allowLetters bool) string {
-	normalize := func(s string) string {
-		return strings.Map(func(r rune) rune {
-			if unicode.IsSpace(r) || unicode.IsPunct(r) {
-				return -1
-			}
-			return r
-		}, s)
+	labels := make([]string, len(options))
+	for i, o := range options {
+		labels[i] = o.Label
 	}
-	answer := normalize(text)
-	if answer == "" {
-		return ""
+	if i := decisionformat.MatchOption(text, labels, allowLetters); i >= 0 {
+		return options[i].Label
 	}
-	chosen := -1
-	if allowLetters && len(answer) == 1 {
-		c := answer[0]
-		if c >= 'a' && c <= 'z' {
-			c -= 'a' - 'A'
-		}
-		if c >= 'A' && int(c-'A') < len(options) {
-			chosen = int(c - 'A')
-		}
-	}
-	for i, option := range options {
-		if normalize(option.Label) == answer {
-			if chosen >= 0 && chosen != i {
-				return ""
-			}
-			chosen = i
-		}
-	}
-	if chosen < 0 {
-		return ""
-	}
-	return options[chosen].Label
+	return ""
 }
 
 func agentDecisionReplyKey(a acceptAsk) string {
@@ -539,8 +516,7 @@ func (s *Service) agentDecisionPrompt(machine, session string, p map[string]any)
 	// the hook acquires the lock in event order.
 	ref := SessionRef{MachineID: machine, SessionID: session}
 	deadline := time.Now().Add(hookPromptSyncWait)
-	var settle func()
-	settle = func() {
+	s.inOrder(func() {
 		ctx := s.runCtx()
 		if s.ensureTodosLoaded(ctx) != nil {
 			return
@@ -549,20 +525,23 @@ func (s *Service) agentDecisionPrompt(machine, session string, p map[string]any)
 		if state := task.Supervision.state(task); !ok || task.DoneAt != nil || (state != reviewNeedsUser && state != reviewUserCheck) {
 			return
 		}
-		allow, seen := s.hookPromptAllowsDecision(ctx, ref, at)
-		if seen {
-			if allow {
-				s.agentDecisionSpoke(ctx, ref, at, "")
+		release := s.supervisorSettles.prompts.Hold(task.ID, at, deadline)
+		var settle func()
+		settle = func() {
+			if ctx.Err() != nil || s.activeTodoOf(machine, session) != task.ID {
+				release()
+				return
 			}
-			return
-		}
-		if time.Now().Before(deadline) {
-			time.AfterFunc(time.Second, func() {
-				if ctx.Err() == nil {
-					s.inOrder(settle)
+			text, seen := s.hookDecisionLine(ctx, ref, at)
+			if seen || !time.Now().Before(deadline) {
+				defer release()
+				if text != "" {
+					s.agentDecisionSpoke(ctx, ref, at, text)
 				}
-			})
+				return
+			}
+			time.AfterFunc(time.Second, func() { s.inOrder(settle) })
 		}
-	}
-	s.inOrder(settle)
+		settle()
+	})
 }

@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -322,7 +323,8 @@ type supervisorSettle struct {
 type supervisorSettleBook struct {
 	mu      sync.Mutex
 	pending map[[3]string]supervisorSettle // machine, session, client_msg_id
-	clock   func() time.Time               // nil: time.Now (tests set it before the first choice)
+	prompts supervisequeue.PromptHold
+	clock   func() time.Time // nil: time.Now (tests set it before the first choice)
 }
 
 func (b *supervisorSettleBook) now() time.Time {
@@ -447,15 +449,16 @@ func (s *Service) deferSupervisorSettle(ctx context.Context, r SessionRef, clien
 
 // supervisorSettlePending says whether an exact choice of the round to-do id's decision asks now still waits for its
 // send's outcome, or is being settled now that its message went in (its settler waits for the card's action lock or
-// holds it). A choice of an earlier round answers a question that is no longer asked: it is dropped here (one being
-// settled is left to its settler), and never holds the default of the round that replaced it.
+// holds it), or a hook prompt to its Agent waits for a transcript line. A choice of an earlier round
+// answers a question that is no longer asked: it is dropped here (one being settled is left to its settler), and never
+// holds the default of the round that replaced it.
 func (s *Service) supervisorSettlePending(id string, now time.Time) bool {
 	s.reapSupervisorSettles(now)
 	cur, asking := s.askCopy(id) // before the book's lock: s.accept.mu and the book are never held together
 	b := &s.supervisorSettles
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	pending := false
+	pending := asking && b.prompts.Holds(id, cur.AskedAt, now)
 	for k, p := range b.pending {
 		if p.todo != id || !p.settling && !now.Before(p.expires) {
 			continue
