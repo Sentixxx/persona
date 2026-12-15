@@ -66,5 +66,12 @@
   "integrations_v2_activation": "次の画面表示またはリクエストからすぐに反映されます。",
   "integrations_v2_rollback": "いつでもオフに切り替えて、コネクタ、チャンネル、受信箱のソース、拡張機能の各画面と、以前のチャンネルのルーティングに戻せます。データはすべて保持されます。",
   "integrations_v2_saved": "保存しました。次の画面表示またはリクエストからすぐに反映されます。",
-  "integrations_v2_unsupported": "この設定を変更するには、アシスタントを更新してください。"
+  "integrations_v2_unsupported": "この設定を変更するには、アシスタントを更新してください。",
+  "worktree_build_cache_title": "Git worktree 間でビルドキャッシュを再利用",
+  "worktree_build_cache_hint": "デフォルトはオフです。依存関係とコードのバージョンに互換性がある場合、新しい Git worktree は同じリポジトリの Cargo target/ と Node node_modules/ を再利用できます。",
+  "worktree_build_cache_scope": "すべてのデバイスの、現在選択中のアシスタントに適用されます。オンにした後に作成される Git worktree が対象です。",
+  "worktree_build_cache_activation": "対応するディスクではコピーオンライトでキャッシュを複製します。その他の対応ディスクでは読み取り専用のサードパーティファイルだけをハードリンクで共有します。安全に共有できない場合はキャッシュを使わずにビルドします。",
+  "worktree_build_cache_rollback": "いつでもオフにできます。新しい worktree はそれぞれでキャッシュを作る動作に戻り、既存の worktree やコードは変更されません。",
+  "worktree_build_cache_saved": "保存しました。新しい Git worktree にこの設定が使われます。",
+  "worktree_build_cache_unsupported": "この設定を変更するにはアシスタントを更新してください。"
 }

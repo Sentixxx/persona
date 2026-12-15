@@ -12,6 +12,7 @@ import { markLabsSeen } from "../../lib/labs-seen-write";
 import { integrationsV2LabsSource } from "../../lib/labs-integrations-v2";
 import { todosV2LabsSource } from "../../lib/labs-todos-v2";
 import { workGuideLabsSource } from "../../lib/labs-work-guide";
+import { worktreeBuildCacheLabsSource } from "../../lib/labs-worktree-build-cache";
 import { useChosenManager, useKnownDefault } from "../../lib/manager-choice";
 import { TERMINAL_LABS_FIELD, terminalLabsSource } from "../../lib/labs-terminal";
 import { Dialog, Loading } from "../../ui/atoms";
@@ -47,6 +48,11 @@ function LabCards({ manager, newIds = [] }: { manager: string; newIds?: readonly
   return (
     <>
       {manager ? ASSISTANT_LABS.map((id) => card(id, assistantSources[id](manager))) : <Loading />}
+      {manager && (
+        <div key={`labs:assistant-worktree-build-cache:${manager}`} className="mb-6">
+          <ConfigurationForm source={worktreeBuildCacheLabsSource(manager)} />
+        </div>
+      )}
       {card(TERMINAL_LABS_ID, terminal)}
     </>
   );

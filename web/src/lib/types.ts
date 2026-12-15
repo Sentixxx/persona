@@ -1415,6 +1415,7 @@ export interface AssistantInfo extends TodoReadMetadata {
   /** Unified experimental Integrations & Extensions Labs toggle (#14802, #14805); off by default and absent from older hubs. */
   integrations_v2?: boolean;
   work_guide?: boolean;
+  worktree_build_cache?: boolean;
   /** Additive receipts for Labs experiments. Older managers omit the field. */
   labs_seen?: string[];
   conversations: Session[];

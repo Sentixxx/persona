@@ -66,5 +66,12 @@
   "integrations_v2_activation": "Takes effect immediately on the next view or request.",
   "integrations_v2_rollback": "Turn this off anytime to restore the separate Connectors, Channels, Inbox Sources, and Extensions pages and the previous channel routing. Your data is kept.",
   "integrations_v2_saved": "Saved. Changes take effect immediately on the next view or request.",
-  "integrations_v2_unsupported": "Update this assistant to change this setting."
+  "integrations_v2_unsupported": "Update this assistant to change this setting.",
+  "worktree_build_cache_title": "Reuse build caches between Git worktrees",
+  "worktree_build_cache_hint": "Off by default. New Git worktrees can reuse Cargo target/ and Node node_modules/ from the same repository when the dependencies and source revision are compatible.",
+  "worktree_build_cache_scope": "This assistant, across your devices. Applies to Git worktrees created after you turn it on.",
+  "worktree_build_cache_activation": "Where supported, the cache uses copy-on-write clones. On other supported disks only read-only third-party files are shared through hard links. If sharing is unsafe, the new worktree starts without a cache.",
+  "worktree_build_cache_rollback": "Turn this off anytime. New worktrees go back to building their own caches, and existing worktrees and your code are left unchanged.",
+  "worktree_build_cache_saved": "Saved. New Git worktrees use this setting.",
+  "worktree_build_cache_unsupported": "Update this assistant to change this setting."
 }

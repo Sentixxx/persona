@@ -66,5 +66,12 @@
   "integrations_v2_activation": "立即生效，在下一次视图刷新或请求时应用。",
   "integrations_v2_rollback": "随时关闭即可恢复独立的连接器、渠道、收件箱来源和扩展页面，以及原有的渠道路由。数据会完整保留。",
   "integrations_v2_saved": "已保存。更改将在下一次视图刷新或请求时立即生效。",
-  "integrations_v2_unsupported": "请更新当前助手以使用此设置。"
+  "integrations_v2_unsupported": "请更新当前助手以使用此设置。",
+  "worktree_build_cache_title": "在 Git worktree 之间复用构建缓存",
+  "worktree_build_cache_hint": "默认关闭。依赖和代码版本兼容时，新建的 Git worktree 可以复用同一仓库的 Cargo target/ 和 Node node_modules/。",
+  "worktree_build_cache_scope": "适用于所有设备上的当前助手，仅影响开启后新建的 Git worktree。",
+  "worktree_build_cache_activation": "支持写时复制的磁盘会克隆缓存。其他支持共享的磁盘只通过硬链接共享只读的第三方文件。无法安全共享时，新建的 worktree 会从头构建。",
+  "worktree_build_cache_rollback": "随时可以关闭。关闭后新建的 worktree 会恢复为各自构建缓存，已有的 worktree 和代码不受影响。",
+  "worktree_build_cache_saved": "已保存，新建的 Git worktree 将使用此设置。",
+  "worktree_build_cache_unsupported": "请更新此助手后再修改该设置。"
 }
