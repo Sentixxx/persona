@@ -132,16 +132,11 @@ func (s *Service) startedMeanwhile(ctx context.Context, t PlanTask) (mid, sid st
 	if !ok {
 		return "", "", false, false
 	}
-	list, err := s.sessions(ctx, m.ID)
-	if err != nil {
-		return "", "", false, false
+	session, listed := s.sessionCreatedForTodo(ctx, m.ID, t.TodoID)
+	if session.SessionID != "" {
+		return m.ID, session.SessionID, true, true
 	}
-	for _, c := range list {
-		if c.CreationID() == t.TodoID {
-			return m.ID, c.SessionID, true, true
-		}
-	}
-	return "", "", false, true
+	return "", "", false, listed
 }
 
 // autoRetryStart runs the automatic retries of task t's start that failed with err (see above) and returns the last

@@ -79,6 +79,22 @@ func TestTaskWorkspaceOwnerFoldsLinkedHomeSpellings(t *testing.T) {
 	}
 }
 
+func TestTaskWorkspaceIsolatedClaimScope(t *testing.T) {
+	service, _ := linkedHomeTaskService(t)
+	owner := physicalWriter(t, service)
+	ctx := t.Context()
+	for _, root := range []string{"/home/me/code", "/home/me/code/app"} {
+		if got := service.preclaimWorkspaceWithOwner(ctx, "box", root, "new-task", true); got == nil || got.ID != owner.ID {
+			t.Fatalf("active writer in %s did not block the isolated checkout: %v", root, got)
+		}
+	}
+	for _, root := range []string{"/home/me/code/app/checkout", "/home/me/code/app-other"} {
+		if got := service.preclaimWorkspaceWithOwner(ctx, "box", root, "new-task", true); got != nil {
+			t.Fatalf("unrelated or ancestor writer blocked %s: %v", root, got)
+		}
+	}
+}
+
 // {existing} on the folder an earlier to-do still writes in, asked for through the home: refused with that to-do,
 // not started beside it.
 func TestTaskWorkspaceExistingBusyUnderTheOtherHomeSpelling(t *testing.T) {

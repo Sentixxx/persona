@@ -432,8 +432,9 @@ func (s *Service) admitPreparedTaskWorkspace(ctx context.Context, t *PlanTask, o
 	// Every retry of this plan slot presents the same use. A different plan must first retire the old session.
 	use := "launch_" + taskworkspace.Hash([]string{t.planID, strconv.Itoa(t.planIndex), r.OperationID})[:32]
 	if t.nodeDispatchedWorkspace() {
-		if !s.preclaimWorkspace(ctx, t.Machine, t.Cwd, t.TodoID) {
-			return taskworkspace.Failure("worktree_in_use", "admission", op, "", t.Cwd)
+		if owner := s.preclaimWorkspaceWithOwner(ctx, t.Machine, t.Cwd, t.TodoID, true); owner != nil {
+			reason := i18n.T(s.lang(ctx), "assistant-tasks_workspace.busy", i18n.Args{"id": owner.ID, "title": owner.Title, "machine": t.Machine, "path": t.Cwd})
+			return taskworkspace.FailureReason("worktree_in_use", "admission", op, "", t.Cwd, errors.New(reason))
 		}
 		t.WorkspaceResolved.Created = true
 		s.resolveTaskRepo(ctx, t)
@@ -486,7 +487,7 @@ func (s *Service) startBackendTask(ctx context.Context, t *PlanTask, params map[
 			defer cancel()
 			view, inspectErr := s.InspectBackendWorkspace(recoverCtx, t.TodoID, req.OperationID)
 			if inspectErr == nil && view.Observation != nil && view.Observation.OperationID == req.OperationID && view.Observation.WorkspaceID == req.WorkspaceID && view.Observation.NodeOperationID == req.OperationID && view.Observation.Launch != nil && view.Observation.Launch.UseID == req.UseID && view.Observation.Launch.SessionID != "" {
-				session, ok := s.adoptStartedSession(recoverCtx, Device{ID: t.Machine}, "", t.Cwd, view.Observation.Launch.SessionID, nil)
+				session, ok := s.adoptStartedSession(recoverCtx, Device{ID: t.Machine}, "", t.Cwd, view.Observation.Launch.SessionID, nil, t.TodoID)
 				if ok && session.Cwd == t.Cwd && !session.Archived && !session.Starting && session.StartError == "" && session.Status != proto.StatusOffline && session.Status != proto.StatusInterrupted {
 					result, _ = json.Marshal(map[string]any{"session": session})
 					return json.Unmarshal(result, out)
@@ -557,7 +558,8 @@ func (s *Service) releaseStoppedBackendUses(ctx context.Context, r *taskworkspac
 		// A confirmed cancellation also rules out a late start that had not dispatched.
 		unstarted := r.State == "cancelled" && obs.State == "cancelled" && obs.Launch == nil
 		if !unstarted && (obs.Launch == nil || obs.Launch.UseID != use || obs.Launch.SessionID == "") {
-			return taskworkspace.Failure("worktree_in_use", "release", r.OperationID, "", r.Plan.RootPath)
+			return taskworkspace.FailureReason("worktree_in_use", "release", r.OperationID, "", r.Plan.RootPath,
+				fmt.Errorf("workspace %s still has active launch use %s", r.Plan.RootPath, use))
 		}
 		if _, err = s.ReleaseBackendWorkspace(ctx, r.Plan.Source.TodoID, r.OperationID, use); err != nil {
 			session := use

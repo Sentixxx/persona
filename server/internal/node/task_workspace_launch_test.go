@@ -570,6 +570,27 @@ func TestBackendWorkspaceCodexStartupFailureRecoveryAndFailClosed(t *testing.T) 
 	})
 }
 
+func TestBackendWorkspaceOccupancyReason(t *testing.T) {
+	root := t.TempDir()
+	workingDir := filepath.Join(root, "repo")
+	if err := os.Mkdir(workingDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	executor := workspaceExecutor{n: &Node{agents: map[string]host.Agent{
+		"active-session": {Cwd: filepath.Dir(root), ForegroundCwd: workingDir, AgentStatus: proto.StatusWorking},
+	}}}
+	executor.journal.Plan.RootPath = root
+	problem := executor.cleanup(t.Context(), taskworkspace.Request{}).Error
+	if problem == nil || problem.Code != "worktree_in_use" || !strings.Contains(problem.Reason, "active-session") || !strings.Contains(problem.Reason, workingDir) {
+		t.Fatalf("cleanup should identify the occupying session and path: %+v", problem)
+	}
+	executor.journal.Uses = []string{"launch_held"}
+	problem = executor.cleanup(t.Context(), taskworkspace.Request{}).Error
+	if problem == nil || problem.Code != "worktree_in_use" || !strings.Contains(problem.Reason, "launch_held") || !strings.Contains(problem.Reason, root) {
+		t.Fatalf("cleanup should identify the occupying launch and path: %+v", problem)
+	}
+}
+
 func TestBackendWorkspaceClosedRuntimeLaunchRecovery(t *testing.T) {
 	setupWorkspace := func(t *testing.T, wsID, opID, useID string) (*Node, *fakeHerdr, *RuntimeHost, taskworkspace.Request) {
 		t.Helper()
@@ -609,6 +630,40 @@ func TestBackendWorkspaceClosedRuntimeLaunchRecovery(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+
+	t.Run("observedLaunch ignores other todo creation_id", func(t *testing.T) {
+		node, fake, runtimeHost, req := setupWorkspace(t, "ws_obs_cid", "op_obs_cid", "launch_obs_cid")
+		fake.reply("session.snapshot", snapshot(nil, nil, nil, nil))
+		writeLaunch(t, node, req, &taskworkspace.Launch{UseID: req.UseID, TaskDispatch: true})
+		runtime := dialRuntimeAt(t, runtimeHost.path, map[string]any{
+			"runtime": "agy", "name": "Antigravity", "agent": "agy", "version": "test",
+			"caps": map[string]any{"start": true, "send": true, "interrupt": true, "close": true},
+		})
+		other := map[string]any{
+			"session_id": "agy-other-todo", "cwd": req.Plan.RootPath, "status": "done",
+			"agent": "agy", "launcher": "agy", "started_by_persona": true,
+			"source_kind": "runtime", "creation_id": "todo_other_task",
+		}
+		if err := runtime.peer.Notify("runtime.sessions", map[string]any{"sessions": []any{other}}); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "other todo runtime session listed", func() bool {
+			for _, session := range node.sessionList(t.Context(), false) {
+				if session.SessionID == "agy-other-todo" {
+					return true
+				}
+			}
+			return false
+		})
+		executor, lock, err := node.lockBackendReceipt(req.WorkspaceID, "inspect", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Close()
+		if got := executor.observedLaunch(t.Context()); got != nil {
+			t.Fatalf("observedLaunch adopted another to-do's session: %+v", got)
+		}
+	})
 
 	t.Run("direct session.close on runtime releases launch lease immediately and across pre-close snapshot race", func(t *testing.T) {
 		n, f, rh, req := setupWorkspace(t, "ws_rt_close", "op_rt_close", "launch_rt_close")

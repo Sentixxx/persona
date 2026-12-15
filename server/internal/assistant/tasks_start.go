@@ -1710,7 +1710,8 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 	ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)
 	defer cancel()
 	limit := 200
-	if code, _ := codedStartRefusal(err); code != "" {
+	var workspaceProblem *taskworkspace.Problem
+	if code, _ := codedStartRefusal(err); code != "" || errors.As(err, &workspaceProblem) {
 		limit = proto.CodedStartErrorMax // the hub's sentence, whose remedy comes last (#1642): kept whole
 	}
 	reason := clip(oneLine(s.startFailureText(ctx, t.Machine, err)), limit)

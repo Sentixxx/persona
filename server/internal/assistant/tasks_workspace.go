@@ -628,7 +628,8 @@ func (s *Service) admitTaskWorkspace(ctx context.Context, t *PlanTask) error {
 		s.resolveTaskRepo(ctx, t)
 	}
 	if t.Workspace.Mode != workspaceNone {
-		if owner := s.taskWorkspaceOwner(ctx, t.Machine, t.Cwd, t.TodoID, false); owner != nil {
+		isolated := t.Workspace.Mode == workspaceNew || t.Workspace.Mode == workspaceScratch
+		if owner := s.taskWorkspaceOwner(ctx, t.Machine, t.Cwd, t.TodoID, isolated); owner != nil {
 			if s.shouldQueueExistingWorkspace(ctx, *t, owner) {
 				return &workspaceBusyQueueError{
 					machine:    s.effectiveBoardMachine(t.Machine),

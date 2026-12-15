@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -579,8 +580,12 @@ func (n *Node) taskWorkspace(ctx context.Context, method string, raw, start json
 			j.State = "cancelled"
 		}
 	case "acquire":
-		if strings.HasPrefix(req.UseID, "launch_") && slices.ContainsFunc(j.Uses, func(other string) bool { return strings.HasPrefix(other, "launch_") && other != req.UseID }) {
-			return e.conflict(req, "worktree_in_use", method), nil
+		if strings.HasPrefix(req.UseID, "launch_") {
+			if index := slices.IndexFunc(j.Uses, func(other string) bool { return strings.HasPrefix(other, "launch_") && other != req.UseID }); index >= 0 {
+				rec := e.conflict(req, "worktree_in_use", method)
+				rec.Error.WithReason(fmt.Errorf("workspace %s already has active launch use %s", j.Plan.RootPath, j.Uses[index]))
+				return rec, nil
+			}
 		}
 		if j.State != "ready" || j.Cleanup != nil || !workspacenaming.ValidOperationID(req.UseID) {
 			return e.fail("not_ready", method, "", j.Plan.RootPath), nil
@@ -599,7 +604,17 @@ func (n *Node) taskWorkspace(ctx context.Context, method string, raw, start json
 	case "release":
 		if j.Launch != nil && j.Launch.UseID == req.UseID {
 			if !e.launchStopped(ctx) {
-				return e.conflict(req, "worktree_in_use", "release"), nil
+				rec := e.conflict(req, "worktree_in_use", "release")
+				owner := j.Launch.SessionID
+				if owner == "" {
+					owner = j.Launch.ExpectedSessionID
+				}
+				if owner != "" {
+					rec.Error.WithReason(fmt.Errorf("agent %s still holds workspace %s", owner, j.Plan.RootPath))
+				} else {
+					rec.Error.WithReason(fmt.Errorf("launch use %s still holds workspace %s", j.Launch.UseID, j.Plan.RootPath))
+				}
+				return rec, nil
 			}
 			j.Launch = nil
 		}

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
@@ -692,9 +693,16 @@ func (e *workspaceExecutor) cleanup(ctx context.Context, req taskworkspace.Reque
 	if j.State == "removed" {
 		return j.Record
 	}
-	if len(j.Uses) > 0 || e.n.agentRunsIn(j.Plan.RootPath) {
+	if len(j.Uses) > 0 {
 		result := j.Record
-		result.Error = taskworkspace.Failure("worktree_in_use", "cleanup", j.OperationID, "", j.Plan.RootPath)
+		result.Error = taskworkspace.FailureReason("worktree_in_use", "cleanup", j.OperationID, "", j.Plan.RootPath,
+			fmt.Errorf("workspace %s still has active use(s) %s", j.Plan.RootPath, strings.Join(j.Uses, ", ")))
+		return result
+	}
+	if id, cwd, ok := e.n.agentRunningIn(j.Plan.RootPath); ok {
+		result := j.Record
+		result.Error = taskworkspace.FailureReason("worktree_in_use", "cleanup", j.OperationID, "", j.Plan.RootPath,
+			fmt.Errorf("agent %s is still running in %s", id, cwd))
 		return result
 	}
 	if !e.owned(j.Plan.RootPath) {

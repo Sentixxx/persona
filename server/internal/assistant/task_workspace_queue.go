@@ -201,10 +201,14 @@ func (s *Service) setWorkspaceDispatching(todoID string, active bool) {
 
 // preclaimWorkspaceLocked reserves (machine, cwd) in workspaceClaims for todoID if no other task occupies it.
 func (s *Service) preclaimWorkspace(ctx context.Context, machine, cwd, todoID string) bool {
+	return s.preclaimWorkspaceWithOwner(ctx, machine, cwd, todoID, false) == nil
+}
+
+func (s *Service) preclaimWorkspaceWithOwner(ctx context.Context, machine, cwd, todoID string, descendants bool) *Todo {
 	s.tasks.workspaceMu.Lock()
 	defer s.tasks.workspaceMu.Unlock()
-	if owner := s.taskWorkspaceOwner(ctx, machine, cwd, todoID, false); owner != nil {
-		return false
+	if owner := s.taskWorkspaceOwner(ctx, machine, cwd, todoID, descendants); owner != nil {
+		return owner
 	}
 	claim := s.effectiveBoardMachine(machine) + "\x00" + s.taskDirKey(ctx, machine)(cwd)
 	s.tasks.mu.Lock()
@@ -213,7 +217,7 @@ func (s *Service) preclaimWorkspace(ctx context.Context, machine, cwd, todoID st
 	}
 	s.tasks.workspaceClaims[claim] = todoID
 	s.tasks.mu.Unlock()
-	return true
+	return nil
 }
 
 // queueWorkspaceBusy parks task (planID, i) in the durable workspace queue when admission observes occupancy.

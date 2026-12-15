@@ -18,6 +18,55 @@ func adoptSession(id string, fn func(*proto.Session)) proto.Session {
 	return sess
 }
 
+func TestAutoRetryNeverAdoptsClosedTodoSession(t *testing.T) {
+	shortTaskStartAdopt(t)
+	service, hub, _ := failedStartReviewService(t, false)
+	ctx := t.Context()
+	closed, err := service.createTodo(ctx, "Closed review", "", "conv1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.linkTodoAgent(ctx, closed.ID, "box", "closed-review-sess", closed.Title, "/code/app", "claude"); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := service.autoDoneTodo(ctx, closed.ID, "done", time.Now().UTC()); err != nil || !done {
+		t.Fatalf("closing previous task: done=%v err=%v", done, err)
+	}
+	hub.mu.Lock()
+	hub.onList = func(fake *fakeHub, machine string) {
+		if machine != "box" || len(fake.starts) != 1 {
+			return
+		}
+		previous := adoptSession("closed-review-sess", func(session *proto.Session) {
+			session.Launcher = "claude"
+			session.Status = proto.StatusDone
+		})
+		other := previous
+		other.SessionID = "other-todo-sess"
+		other.SetCreationID("todo_someone_else")
+		fake.sessions[machine] = []proto.Session{previous, other}
+	}
+	hub.mu.Unlock()
+	todo := autoRetryTask(t, service, hub, context.DeadlineExceeded, 1)
+	if len(todo.Agents) != 1 || todo.Agents[0].SessionID != "s1" || startCount(hub) != 2 {
+		t.Fatalf("agents=%+v calls=%d, want one fresh agent across two starts", todo.Agents, startCount(hub))
+	}
+	alias := adoptSession("pane-id", func(session *proto.Session) {
+		session.SetAliases([]string{"closed-review-sess"})
+		session.SetCreationID("todo_retry")
+	})
+	hub.setSessions("box", alias)
+	task := PlanTask{Machine: "box", TodoID: "todo_retry"}
+	if _, sid, found, listed := service.startedMeanwhile(ctx, task); !listed || found {
+		t.Fatalf("closed session alias adopted on retry: session=%q listed=%v", sid, listed)
+	}
+	fresh := adoptSession("fresh", func(session *proto.Session) { session.SetCreationID(task.TodoID) })
+	hub.setSessions("box", alias, fresh)
+	if _, sid, found, listed := service.startedMeanwhile(ctx, task); !listed || !found || sid != "fresh" {
+		t.Fatalf("retry did not find its own session: session=%q listed=%v", sid, listed)
+	}
+}
+
 // The hub's own start names a random session id: the reconciliation matches that exact id and never the fresh
 // same-directory session the owner started by hand, however identical the two rows look.
 func TestAdoptExactSessionIDIgnoresTheOwnerManualSession(t *testing.T) {

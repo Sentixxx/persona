@@ -11,6 +11,23 @@ import (
 	"strings"
 )
 
+func SessionOwnedByAnyTodo(knownTodos map[string]bool, session proto.Session) bool {
+	if session.SessionID != "" && knownTodos[session.SessionID] {
+		return true
+	}
+	for _, alias := range session.Aliases() {
+		if alias != "" && knownTodos[alias] {
+			return true
+		}
+	}
+	return false
+}
+
+func SessionBelongsToOtherTodo(session proto.Session, todoID string, knownTodos map[string]bool) bool {
+	creationID := strings.TrimSpace(session.CreationID())
+	return SessionOwnedByAnyTodo(knownTodos, session) || creationID != "" && creationID != strings.TrimSpace(todoID)
+}
+
 // Text words a coded start failure in the user's language, preserving uncoded node text.
 func Text(l i18n.Lang, machine string, s proto.Session) string {
 	if s.StartErrorCode == "" {

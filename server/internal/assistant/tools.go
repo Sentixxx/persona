@@ -1557,14 +1557,10 @@ func (s *Service) startedWithoutAnswer(ctx context.Context, decision *placement,
 			"confirmed %s), a task of this conversation (its card is in the conversation; %s).%s",
 			m.Name, cwd, sess.SessionID, source, told, note) + agentStartTaskWarning(closed, linkErr)
 	}
-	if list, err := s.sessions(ctx, m.ID); err == nil {
-		for _, sess := range list {
-			if sess.CreationID() == task.ID {
-				return confirmed(sess, "by its creation id")
-			}
-		}
+	if sess, _ := s.sessionCreatedForTodo(ctx, m.ID, task.ID); sess.SessionID != "" {
+		return confirmed(sess, "by its creation id")
 	}
-	if sess, ok := s.adoptStartedSession(ctx, m, launcher, cwd, expectID, knownIDs); ok {
+	if sess, ok := s.adoptStartedSession(ctx, m, launcher, cwd, expectID, knownIDs, task.ID); ok {
 		return confirmed(sess, "from the machine's own list")
 	}
 	result := fmt.Sprintf("The agent may already be starting on %s in %s, but the machine did not answer within the wait, "+

@@ -29,3 +29,26 @@ func TestLauncherSpecificTimeout(t *testing.T) {
 		t.Fatal("only a coded launcher timeout should suggest a switch")
 	}
 }
+
+func TestSessionBelongsToOtherTodo(t *testing.T) {
+	known := map[string]bool{"sess-closed-todo": true, "alias-closed": true}
+	closedDirect := proto.Session{SessionID: "sess-closed-todo"}
+	if !SessionBelongsToOtherTodo(closedDirect, "todo_new", known) {
+		t.Error("expected session linked to a closed todo to be rejected")
+	}
+	closedAlias := proto.Session{SessionID: "pane-row"}
+	closedAlias.SetAliases([]string{"alias-closed"})
+	if !SessionBelongsToOtherTodo(closedAlias, "todo_new", known) {
+		t.Error("expected session whose alias belonged to a closed todo to be rejected")
+	}
+	otherCreation := proto.Session{SessionID: "sess-other"}
+	otherCreation.SetCreationID("todo_other")
+	if !SessionBelongsToOtherTodo(otherCreation, "todo_new", nil) {
+		t.Error("expected session carrying another todo's creation_id to be rejected")
+	}
+	ownCreation := proto.Session{SessionID: "sess-own"}
+	ownCreation.SetCreationID("todo_new")
+	if SessionBelongsToOtherTodo(ownCreation, "todo_new", known) {
+		t.Error("expected unlinked session carrying this todo's creation_id to be allowed")
+	}
+}
