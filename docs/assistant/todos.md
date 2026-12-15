@@ -2534,6 +2534,22 @@ folder-only workspace is removed once it is empty and no Agent uses it.
 Cleanup results distinguish removed checkouts from retained branch storage; no retained branch is
 claimed after its object store has been deleted.
 
+Linux nodes create task workspace roots with mode `0700`. Before reclaiming a workspace, the node
+verifies its directory identity and owner and tightens older permissions on that directory. If this
+fails, the workspace stays in place. When only the node user or root owns the ancestors and none
+allows group or other writes, the node checks working directories and open files of processes under
+the node user's UID. For shared ancestors the node checks all users and keeps the workspace if the
+scan is incomplete.
+
+Linux can deny access to a non-dumpable process such as an `sshd` session even under the same UID.
+During a private workspace scan, if `readlink` returns `EACCES` or `EPERM`, the node logs the PID
+and process name (`comm`) once per scan. It skips the process if its working directory is unreadable,
+or just the unreadable file descriptors if the working directory is visible. Visible matches still
+block cleanup. A non-root node can also miss privileged root processes. These processes may still be
+using the checkout. Moving it into quarantine and checking Git status again protects pending changes
+but cannot establish that no process is using it. Keep workspaces used by such services out of
+automatic cleanup.
+
 ### Starting an agent in a prepared workspace
 
 For a to-do with a saved workspace naming plan, pass its `todo_id` and select

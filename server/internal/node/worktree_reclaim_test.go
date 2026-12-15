@@ -2,11 +2,13 @@ package node
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +23,7 @@ func reclaimFixture(t *testing.T) worktreeFixture {
 	t.Helper()
 	w := worktreeNode(t)
 	origin := filepath.Join(t.TempDir(), "origin.git")
-	runPullGit(t, w.repo, "init", "--bare", origin)
+	runPullGit(t, w.repo, "init", "--bare", "--initial-branch=main", origin)
 	runPullGit(t, w.repo, "remote", "add", "origin", origin)
 	runPullGit(t, w.repo, "push", "-q", "origin", "main")
 	stubProcesses(t, func(context.Context, string) (bool, error) { return false, nil })
@@ -53,19 +55,12 @@ func reclaimListedWorktree(t *testing.T, repo, path string) bool {
 }
 
 // Nothing to lose: the worktree goes, its branch stays, and git forgets worktrees whose folders are gone (prune).
-// Ignored files are no loss.
 func TestWorktreeReclaimRemovesCleanPushedWorktree(t *testing.T) {
 	w := reclaimFixture(t)
 	ctx := context.Background()
 	a := taskWorktree(t, w, "todo_a")
 	stale := taskWorktree(t, w, "todo_stale")
 	if err := os.RemoveAll(stale.Path); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(w.repo, ".git", "info", "exclude"), []byte("*.cache\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(a.Path, "build.cache"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	res, err := w.n.worktreeReclaim(ctx, a.Path, "task/todo_a")
@@ -110,6 +105,12 @@ func TestWorktreeReclaimGuards(t *testing.T) {
 	for _, g := range []guard{
 		{name: "modified", setup: write("app.txt", "changed\n"), code: reclaimDirty},
 		{name: "untracked", setup: write("notes.txt", "mine\n"), code: reclaimDirty},
+		{name: "ignored", setup: func(t *testing.T, w worktreeFixture, a proto.WorktreeAdded) {
+			if err := os.WriteFile(filepath.Join(w.repo, ".git", "info", "exclude"), []byte(".env\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			write(".env", "local configuration\n")(t, w, a)
+		}, code: reclaimDirty},
 		{name: "staged", setup: func(t *testing.T, w worktreeFixture, a proto.WorktreeAdded) {
 			write("new.txt", "x\n")(t, w, a)
 			runPullGit(t, a.Path, "add", "new.txt")
@@ -195,11 +196,141 @@ func TestWorktreeReclaimOnlyPersonasWorktrees(t *testing.T) {
 	}
 }
 
+func TestWorktreeReclaimRPCIsRetired(t *testing.T) {
+	repo := workspaceRemote(t, "trunk")
+	checkout := filepath.Join(t.TempDir(), "checkout")
+	workspaceGit(t, repo, "worktree", "add", "-b", "task/closed", "--", checkout)
+	before := workspaceGit(t, repo, "worktree", "list", "--porcelain")
+	params, err := json.Marshal(worktreeReclaimParams{Path: checkout, Branch: "task/closed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&Node{}).handle(t.Context(), "worktree.reclaim", params); codeOf(err) != "unsupported" || !strings.Contains(err.Error(), "Upgrade the Manager") {
+		t.Fatalf("obsolete RPC returned %v", err)
+	}
+	if after := workspaceGit(t, repo, "worktree", "list", "--porcelain"); before != after {
+		t.Fatalf("registration changed: %s", after)
+	}
+	if _, err := os.Stat(filepath.Join(checkout, "file.txt")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGitStatusOverridesHiddenUntrackedFiles(t *testing.T) {
+	repo := workspaceRemote(t, "trunk")
+	workspaceGit(t, repo, "config", "status.showUntrackedFiles", "no")
+	if err := os.WriteFile(filepath.Join(repo, "local.txt"), []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := git(t.Context(), repo, "status", "--porcelain")
+	if err != nil || !strings.Contains(got, "?? local.txt") {
+		t.Fatalf("untracked file hidden: %q, %v", got, err)
+	}
+}
+
 func TestParseLsofCwds(t *testing.T) {
 	out := []byte("p1\nfcwd\nn/\np42\nfcwd\nn/Users/me/wt\np7\nfcwd\nn/tmp/x y\n")
 	got := parseLsofCwds(out, 42)
 	if strings.Join(got, "|") != "/|/tmp/x y" {
 		t.Fatalf("parsed %q", got)
+	}
+}
+
+func TestParseLsofCwdsRejectsIncompleteResults(t *testing.T) {
+	for _, tail := range []string{"p7\nfcwd\n", "p7\nnpermission denied\n", "pbad\nn/tmp\n", "p7\nn/" + strings.Repeat("a", 1<<20)} {
+		if got := parseLsofCwds([]byte("p1\nfcwd\nn/\n"+tail), 42); len(got) != 0 {
+			t.Fatalf("incomplete listing retained %d paths", len(got))
+		}
+	}
+}
+
+func TestProcCwdsRequiresVisibilityAcrossUsers(t *testing.T) {
+	root := t.TempDir()
+	pid := filepath.Join(root, "99999999")
+	if err := os.Mkdir(pid, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pid, "status"), []byte("Name:\tworker\nUid:\t98765\t98766\t98766\t98766\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, failure := range []error{os.ErrPermission, os.ErrNotExist} {
+		if _, err := readProcCwds(root, func(string) (string, error) { return "", failure }); !errors.Is(err, failure) {
+			t.Fatalf("unreadable live process was skipped: %v", err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(pid, "fd"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pid, "fd", "4"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readProcCwds(root, func(path string) (string, error) {
+		if filepath.Base(path) == "cwd" {
+			return root, nil
+		}
+		return "", os.ErrPermission
+	}); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("visible cwd hid unreadable files: %v", err)
+	}
+	if files, err := processOpenFiles(pid, func(string) (string, error) { return root, nil }); err != nil || len(files) != 1 || files[0] != root {
+		t.Fatalf("foreign open file missing from inventory: %v, %v", files, err)
+	}
+	if _, err := readProcCwds(root, func(string) (string, error) {
+		if err := os.Rename(pid, filepath.Join(root, "exited")); err != nil {
+			t.Fatal(err)
+		}
+		return "", os.ErrNotExist
+	}); err != nil {
+		t.Fatalf("process exited during scan: %v", err)
+	}
+}
+
+func TestProcCwdsPrivateWorkspaceChecksOwnerFiles(t *testing.T) {
+	root := t.TempDir()
+	pid := filepath.Join(root, "99999999")
+	if err := os.MkdirAll(filepath.Join(pid, "fd"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pid, "fd", "4"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	uid := max(os.Geteuid(), 0)
+	owner := strconv.Itoa(uid)
+	other := "0"
+	if uid == 0 {
+		other = "2"
+	}
+	identities := strings.NewReplacer("100", owner, "200", strconv.Itoa(uid+1), "0", other)
+	setOwner := func(ids string) {
+		t.Helper()
+		ids = identities.Replace(ids)
+		if err := os.WriteFile(filepath.Join(pid, "status"), []byte("Name:\tworker\nUid:\t"+ids+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, ids := range []string{"0 0 0 0", "200 200 200 200", "100 200 200 200", "200 200 100 200"} {
+		setOwner(ids)
+		if _, err := scanProcPaths(root, func(string) (string, error) {
+			t.Fatal("inspected a foreign process in a private workspace")
+			return "", os.ErrPermission
+		}, owner); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, ids := range []string{"100 100 100 100", "200 100 200 200", "200 200 200 100", "unknown"} {
+		setOwner(ids)
+		read := func(path string) (string, error) {
+			if filepath.Base(path) == "cwd" {
+				return "/elsewhere", nil
+			}
+			return "/workspace/open", nil
+		}
+		if files, err := scanProcPaths(root, read, owner); err != nil || strings.Join(files, "|") != "/elsewhere|/workspace/open" {
+			t.Fatalf("missing cwd or open file for %s: %v, %v", ids, files, err)
+		}
+		if _, err := scanProcPaths(root, func(string) (string, error) { return "", os.ErrPermission }, owner); !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("unreadable process with IDs %s: %v", ids, err)
+		}
 	}
 }
 
@@ -229,10 +360,18 @@ func TestProcessCwdInsideFindsAProcess(t *testing.T) {
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if in, err := processCwdInside(ctx, busy); err != nil || !in {
+	privateScan := func(dir string) context.Context {
+		t.Helper()
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return context.WithValue(ctx, privateWorkspaceScan{}, realPath(dir))
+	}
+	if in, err := processCwdInside(privateScan(busy), busy); err != nil || !in {
 		t.Fatalf("a process in %s: %v %v", sub, in, err)
 	}
-	if in, err := processCwdInside(ctx, t.TempDir()); err != nil || in {
+	empty := t.TempDir()
+	if in, err := processCwdInside(privateScan(empty), empty); err != nil || in {
 		t.Fatalf("an empty folder: %v %v", in, err)
 	}
 }

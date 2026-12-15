@@ -50,3 +50,5 @@ func workspaceHandleID(h windows.Handle) (string, error) {
 	return fmt.Sprintf("%d:%d:%d", info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow), nil
 }
 func workspaceSyncDir(path string) error { return nil }
+
+func workspacePrivateDirectory(string, string, bool) (bool, error) { return false, nil }

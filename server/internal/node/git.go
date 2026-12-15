@@ -80,7 +80,7 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 
 // gitCmd is a git command in dir that never prompts and never takes a lock (the status panels poll it).
 func gitCmd(ctx context.Context, dir string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir, "-c", "core.quotepath=off", "--no-pager"}, args...)...)
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir, "-c", "core.quotepath=off", "-c", "status.showUntrackedFiles=all", "--no-pager"}, args...)...)
 	cmd.Env = append(cmd.Environ(), "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C",
 		"GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=/usr/bin/false", "SSH_ASKPASS=/usr/bin/false", "GCM_INTERACTIVE=never")
 	// Canceled, git is asked to stop: on SIGTERM it removes its lock files, which a kill leaves in the user's repository

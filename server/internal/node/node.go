@@ -1057,6 +1057,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 	if method == "task.workspace.capabilities" {
 		return taskworkspace.Capabilities{
 			Capability: taskworkspace.Capability, Start: true, EmptyRepositories: true, LocalGit: true, MirrorCacheOnly: true,
+			SafeReclaim: n.safeWorkspaceReclaim(),
 		}, nil
 	}
 	if strings.HasPrefix(method, "task.workspace.") {
