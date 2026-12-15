@@ -274,6 +274,18 @@ func (f *fakeHub) withMachine() *fakeHub {
 	return f
 }
 
+func TestFakeHubDeviceOrder(t *testing.T) {
+	hub := newFakeHub().withMachine()
+	hub.ownModels = true
+	hub.sessions["box"] = nil
+	service := newStorelessService(t, hub)
+	for range 20 {
+		if devices := service.devices(t.Context()); len(devices) != 2 || devices[0].ID != "box" || devices[1].ID != "server" {
+			t.Fatalf("fake hub device order: %+v", devices)
+		}
+	}
+}
+
 func (f *fakeHub) Hello(context.Context) (Hello, error) {
 	f.mu.Lock()
 	h, in := f.hello, f.inbox
@@ -481,7 +493,7 @@ func (f *fakeHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage
 		devices := f.devices
 		if devices == nil {
 			devices = []Device{}
-			for id := range f.sessions {
+			for _, id := range slices.Sorted(maps.Keys(f.sessions)) {
 				up := !f.down[id] && f.downLists[id] == 0
 				if f.downLists[id] > 0 {
 					f.downLists[id]--
