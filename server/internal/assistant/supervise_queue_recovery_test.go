@@ -630,15 +630,10 @@ func TestMixedBusySupervisionQueuesOrdinaryWhileKeepingRevalidationPending(t *te
 	}
 }
 
-// Even when the owner keeps chatting continuously (refreshing ownerPresentFor on every turn), a non-decision
-// supervision digest (such as completed task reports merged into one summary) is bounded by relaySupervisionMax and
-// delivers in the next gap between owner turns once the active owner turn ends.
+// A merged supervision digest delivers in the next gap between owner turns.
 func TestBusyMainChatDeliversNonDecisionSupervisionInTurnGap(t *testing.T) {
 	presenceTimes(t, time.Hour, time.Hour)
 	ownerTurnTimes(t, time.Hour, time.Hour)
-	oldSupMax := relaySupervisionMax
-	relaySupervisionMax = 200 * time.Millisecond
-	t.Cleanup(func() { relaySupervisionMax = oldSupMax })
 
 	s, f := newQuietService(t)
 	stopHolds(t, s)
@@ -679,7 +674,7 @@ func TestBusyMainChatDeliversNonDecisionSupervisionInTurnGap(t *testing.T) {
 		t.Fatalf("want 1 non-urgent merged supervision message queued, got %+v (sent=%d)", q, f.sentTo("conv1"))
 	}
 
-	// Age QueuedAt past relaySupervisionMax while owner's turn is still running: must still wait for the owner's turn.
+	// An older digest still waits for the active turn.
 	s.relays.mu.Lock()
 	s.relays.st.Queue["conv1"][0].QueuedAt = time.Now().Add(-time.Second).UTC()
 	s.relays.mu.Unlock()

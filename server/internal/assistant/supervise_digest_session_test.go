@@ -70,12 +70,9 @@ func TestOrdinaryDigestSkipsThePartitionSessionLookup(t *testing.T) {
 	}
 }
 
-// The partition and the send decide on the same relay: right after the owner's round ends the owner is still present
-// (ownerPresentFor), so the send would queue a digest rather than interrupt. The partition must see that hold too, or
-// a PR-conflict signal rides into the send, queueDigest refuses the whole digest, and the completed-task report next
-// to it goes back to pending with it until the window passes.
+// The partition and the send must both honor the owner turn even when the node still reports idle.
+// A PR conflict needs revalidation, while a completed-task report can queue until the turn ends.
 func TestMixedDigestPartitionsWhileTheOwnerIsStillPresent(t *testing.T) {
-	presenceTimes(t, time.Hour, time.Hour)
 	s, f, prTask := newPRConflictTask(t, &memStore{})
 	stopHolds(t, s)
 	t.Cleanup(func() { stopRelayTimer(s, "conv1") })
@@ -101,7 +98,6 @@ func TestMixedDigestPartitionsWhileTheOwnerIsStillPresent(t *testing.T) {
 	doneSig := superviseSignal{Todo: done.ID, Kind: sigReport, Report: upReportDone, Key: "done", Detail: "Task done", At: time.Now().UTC()}
 	s.updateSupervisePending(func(pending map[string]superviseSignal) { pending[doneSig.id()] = doneSig })
 
-	// The owner speaks and the round runs and ends: the turn gate is gone, the presence window is not.
 	s.UserSpoke(ctx, SessionRef{MachineID: "server", SessionID: "conv1"})
 	s.setSessions("server", []proto.Session{session(proto.StatusWorking)})
 	waitFor(t, "owner turn seen working", func() bool {
@@ -109,14 +105,6 @@ func TestMixedDigestPartitionsWhileTheOwnerIsStillPresent(t *testing.T) {
 		defer s.relays.mu.Unlock()
 		return s.relays.ownerTurns["conv1"].working
 	})
-	s.setSessions("server", []proto.Session{session(proto.StatusIdle)})
-	waitFor(t, "owner turn seen over", func() bool {
-		s.relays.mu.Lock()
-		defer s.relays.mu.Unlock()
-		_, gated := s.relays.ownerTurns["conv1"]
-		return !gated
-	})
-
 	if !s.deliverDigest(ctx, s.settings(ctx), "conv1", []superviseSignal{prSig, doneSig}, "", time.Now(), time.Time{}) {
 		t.Fatal("the mixed digest was turned away instead of queueing its completed-task report")
 	}
@@ -132,5 +120,18 @@ func TestMixedDigestPartitionsWhileTheOwnerIsStillPresent(t *testing.T) {
 	}
 	if _, pending := storedSupervisePending(t, s)[doneSig.id()]; pending {
 		t.Fatal("the queued completed-task report stayed in SupervisePending")
+	}
+	s.setSessions("server", []proto.Session{session(proto.StatusIdle)})
+	waitFor(t, "owner turn seen over", func() bool {
+		s.relays.mu.Lock()
+		defer s.relays.mu.Unlock()
+		_, gated := s.relays.ownerTurns["conv1"]
+		return !gated
+	})
+	waitFor(t, "completed-task report delivered without a silence window", func() bool {
+		return f.sentTo("conv1") == 1 && s.queuedFor("conv1") == 0 && !drainingNow(s, "conv1")
+	})
+	if _, still := pendingPRConflict(s, prTask.ID); !still {
+		t.Fatal("draining the report consumed the pending PR conflict")
 	}
 }
