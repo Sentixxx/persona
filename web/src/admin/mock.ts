@@ -202,6 +202,7 @@ export function installMock(scenario: string) {
       machine_id: "server", machine_name: local.name, session_id: "sess_delegated_2",
       title: "Nightly benchmark triage", agent: "codex", status: "idle",
       updated_at: iso(45), owner_subject: null, owner_revision: 0,
+      claim_candidate_subject: subPrimary, claim_candidate_label: ownerSubjects[0]?.label, claim_recorded_at: iso(45),
     },
     {
       machine_id: "server", machine_name: local.name, session_id: "sess_owned_3",
@@ -781,7 +782,8 @@ export function installMock(scenario: string) {
       if (mid && !m) return fail(404, "not_found");
       const rows = mockAdminSessions
         .filter((s) => (!mid || s.machine_id === mid))
-        .filter((s) => !q || s.title.toLowerCase().includes(q) || (s.owner_label ?? "").toLowerCase().includes(q) || (s.agent ?? "").toLowerCase().includes(q));
+        .filter((s) => !q || s.title.toLowerCase().includes(q) || (s.owner_label ?? "").toLowerCase().includes(q) ||
+          (s.claim_candidate_label ?? "").toLowerCase().includes(q) || (s.agent ?? "").toLowerCase().includes(q));
       return json({
         machine: m ? { id: m.id, name: m.name, online: m.online } : undefined,
         sessions: rows,

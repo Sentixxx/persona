@@ -174,6 +174,11 @@ describe("Sharing Admin page", () => {
   it("browses session ownership without offering to claim on behalf of an owner", async () => {
     const calls: RecordedCall[] = [];
     const sessionsResp: AdminSessionsResponse = structuredClone(SAMPLE_SESSIONS);
+    sessionsResp.sessions.push({
+      ...sessionsResp.sessions[0], session_id: "sess-pending", title: "Delegated report",
+      claim_candidate_subject: "sub-2", claim_candidate_label: "协作者", claim_recorded_at: new Date().toISOString(),
+    });
+    sessionsResp.total++;
 
     setTransport(async (url, init) => {
       const method = init?.method ?? "GET";
@@ -195,6 +200,9 @@ describe("Sharing Admin page", () => {
     expect(host.textContent).toContain("Legacy refactor notes");
     expect(host.textContent).toContain("Release notes review");
     expect(host.textContent).toContain("未归属");
+    expect(host.textContent).toContain("待协作者本人确认");
+    expect(host.textContent).toContain("候选记录时间");
+    expect(host.textContent).not.toContain("归属：协作者");
     expect(host.textContent).toContain("我");
 
     expect(findButton(host, "查看并认领")).toBeFalsy();

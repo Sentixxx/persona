@@ -64,6 +64,9 @@
   "empty_sessions_title": "一致するセッションがありません",
   "empty_sessions_detail": "別の検索語を試すか、絞り込みやコンピューターを切り替えてください。",
   "owner_status_unbound": "未帰属",
+  "owner_status_pending": "{owner}さんの確認待ち",
+  "owner_status_pending_unknown": "所有者本人の確認待ち",
+  "candidate_recorded_at": "候補の登録日時は{time}です",
   "owner_status_owned": "所有者：{owner}",
   "owner_status_owned_unknown": "帰属済み"
 }

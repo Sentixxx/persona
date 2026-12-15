@@ -65,6 +65,9 @@
   "empty_sessions_title": "No matching sessions",
   "empty_sessions_detail": "Try another search term, change the filter, or select a different computer.",
   "owner_status_unbound": "Unbound",
+  "owner_status_pending": "Awaiting confirmation from {owner}",
+  "owner_status_pending_unknown": "Awaiting owner confirmation",
+  "candidate_recorded_at": "Candidate recorded on {time}",
   "owner_status_owned": "Owned by {owner}",
   "owner_status_owned_unknown": "Owned"
 }

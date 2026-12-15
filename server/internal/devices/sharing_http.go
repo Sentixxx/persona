@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -1007,16 +1008,18 @@ func (d *Devices) shareAttribute(w http.ResponseWriter, r *http.Request) error {
 }
 
 type adminInventorySession struct {
-	MachineID     string     `json:"machine_id"`
-	SessionID     string     `json:"session_id"`
-	Title         string     `json:"title"`
-	Agent         string     `json:"agent,omitempty"`
-	AgentLabel    string     `json:"agent_label,omitempty"`
-	Status        string     `json:"status,omitempty"`
-	UpdatedAt     *time.Time `json:"updated_at,omitempty"`
-	OwnerSubject  *string    `json:"owner_subject"`
-	OwnerRevision int64      `json:"owner_revision"`
-	AttributedAt  *time.Time `json:"attributed_at,omitempty"`
+	MachineID             string     `json:"machine_id"`
+	SessionID             string     `json:"session_id"`
+	Title                 string     `json:"title"`
+	Agent                 string     `json:"agent,omitempty"`
+	AgentLabel            string     `json:"agent_label,omitempty"`
+	Status                string     `json:"status,omitempty"`
+	UpdatedAt             *time.Time `json:"updated_at,omitempty"`
+	OwnerSubject          *string    `json:"owner_subject"`
+	OwnerRevision         int64      `json:"owner_revision"`
+	AttributedAt          *time.Time `json:"attributed_at,omitempty"`
+	ClaimCandidateSubject string     `json:"claim_candidate_subject,omitempty"`
+	ClaimRecordedAt       string     `json:"claim_recorded_at,omitempty"`
 }
 
 type adminInventoryShare struct {
@@ -1036,6 +1039,7 @@ type adminInventoryShare struct {
 
 type adminSharingInventoryResponse struct {
 	Ownerships []adminInventorySession `json:"ownerships"`
+	Candidates []adminInventorySession `json:"candidates,omitempty"`
 	Sessions   []adminInventorySession `json:"sessions,omitempty"`
 	Shares     []adminInventoryShare   `json:"shares,omitempty"`
 }
@@ -1049,9 +1053,17 @@ func (d *Devices) shareAdminInventory(w http.ResponseWriter, r *http.Request) er
 	if err != nil {
 		return err
 	}
+	var candidates []db.SessionShareClaimCandidate
+	if origin, _ := d.sharingOrigin(); origin != "" {
+		candidates, err = d.shareDB().AdminSessionClaimCandidates(r.Context(), c.Issuer, machineFilter)
+		if err != nil {
+			return err
+		}
+	}
 
 	sessionKey := func(mid, sid string) string { return mid + "\x00" + sid }
 	ownerByKey := make(map[string]db.AdminSessionOwnership, len(ownerships))
+	candByKey := make(map[string]db.SessionShareClaimCandidate, len(candidates))
 	machinesToRead := map[string]struct{}{}
 	if machineFilter != "" {
 		machinesToRead[machineFilter] = struct{}{}
@@ -1060,6 +1072,20 @@ func (d *Devices) shareAdminInventory(w http.ResponseWriter, r *http.Request) er
 		ownerByKey[sessionKey(o.Machine, o.SessionID)] = o
 		if machineFilter == "" {
 			machinesToRead[o.Machine] = struct{}{}
+		}
+	}
+	for _, cand := range candidates {
+		authority, current := d.currentShareAuthority(cand.Machine)
+		if !current || authority.Issuer != cand.Issuer || authority.Generation != cand.Generation || d.isDerivedMachine(cand.Machine) {
+			continue
+		}
+		key := sessionKey(cand.Machine, cand.SessionID)
+		if _, owned := ownerByKey[key]; owned {
+			continue
+		}
+		candByKey[key] = cand
+		if machineFilter == "" {
+			machinesToRead[cand.Machine] = struct{}{}
 		}
 	}
 
@@ -1072,7 +1098,11 @@ func (d *Devices) shareAdminInventory(w http.ResponseWriter, r *http.Request) er
 		}
 		for _, s := range list {
 			liveByKey[sessionKey(mid, s.SessionID)] = s
-			if machineFilter != "" && !s.Assistant {
+			if s.Assistant || identity.IsAssistantDir(s.Cwd) || isMeetingRoomShareCwd(s.Cwd) || s.Origin == "meeting" {
+				delete(candByKey, sessionKey(mid, s.SessionID))
+				continue
+			}
+			if machineFilter != "" {
 				liveForMachine = append(liveForMachine, s)
 			}
 		}
@@ -1103,6 +1133,31 @@ func (d *Devices) shareAdminInventory(w http.ResponseWriter, r *http.Request) er
 		}
 		out.Ownerships = append(out.Ownerships, row)
 	}
+	if len(candByKey) > 0 {
+		out.Candidates = make([]adminInventorySession, 0, len(candByKey))
+		for _, cand := range candidates {
+			if _, keep := candByKey[sessionKey(cand.Machine, cand.SessionID)]; !keep {
+				continue
+			}
+			row := adminInventorySession{
+				MachineID:             cand.Machine,
+				SessionID:             cand.SessionID,
+				ClaimCandidateSubject: cand.CandidateSubject,
+				ClaimRecordedAt:       cand.RecordedAt.UTC().Format(time.RFC3339),
+			}
+			if live, ok := liveByKey[sessionKey(cand.Machine, cand.SessionID)]; ok {
+				row.Title = live.Title
+				row.Agent = live.Agent
+				row.AgentLabel = live.AgentLabel
+				row.Status = live.Status
+				if !live.UpdatedAt.IsZero() {
+					u := live.UpdatedAt
+					row.UpdatedAt = &u
+				}
+			}
+			out.Candidates = append(out.Candidates, row)
+		}
+	}
 
 	if machineFilter != "" {
 		sort.SliceStable(liveForMachine, func(i, j int) bool {
@@ -1128,6 +1183,9 @@ func (d *Devices) shareAdminInventory(w http.ResponseWriter, r *http.Request) er
 				row.OwnerSubject = &sub
 				row.OwnerRevision = o.Revision
 				row.AttributedAt = &attrAt
+			} else if cand, ok := candByKey[sessionKey(machineFilter, s.SessionID)]; ok {
+				row.ClaimCandidateSubject = cand.CandidateSubject
+				row.ClaimRecordedAt = cand.RecordedAt.UTC().Format(time.RFC3339)
 			}
 			out.Sessions = append(out.Sessions, row)
 		}

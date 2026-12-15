@@ -11,7 +11,7 @@ export interface ShareMetadata {
   publication_status: "frozen" | "live" | "paused"; pause_reason: string | null;
 }
 export interface Catalog {
-  can_share: boolean; reason: string | null; can_include_future: boolean;
+  can_share: boolean; can_claim?: boolean; reason: string | null; can_include_future: boolean;
   snapshot_id?: string; snapshot_version?: string; expires_at?: string; complete?: boolean;
   total_messages?: number; omitted_messages?: number; omissions?: string[];
   messages: (PublicMessage & { selectable: boolean })[]; next_cursor?: string | null;

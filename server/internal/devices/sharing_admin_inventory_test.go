@@ -221,4 +221,32 @@ func TestAdminSharingInventoryAuthAndBatch(t *testing.T) {
 	if len(mInv.Shares) != 0 {
 		t.Fatalf("include_shares=0 should omit shares, got %d", len(mInv.Shares))
 	}
+	caller := devicewire.Caller{Kind: "device", Issuer: issuer, CredentialID: "device-a", OwnerSubject: subA, BindingRevision: 1, AdmissionID: "admitted"}
+	intent, err := store.BeginSessionCreationCandidate(ctx, machineA, caller, aA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutNodeSession(ctx, machineA, sessUnbound, db.NodeSession{CreationID: intent.CreationID, Incarnation: intent.Incarnation}); err != nil {
+		t.Fatal(err)
+	}
+	inventory := func() adminSharingInventoryResponse {
+		t.Helper()
+		response := reqAs(adminCaller, "/api/v1/admin/sharing/inventory?machine_id="+machineA+"&include_shares=0")
+		var result adminSharingInventoryResponse
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &result) != nil {
+			t.Fatalf("invalid inventory: %d %s", response.Code, response.Body)
+		}
+		return result
+	}
+	pending := inventory()
+	if len(pending.Candidates) != 1 || pending.Candidates[0].ClaimCandidateSubject != subA || pending.Candidates[0].ClaimRecordedAt == "" ||
+		pending.Candidates[0].OwnerSubject != nil || len(pending.Ownerships) != 1 {
+		t.Fatalf("candidate must be separate from ownership: %+v", pending)
+	}
+	next := aA
+	next.Generation += "-next"
+	d.cfg.ShareAuthorities[machineA] = next
+	if got := inventory(); len(got.Candidates) != 0 {
+		t.Fatalf("stale assignment exposed a candidate: %+v", got)
+	}
 }

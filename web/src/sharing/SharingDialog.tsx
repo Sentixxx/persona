@@ -48,6 +48,8 @@ export default function SharingDialog({ session, onClose }: { session: Session; 
   }, [session.machine_id, session.session_id, session.manager]);
   const close = () => { if (!model?.state.busy) { model?.dispose(); onClose(); } };
   const state = model?.state;
+  const pending = state?.stage === "create" && state.catalog?.can_share === false &&
+    state.catalog.reason === "ownership_unbound" && state.catalog.can_claim === true;
   const deadlines = [state?.preview?.expires_at, state?.catalog?.expires_at].filter((value): value is string => !!value).map(Date.parse);
   const validityDeadline = Math.min(...deadlines);
   useEffect(() => {
@@ -65,7 +67,7 @@ export default function SharingDialog({ session, onClose }: { session: Session; 
     <Dialog open onClose={close} title={label("title")} width={ShareSize.sheet} footer={<div className="share-buttons">
       {state && state.stage !== "list" && state.stage !== "created" && <Button onClick={() => void model?.list()} disabled={state.busy}>{label("back")}</Button>}
       {state?.stage === "list" && <Button tone="primary" onClick={() => void model?.beginCreate()} disabled={state.busy}>{label("new")}</Button>}
-      {(state?.stage === "create" || state?.stage === "edit") && <>
+      {!pending && (state?.stage === "create" || state?.stage === "edit") && <>
         {model?.needsPreview() && <Button onClick={() => void model.preview()} disabled={state.busy || !model.policy() || state.removed.length > 0}>{label("preview")}</Button>}
         <Button tone="primary" disabled={state.busy || !model?.canSave()} onClick={() => state.stage === "create" ? void model?.save() : setConfirmation("save")}>{label(state.stage === "create" ? "create" : "save")}</Button>
       </>}
@@ -89,7 +91,8 @@ export default function SharingDialog({ session, onClose }: { session: Session; 
           <div className="share-buttons"><Button onClick={() => void copy()}>{label("copy")}</Button><Button onClick={() => void model?.list()}>{label("links")}</Button></div>
           {(copied || copyFailed) && <p role="status" className="share-label">{label(copyFailed ? "copy_failed" : "copied")}</p>}
         </div>}
-        {(state?.stage === "create" || state?.stage === "edit") && model && <SharingForm model={model} />}
+        {pending ? <p className="share-label">{label("ownership_pending")}</p>
+          : (state?.stage === "create" || state?.stage === "edit") && model && <SharingForm model={model} />}
         {state?.stage === "edit" && state.target && <div className="share-buttons"><Button tone="danger" onClick={() => setConfirmation("revoke")} disabled={state.busy || state.target.status !== "active"}>{label("revoke")}</Button></div>}
       </div>
     </Dialog>

@@ -506,6 +506,7 @@ function SessionsTab({
       return (
         s.title.toLowerCase().includes(q) ||
         (s.owner_label ?? "").toLowerCase().includes(q) ||
+        (s.claim_candidate_label ?? "").toLowerCase().includes(q) ||
         (s.agent ?? "").toLowerCase().includes(q) ||
         (s.agent_label ?? "").toLowerCase().includes(q)
       );
@@ -616,6 +617,7 @@ function SessionsTab({
 
 function InventorySessionRow({ row }: { row: AdminSessionRow }) {
   const owned = Boolean(row.owner_subject);
+  const pending = !owned && Boolean(row.claim_candidate_subject);
   const agentName = row.agent_label || row.agent;
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
@@ -629,6 +631,12 @@ function InventorySessionRow({ row }: { row: AdminSessionRow }) {
                 ? t("admin-pages-sharing.owner_status_owned", { owner: row.owner_label })
                 : t("admin-pages-sharing.owner_status_owned_unknown")}
             </Tag>
+          ) : pending ? (
+            <Tag tone="accent">
+              {row.claim_candidate_label
+                ? t("admin-pages-sharing.owner_status_pending", { owner: row.claim_candidate_label })
+                : t("admin-pages-sharing.owner_status_pending_unknown")}
+            </Tag>
           ) : (
             <Tag tone="orange">{t("admin-pages-sharing.owner_status_unbound")}</Tag>
           )}
@@ -636,6 +644,9 @@ function InventorySessionRow({ row }: { row: AdminSessionRow }) {
         <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-submeta text-ink-3">
           {row.updated_at && (
             <span title={dateTime(row.updated_at)}>{t("admin-pages-sharing.session_active_ago", { ago: ago(row.updated_at) })}</span>
+          )}
+          {pending && row.claim_recorded_at && (
+            <span>{t("admin-pages-sharing.candidate_recorded_at", { time: dateTime(row.claim_recorded_at) })}</span>
           )}
         </div>
       </div>

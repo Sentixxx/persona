@@ -64,6 +64,9 @@
   "empty_sessions_title": "没有匹配的会话",
   "empty_sessions_detail": "可以换个关键词、切换筛选条件，或选择其他电脑查看。",
   "owner_status_unbound": "未归属",
+  "owner_status_pending": "待{owner}本人确认",
+  "owner_status_pending_unknown": "待主人本人确认",
+  "candidate_recorded_at": "候选记录时间为 {time}",
   "owner_status_owned": "归属：{owner}",
   "owner_status_owned_unknown": "已归属"
 }

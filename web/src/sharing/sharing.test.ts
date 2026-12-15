@@ -128,6 +128,31 @@ describe("sharing uses the frozen HTTP contract", () => {
     const model = setup(vi.fn<typeof globalThis.fetch>(async () => response({ can_share: false, reason: "ownership_unbound", can_include_future: false, messages: [] })));
     await model.beginCreate(); expect(model.policy()).toBeNull(); await model.preview(); expect(model.state.preview).toBeNull(); model.dispose();
   });
+  it("shows a pending claim without offering to claim or publish", async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async (url) => String(url).includes("share-catalog")
+      ? response({ can_share: false, can_claim: true, reason: "ownership_unbound", can_include_future: false, messages: [] })
+      : response({ shares: [] }));
+    vi.stubGlobal("fetch", fetch);
+    const session = { machine_id: "computer-synthetic", session_id: "session-synthetic", manager: "assistant-synthetic" } as Session;
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(createElement(SharingDialog, { session, onClose: () => {} })));
+      const buttons = () => [...document.querySelectorAll("button")];
+      const create = buttons().find((button) => button.textContent?.trim() === t("agent-sharing.new"));
+      await act(async () => create!.click());
+      expect(document.body.textContent).toContain(t("agent-sharing.ownership_pending"));
+      expect(document.body.textContent).not.toContain(t("agent-sharing.ownership_unbound"));
+      expect(document.querySelector(".share-toggle")).toBeNull();
+      expect(buttons().map((button) => button.textContent)).not.toContain(t("agent-sharing.preview"));
+      expect(buttons().map((button) => button.textContent)).not.toContain(t("agent-sharing.create"));
+      expect(fetch.mock.calls.every(([url, init]) => init?.method === "GET" && !String(url).includes("ownership-claim"))).toBe(true);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
   it("sends exactly one selection shape: individual IDs, from a message, or all", async () => {
     const bodies: Record<string, unknown>[] = [];
     const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
