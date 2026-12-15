@@ -355,6 +355,27 @@ func (s ProjectStore) RegisterProjectManager(ctx context.Context, p assistantwir
 					return serr
 				}
 			}
+		} else if !create {
+			key := projectNodeKey(saved.NodeKey)
+			n, err := lockSessionTreeNode(ctx, tx, key.MachineID, key.SessionID)
+			if err != nil {
+				return err
+			}
+			if n.ResumeHandle != "" && n.ResumeHandle != leader.String() {
+				if err := insertSessionTreeEvent(ctx, tx, ProjectManagerReboundEvent(n)); err != nil {
+					return err
+				}
+			}
+			if _, err := tx.Exec(ctx, `UPDATE session_tree_nodes SET resume_handle=$3, runtime_machine=COALESCE(
+				NULLIF((SELECT value -> $3 ->> 'machine_id' FROM settings WHERE key='assistant.directions'), ''), runtime_machine),
+				updated_at=clock_timestamp() WHERE (machine_id,session_id)=($1,$2)`, key.MachineID, key.SessionID, leader); err != nil {
+				return err
+			}
+			if updatedNode, nerr := sessionTreeNodeTx(ctx, tx, key); nerr == nil {
+				if serr := syncSessionTreeGraphNodeTx(ctx, tx, updatedNode); serr != nil {
+					return serr
+				}
+			}
 		}
 		if err := syncProjectGraphTx(ctx, tx, saved); err != nil {
 			return err

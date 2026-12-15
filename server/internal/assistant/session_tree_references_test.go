@@ -22,10 +22,13 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/nodegraph"
+	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/project/projectadapt"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func TestSessionReferenceTools(t *testing.T) {
@@ -1600,5 +1603,113 @@ func TestSessionReferenceHandoverCarriesAliasGrants(t *testing.T) {
 	}
 	if err := s.checkSessionReference(ctx, "new-box", succ.SessionID, "new-box", "hidden", sessiontree.ReferenceMessage); err == nil {
 		t.Fatal("handover expanded the alias-keyed read grant to message access")
+	}
+}
+
+func TestProjectLeaderSessionNodeAndDriftedHandleAccess(t *testing.T) {
+	ctx := t.Context()
+	st := &memStore{}
+	f := newFakeHub().withMachine()
+	f.setSessions("server",
+		proto.Session{MachineID: "server", SessionID: "main-chat", Assistant: true, Status: proto.StatusIdle},
+		proto.Session{MachineID: "server", SessionID: "agy-leader-new", Assistant: true, Status: proto.StatusIdle},
+		proto.Session{MachineID: "server", SessionID: "agy-leader-old", Assistant: true, Status: proto.StatusIdle},
+		proto.Session{MachineID: "server", SessionID: "worker-child", Status: proto.StatusIdle},
+	)
+	s := New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t)})
+	if err := st.PutSetting(ctx, settingsKey, Settings{MachineID: "server", Main: "main-chat"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.projectStore().InitializeProjectTree(ctx, "server", "main-chat"); err != nil {
+		t.Fatal(err)
+	}
+	alpha, err := s.projects().CreateProjectWithManager(ctx, assistantwire.ProjectRecord{
+		ProjectSpec: assistantwire.ProjectSpec{
+			ID:                "alpha",
+			Name:              "Alpha",
+			Status:            "active",
+			MasterDirectionID: "agy-leader-new",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.recordLeaderSession(ctx, "agy-leader-new", proto.Session{MachineID: "server", SessionID: "agy-leader-new"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	alphaKey := projects.ProjectNodeKey(alpha.NodeKey)
+	projNode, err := s.sessionTreeStore().SessionTreeGet(ctx, alphaKey.MachineID, alphaKey.SessionID)
+	if err != nil || projNode == nil {
+		t.Fatalf("alpha project node missing: %+v, %v", projNode, err)
+	}
+	// Simulate drifted resume_handle pointing to the old leader session.
+	stale := "agy-leader-old"
+	no := false
+	rm := wireids.MachineID("server")
+	if _, err := s.sessionTreeStore().SessionTreePatchRuntime(ctx, proto.SessionTreeRuntimePatch{
+		Machine: alphaKey.MachineID, Session: alphaKey.SessionID, Hibernated: &no, ResumeHandle: &stale, RuntimeMachine: &rm,
+	}, projNode.UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate both the active leader and a regular worker filed as depth-2 kind=session rows under pn_...
+	now := time.Now().UTC()
+	for _, sid := range []string{"agy-leader-new", "worker-child"} {
+		child := proto.SessionTreeNode{
+			MachineID:       "server",
+			SessionID:       sid,
+			ParentMachineID: alphaKey.MachineID,
+			ParentSessionID: alphaKey.SessionID,
+			RootMachineID:   "server",
+			RootSessionID:   "main-chat",
+			Depth:           2,
+			Kind:            proto.SessionTreeKindSession,
+			State:           proto.SessionTreeStateActive,
+			Observed:        true,
+			CreatedAt:       now,
+			UpdatedAt:       now,
+		}
+		if _, err := s.nodeGraph().UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(child, false)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.nodeGraph().PutConnection(ctx, nodegraphwire.Connection{
+			Src:    nodegraphwire.SessionNodeID("server", sid),
+			Dst:    nodegraphwire.SessionNodeID(alphaKey.MachineID, alphaKey.SessionID),
+			Kind:   nodegraphwire.ConnParent,
+			Source: nodegraphwire.SourceRuntime,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Active project leader is allowed both project tools and messaging Main (conversation_send).
+	for _, tool := range []string{"task_plan", "agent_start", "task_spawn", "conversation_new", "message_send"} {
+		if err := s.projectToolRefusal(ctx, "server", "agy-leader-new", tool); err != nil {
+			t.Fatalf("active project leader refused %s: %v", tool, err)
+		}
+	}
+	if err := s.checkSessionReference(ctx, "server", "agy-leader-new", "server", "main-chat", sessiontree.ReferenceMessage); err != nil {
+		t.Fatalf("active project leader blocked from messaging main: %v", err)
+	}
+
+	// Regular project child worker stays isolated on both paths.
+	for _, tool := range []string{"task_plan", "agent_start", "task_spawn", "conversation_new", "message_send"} {
+		if err := s.projectToolRefusal(ctx, "server", "worker-child", tool); err == nil {
+			t.Fatalf("regular project worker was allowed %s", tool)
+		}
+	}
+	if err := s.checkSessionReference(ctx, "server", "worker-child", "server", "main-chat", sessiontree.ReferenceMessage); err == nil {
+		t.Fatal("regular project worker was allowed to message main")
+	}
+
+	// Reconciliation repairs the drifted resume_handle back to the active leader.
+	if err := s.reconcileProjectManagers(ctx); err != nil {
+		t.Fatalf("reconcileProjectManagers: %v", err)
+	}
+	repaired, err := s.sessionTreeStore().SessionTreeGet(ctx, alphaKey.MachineID, alphaKey.SessionID)
+	if err != nil || repaired == nil {
+		t.Fatalf("repaired project node missing: %+v, %v", repaired, err)
+	}
+	if repaired.ResumeHandle != "agy-leader-new" {
+		t.Fatalf("repaired ResumeHandle = %q, want agy-leader-new", repaired.ResumeHandle)
 	}
 }

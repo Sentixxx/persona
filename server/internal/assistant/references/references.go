@@ -117,6 +117,9 @@ func (c *Component) ReferenceRules(ctx context.Context, machine, session string)
 	// Observed nodes record topology only; folder reference guardrails apply to sessions the tree governs. A session
 	// filed under a project is governed: its project manager reaches it, and its siblings stay hidden from it.
 	// A project manager is an Assistant conversation that acts with the Assistant's reach.
+	if len(nodes) != 0 && c.host.IsProjectLeader(ctx, original.MachineID, original.SessionID) {
+		return ReferenceRules{original: original, from: original}, nil
+	}
 	for _, node := range nodes {
 		if node.Observed && sessiontree.KeyOf(node) == from && !sessiontree.IsProjectSessionID(node.ParentSessionID) && !c.heldOutOfProjects(ctx, node) || c.leadsProjectNode(ctx, original, node) {
 			return ReferenceRules{original: original, from: original}, nil
@@ -660,10 +663,7 @@ func (c *Component) heldOutOfProjects(ctx context.Context, node proto.SessionTre
 }
 
 func (c *Component) leadsProjectNode(ctx context.Context, caller sessiontree.NodeKey, node proto.SessionTreeNode) bool {
-	if node.Kind != proto.SessionTreeKindProject || node.ResumeHandle == "" || node.ResumeHandle != caller.SessionID {
-		return false
-	}
-	if caller.MachineID != c.host.ReferenceMachine(node.MachineID) && caller.MachineID != c.host.ReferenceMachine(sessiontree.RuntimeMachine(node)) {
+	if node.Kind != proto.SessionTreeKindProject {
 		return false
 	}
 	dst := nodegraphwire.SessionNodeID(node.MachineID, node.SessionID)
@@ -672,7 +672,15 @@ func (c *Component) leadsProjectNode(ctx context.Context, caller sessiontree.Nod
 		return false
 	}
 	for _, conn := range conns {
-		if conn.Src.Kind == nodegraphwire.KindSession && string(conn.Src.Entity) == caller.SessionID {
+		if conn.Src.Kind == nodegraphwire.KindSession && string(conn.Src.Entity) == caller.SessionID && caller.SessionID != node.SessionID {
+			if caller.MachineID == c.host.ReferenceMachine(node.MachineID) ||
+				caller.MachineID == c.host.ReferenceMachine(sessiontree.RuntimeMachine(node)) ||
+				string(conn.Src.Scope) == "" || string(conn.Src.Scope) == "assistant" ||
+				caller.MachineID == c.host.ReferenceMachine(string(conn.Src.Scope)) {
+				return true
+			}
+		}
+		if _, dirID, ok := nodegraph.UnmarshalManagesMeta(conn.Meta); ok && dirID != "" && dirID != node.SessionID && dirID == caller.SessionID {
 			return true
 		}
 	}

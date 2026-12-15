@@ -23,9 +23,10 @@ import (
 
 type stubHost struct {
 	*platformtest.FakeBase
-	graph        nodegraph.Port
-	agentSurface bool
-	caller       sessiontree.NodeKey
+	graph           nodegraph.Port
+	agentSurface    bool
+	caller          sessiontree.NodeKey
+	isProjectLeader func(context.Context, string, string) bool
 }
 
 func (h *stubHost) Graph() nodegraph.Port {
@@ -39,12 +40,18 @@ func (stubHost) ToolLanguage(context.Context) string { return "" }
 func (h *stubHost) ToolCaller(context.Context) (string, string) {
 	return h.caller.MachineID, h.caller.SessionID
 }
-func (h *stubHost) IsAgentToolSurface(context.Context) bool                    { return h.agentSurface }
-func (stubHost) Canonical(m string) string                                     { return m }
-func (stubHost) ReferenceMachine(m string) string                              { return m }
-func (stubHost) PhysicalAliases(m string) []string                             { return []string{m} }
-func (stubHost) ResolvePhysicalMachine(m string) (string, []string)            { return m, []string{m} }
-func (stubHost) NodeSession(string, string) (proto.Session, bool)              { return proto.Session{}, false }
+func (h *stubHost) IsAgentToolSurface(context.Context) bool         { return h.agentSurface }
+func (stubHost) Canonical(m string) string                          { return m }
+func (stubHost) ReferenceMachine(m string) string                   { return m }
+func (stubHost) PhysicalAliases(m string) []string                  { return []string{m} }
+func (stubHost) ResolvePhysicalMachine(m string) (string, []string) { return m, []string{m} }
+func (stubHost) NodeSession(string, string) (proto.Session, bool)   { return proto.Session{}, false }
+func (h *stubHost) IsProjectLeader(ctx context.Context, m, s string) bool {
+	if h.isProjectLeader != nil {
+		return h.isProjectLeader(ctx, m, s)
+	}
+	return false
+}
 func (stubHost) ResolveA2ARef(_ context.Context, m, s string) (string, string) { return m, s }
 func (stubHost) RecheckRoutedQuestions(context.Context, time.Time)             {}
 
@@ -177,4 +184,81 @@ func TestModuleDefectsOnZeroOrNil(t *testing.T) {
 		p := platformtest.NewSeamPorts(true)
 		seam.NewRegistry(p, p, p, p).Register(references.Module{})
 	})
+}
+
+func TestProjectLeaderReferenceAccessWithDriftedHandle(t *testing.T) {
+	ctx := context.Background()
+	g := nodegraph.NewMemGraph()
+	host := &stubHost{
+		FakeBase: platformtest.NewBase(t),
+		graph:    g,
+		isProjectLeader: func(_ context.Context, _, session string) bool {
+			return session == "lead-by-host"
+		},
+	}
+	comp := references.New(host)
+
+	now := time.Now().UTC()
+	root, err := sessiontree.ValidateRoot(proto.SessionTreeRootRequest{MachineID: "box", SessionID: "main"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proj := proto.SessionTreeNode{
+		MachineID:       "assistant",
+		SessionID:       "pn_alpha",
+		ParentMachineID: "box",
+		ParentSessionID: "main",
+		RootMachineID:   "box",
+		RootSessionID:   "main",
+		Depth:           1,
+		Kind:            proto.SessionTreeKindProject,
+		State:           proto.SessionTreeStateActive,
+		RuntimeMachine:  "box",
+		ResumeHandle:    "stale-leader",
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	for _, n := range []proto.SessionTreeNode{root, proj} {
+		if err := platformtest.PutTreeNode(ctx, g, n, n.SessionID == "main"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// ConnManages carries direction_id="lead-by-meta" even while Src and ResumeHandle point to "stale-leader".
+	if _, err := g.PutConnection(ctx, nodegraphwire.Connection{
+		Src:    nodegraphwire.SessionNodeID("box", "stale-leader"),
+		Dst:    nodegraphwire.SessionNodeID("assistant", "pn_alpha"),
+		Kind:   nodegraphwire.ConnManages,
+		Source: nodegraphwire.SourceExplicitBinding,
+		Meta:   nodegraph.MarshalManagesMeta("alpha", "lead-by-meta"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, sid := range []string{"lead-by-host", "lead-by-meta", "worker-child"} {
+		child := proto.SessionTreeNode{
+			MachineID:       "box",
+			SessionID:       sid,
+			ParentMachineID: "assistant",
+			ParentSessionID: "pn_alpha",
+			RootMachineID:   "box",
+			RootSessionID:   "main",
+			Depth:           2,
+			Kind:            proto.SessionTreeKindSession,
+			State:           proto.SessionTreeStateActive,
+			Observed:        true,
+			CreatedAt:       now,
+			UpdatedAt:       now,
+		}
+		if err := platformtest.PutTreeNode(ctx, g, child, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, leader := range []string{"lead-by-host", "lead-by-meta"} {
+		if err := comp.CheckReference(ctx, "box", leader, "box", "main", sessiontree.ReferenceMessage); err != nil {
+			t.Fatalf("project leader %s denied messaging main: %v", leader, err)
+		}
+	}
+	if err := comp.CheckReference(ctx, "box", "worker-child", "box", "main", sessiontree.ReferenceMessage); err == nil {
+		t.Fatal("regular project worker unexpectedly allowed to message main")
+	}
 }

@@ -36,6 +36,7 @@ type Host interface {
 	PhysicalAliases(machine string) []string
 	ResolvePhysicalMachine(machine string) (string, []string)
 	NodeSession(machine, id string) (proto.Session, bool)
+	IsProjectLeader(ctx context.Context, machine, session string) bool
 	ResolveA2ARef(ctx context.Context, machine, session string) (outMachine, outSession string)
 	RecheckRoutedQuestions(ctx context.Context, now time.Time)
 }

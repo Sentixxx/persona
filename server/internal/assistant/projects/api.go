@@ -3,6 +3,7 @@ package projects
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -187,6 +188,14 @@ func (c *Component) ProjectSubject(kind, id string) (db.ProjectSubject, error) {
 // ProjectToolRefusal checks whether a session inside a project may invoke tool directly.
 func (c *Component) ProjectToolRefusal(ctx context.Context, machine, session, tool string) error {
 	return c.projectToolRefusal(ctx, machine, session, tool)
+}
+
+// IsActiveProjectLeader reports whether (machine, session) is the active leader of any non-retired project.
+func (c *Component) IsActiveProjectLeader(ctx context.Context, machine, session string) bool {
+	return c.isActiveProjectLeader(ctx, sessiontree.NodeKey{
+		MachineID: c.host.Canonical(strings.TrimSpace(machine)),
+		SessionID: strings.TrimSpace(session),
+	})
 }
 
 // QueueProjectSessions queues live session rows for asynchronous project rule sorting.

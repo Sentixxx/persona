@@ -86,6 +86,7 @@ func (stubHost) KBGet(context.Context) (*kb.Engine, error) { return nil, nil }
 func (stubHost) DirectionSnapshot(context.Context, string) (projects.DirectionView, bool, error) {
 	return projects.DirectionView{}, false, nil
 }
+func (stubHost) LeaderDirectionID(context.Context, string) string                        { return "" }
 func (stubHost) UniqueProjectLeaders(context.Context, map[string]bool) map[string]string { return nil }
 func (stubHost) LeaderDirections(context.Context, []string) map[string]projects.LeaderDirectionView {
 	return nil

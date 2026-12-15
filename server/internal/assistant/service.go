@@ -2016,6 +2016,9 @@ func (h treeHost) ResolveA2ARef(ctx context.Context, m, s string) (string, strin
 	ref := h.a2aResolve(ctx, assistantwire.A2AConfig{}, a2aRef{m, s})
 	return ref.Machine, ref.Session
 }
+func (h treeHost) IsProjectLeader(ctx context.Context, m, s string) bool {
+	return h.projects().IsActiveProjectLeader(ctx, m, s)
+}
 func (h treeHost) RecheckRoutedQuestions(ctx context.Context, now time.Time) {
 	h.recheckRoutedQuestions(ctx, now)
 }

@@ -211,7 +211,11 @@ func (h projectsHost) DirectionSnapshot(ctx context.Context, id string) (project
 	if !loaded {
 		return projects.DirectionView{}, false, errDirectionUnavailable
 	}
-	return projects.NewDirectionView(d.Name, d.MachineID, d.Outside != nil), exists, nil
+	return projects.NewDirectionView(d.Name, d.MachineID, d.Outside != nil).WithSessionID(d.SessionID), exists, nil
+}
+
+func (h projectsHost) LeaderDirectionID(ctx context.Context, id string) string {
+	return h.leaderDirectionID(ctx, h.settings(ctx), id)
 }
 
 func (h projectsHost) UniqueProjectLeaders(ctx context.Context, active map[string]bool) map[string]string {

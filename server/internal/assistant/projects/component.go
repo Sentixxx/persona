@@ -82,12 +82,19 @@ func NewFleetMachineView(id, home, homeReal string) FleetMachineView {
 type DirectionView struct {
 	name      string
 	machineID string
+	sessionID string
 	outside   bool
 }
 
 // NewDirectionView constructs a DirectionView.
 func NewDirectionView(name, machineID string, outside bool) DirectionView {
 	return DirectionView{name: name, machineID: machineID, outside: outside}
+}
+
+// WithSessionID returns a copy of DirectionView carrying the recorded native runtime session ID.
+func (d DirectionView) WithSessionID(sessionID string) DirectionView {
+	d.sessionID = sessionID
+	return d
 }
 
 // LeaderDirectionView holds resolved display and metadata for an active leader direction.
@@ -311,6 +318,7 @@ type Host interface {
 
 	// Leaders, directions, and legacy filings
 	DirectionSnapshot(ctx context.Context, id string) (DirectionView, bool, error)
+	LeaderDirectionID(ctx context.Context, id string) string
 	UniqueProjectLeaders(ctx context.Context, active map[string]bool) map[string]string
 	LeaderDirections(ctx context.Context, ids []string) map[string]LeaderDirectionView
 	RegisterLeaderWithStore(ctx context.Context, id, dropOld, name, machine string,

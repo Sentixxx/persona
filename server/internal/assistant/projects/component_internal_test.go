@@ -235,6 +235,19 @@ func (h *memProjectHost) DirectionSnapshot(_ context.Context, id string) (Direct
 	d, ok := h.directions[id]
 	return d, ok, nil
 }
+func (h *memProjectHost) LeaderDirectionID(_ context.Context, id string) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if slices.Contains(h.settings.leaders, id) {
+		return id
+	}
+	for dirID, d := range h.directions {
+		if d.sessionID == id && slices.Contains(h.settings.leaders, dirID) {
+			return dirID
+		}
+	}
+	return ""
+}
 func (h *memProjectHost) UniqueProjectLeaders(context.Context, map[string]bool) map[string]string {
 	return nil
 }

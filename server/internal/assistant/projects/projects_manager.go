@@ -148,11 +148,58 @@ func (c *Component) ensureProjectManager(ctx context.Context, p assistantwire.Pr
 			return p, err
 		}
 		if !d.outside {
+			if err := c.reconcileProjectManagerHandle(ctx, p, d); err != nil {
+				return p, err
+			}
 			return p, nil
 		}
 	}
 	machine := c.projectManagerMachine(ctx, p, proto.SessionTreeNode{})
 	return c.registerProjectManager(ctx, p, newStartSessionID(), machine, false)
+}
+
+func (c *Component) reconcileProjectManagerHandle(ctx context.Context, p assistantwire.ProjectRecord, d DirectionView) error {
+	if p.NodeKey == "" || retiredProject(p) {
+		return nil
+	}
+	g := c.host.Graph()
+	if g == nil {
+		return nil
+	}
+	pn := projectNodeKey(p.NodeKey)
+	node, err := getGraphTreeNode(ctx, g, pn.MachineID, pn.SessionID)
+	if err != nil || node == nil || node.Kind != proto.SessionTreeKindProject {
+		return err
+	}
+	id := strings.TrimSpace(p.MasterDirectionID.String())
+	expectedMachine := c.host.Canonical(strings.TrimSpace(d.machineID))
+	targetMachine := cmp.Or(expectedMachine, sessiontree.RuntimeMachine(*node))
+	expectedHandle := strings.TrimSpace(d.sessionID)
+	if expectedHandle == "" && id != "" && id != pn.SessionID && node.ResumeHandle != "" && node.ResumeHandle != id {
+		live, found := c.sessionTreeLiveSession(ctx, targetMachine, id)
+		if (found && live.Assistant && !live.IsDeleted() && !live.Archived) ||
+			(targetMachine != "" && c.host.LeaderSessionBacked(ctx, targetMachine, id)) {
+			expectedHandle = id
+		}
+	}
+	if expectedHandle == "" || node.ResumeHandle == "" || node.ResumeHandle == expectedHandle {
+		return nil
+	}
+	patch := proto.SessionTreeRuntimePatch{
+		Machine:      node.MachineID,
+		Session:      node.SessionID,
+		ResumeHandle: &expectedHandle,
+	}
+	if expectedMachine != "" && expectedMachine != string(node.RuntimeMachine) {
+		rm := wireids.MachineID(expectedMachine)
+		patch.RuntimeMachine = &rm
+	}
+	patched, err := patchGraphRuntime(ctx, g, patch, node.UpdatedAt, db.ProjectManagerReboundEvent(*node))
+	if err != nil {
+		return err
+	}
+	c.syncProjectManagesEdge(ctx, p, cmp.Or(expectedMachine, sessiontree.RuntimeMachine(patched)), patched.ResumeHandle)
+	return nil
 }
 
 func (c *Component) reconcileProjectManagers(ctx context.Context) error {
@@ -298,7 +345,13 @@ func (b *ProjectBook) registerManager(ctx context.Context, p assistantwire.Proje
 	}
 	var reboundEv *proto.SessionTreeEvent
 	if keepRuntime {
+		if node.ResumeHandle != "" && node.ResumeHandle != leader.String() {
+			ev := db.ProjectManagerReboundEvent(node)
+			reboundEv = &ev
+		}
+		node.ResumeHandle = leader.String()
 		node.RuntimeMachine = wireids.MachineID(machine)
+		node.UpdatedAt = time.Now().UTC()
 	} else {
 		if node.ResumeHandle != "" {
 			ev := db.ProjectManagerReboundEvent(node)
@@ -344,17 +397,14 @@ func (c *Component) resumeProjectManager(ctx context.Context, node proto.Session
 	if err != nil {
 		return proto.SessionTreeNode{}, err
 	}
-	oldID := p.MasterDirectionID
 	p, err = c.ensureProjectManager(ctx, p)
 	if err != nil {
 		return proto.SessionTreeNode{}, err
 	}
 	g := c.host.Graph()
-	if p.MasterDirectionID != oldID {
-		current, err := getGraphTreeNode(ctx, g, node.MachineID, node.SessionID)
-		if err != nil || current == nil {
-			return proto.SessionTreeNode{}, cmp.Or(err, sessiontree.ErrNodeNotFound)
-		}
+	if current, err := getGraphTreeNode(ctx, g, node.MachineID, node.SessionID); err != nil || current == nil {
+		return proto.SessionTreeNode{}, cmp.Or(err, sessiontree.ErrNodeNotFound)
+	} else {
 		node = *current
 	}
 	if node.Hibernated && node.Hibernating || node.HandoverPending || node.State.Terminal() {
