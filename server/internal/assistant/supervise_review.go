@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/task/evidence/evidencestore"
 	"github.com/nwverse/persona/server/internal/assistant/task/links/linksstore"
 	"github.com/nwverse/persona/server/internal/assistant/task/supervision/supervisionshadow"
+	"github.com/nwverse/persona/server/internal/assistant/visualevidence"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -186,7 +187,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		decision, decided = d, true
 	}
 	recommendedHasFollowUp := decided && len(decision.OptionFollowUps) > 0 && decision.OptionFollowUps[0] != nil
-	if a.VisualEvidence != nil && !decided {
+	if a.VisualEvidence != nil && (!decided || a.Verdict != reviewNeedsUser) {
 		return "", fmt.Errorf("visual_evidence applies to needs_user only")
 	}
 	if a.CanWait && !decided {
@@ -500,6 +501,25 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	if a.CanWait && mayRaiseDecision {
 		held, notHeld = s.decisionWaits(ctx, decision.WhyOwner, decisionDeadline, reversible, time.Now())
 	}
+	var images []db.DecisionImageInput
+	privacyAsk := &acceptAsk{VisualEvidence: decision.VisualEvidence, Headline: decision.Headline, Reason: decision.Reason,
+		EvidenceDetail: decision.EvidenceDetail, CostOfWaiting: decision.CostOfWaiting, Options: decision.Options}
+	if decision.VisualEvidence.HasAny() {
+		if !mayRaiseDecision || s.askPolicyBlocked(ctx, t, privacyAsk) {
+			return "", errors.New("task policy does not allow visual evidence")
+		}
+		images, err = visualevidence.Stage(ctx, decision.VisualEvidence, func(ctx context.Context, index int, shot visualevidence.Screenshot) ([]byte, string, error) {
+			return (taskMedia{s, t.ID}).source(ctx, t, self).Read(ctx, shot)
+		})
+		if err != nil {
+			return "", err
+		}
+		if len(images) > 0 {
+			if _, ok := s.store().(visualevidence.CommittedStore); !ok || s.supervisionDB() == nil || s.todoDB() == nil {
+				return "", errors.New("task evidence storage is unavailable")
+			}
+		}
+	}
 	if priorReply != nil {
 		cur, ok := s.todoNow(t.ID)
 		if !ok || cur.DoneAt != nil || !cur.UpdatedAt.Equal(t.UpdatedAt) ||
@@ -553,8 +573,13 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		var ownerResultChanged bool
 		var referenceDecision sessiontree.ReferenceDecision
 		var guard func(Todo) bool
-		if references.InTree() || a.FollowUpTodoID != "" || verdict == reviewParked || verdict == reviewAccepted || verdict == reviewCancelled {
+		if references.InTree() || decision.VisualEvidence.HasAny() || a.FollowUpTodoID != "" || verdict == reviewParked || verdict == reviewAccepted || verdict == reviewCancelled {
 			guard = func(cur Todo) bool {
+				if decision.VisualEvidence.HasAny() && (!s.canReviewLedger(ctx, self, cur, cur.Supervision) || cur.DoneAt != nil ||
+					!cur.UpdatedAt.Equal(t.UpdatedAt) || s.askPolicyBlocked(ctx, cur, privacyAsk)) {
+					unauthorized = true
+					return false
+				}
 				if terminating && !terminationRoundCurrent(cur, terminationAt) {
 					criteriaErr = errAskStale
 					return false
@@ -690,6 +715,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			if verdict == reviewNeedsUser {
 				r.WhyOwner, r.Headline, r.Reason, r.EvidenceDetail, r.Recommend = decision.WhyOwner, decision.Headline, decision.Reason, decision.EvidenceDetail, decision.Recommend
 				r.VisualEvidence = decision.VisualEvidence.ToTodoView()
+				v.decisionImages = images
 				r.Options, r.CostOfWaiting, r.CanWait = decision.Options, decision.CostOfWaiting, held
 				if !deadline.IsZero() {
 					at := deadline.UTC()

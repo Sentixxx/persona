@@ -41,4 +41,12 @@ func TestDecisionImagesPrivateOrderedAndBounded(t *testing.T) {
 	if reads != 5 || uploads != 5 {
 		t.Fatal("uploaded a successful image twice")
 	}
+	_, changed = Prepare(t.Context(), evidence, func() bool { return uploads > 5 }, read, upload)
+	if changed || reads != 6 || uploads != 6 {
+		t.Fatal("read another image after the policy changed")
+	}
+	_, changed = Prepare(t.Context(), evidence, func() bool { return reads > 6 }, read, upload)
+	if changed || reads != 7 || uploads != 6 {
+		t.Fatal("uploaded private bytes after the policy changed")
+	}
 }

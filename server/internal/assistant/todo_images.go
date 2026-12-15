@@ -1,40 +1,27 @@
 package assistant
 
 import (
-	"bytes"
 	"context"
-	"encoding/base64"
+	"encoding/json"
 	"errors"
-	"image"
-	_ "image/jpeg"
-	_ "image/png"
 	"net/http"
-	"net/url"
-	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/apierr"
-	"github.com/nwverse/persona/server/internal/assistant/localimage"
 	"github.com/nwverse/persona/server/internal/assistant/visualevidence"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/kb"
-	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/identity"
 )
 
-// TodoImage is the metadata an app needs to draw a to-do's picture and fetch its bytes privately. In particular it
-// never carries Data or a path on the manager or target machine.
-type TodoImage struct {
-	ID     string `json:"id"`
-	Mime   string `json:"mime"`
-	Width  int    `json:"width"`
-	Height int    `json:"height"`
-	URL    string `json:"url"`
-	Name   string `json:"name,omitempty"`
-	Size   int    `json:"size,omitempty"`
-}
+type TodoImage = visualevidence.TodoImage
+type todoImageInputJSON = visualevidence.AttachmentInput
+
+const maxPhotoBytes = visualevidence.MaxPhotoBytes
+
+var todoImageMetadata = visualevidence.AttachmentMetadata
+var todoProtoImages = visualevidence.ProtoImages
 
 type todoImageStore interface {
 	TodoImageContent(context.Context, string, string) (db.TodoImage, error)
@@ -43,65 +30,8 @@ type todoImageStore interface {
 
 var _ todoImageStore = (*db.DB)(nil)
 
-type todoImageInputJSON struct {
-	ID   string `json:"id"`
-	Mime string `json:"mime"`
-	Data string `json:"data"`
-	Name string `json:"name"`
-}
-
-// parseTodoImages applies the meeting-photo input rules before a to-do is created. The status distinguishes malformed
-// images (400) from decoded-size and count limits (413); DecodeConfig bounds pixels before the complete Decode.
-// The limits of a to-do's image, those of a meeting's photo (the recording module's meeting_photos.go).
-const (
-	maxPhotoBytes = 1 << 20 // its image, decoded
-	maxPhotoSide  = 4096    // pixels on the image's long side
-)
-
 func parseTodoImages(in []todoImageInputJSON) ([]db.TodoImage, int, error) {
-	if len(in) > kb.MaxPhotos {
-		return nil, http.StatusRequestEntityTooLarge, i18n.Err("assistant-meeting.too_many_images", i18n.Args{"max": kb.MaxPhotos})
-	}
-	out := make([]db.TodoImage, 0, len(in))
-	seen := map[string]bool{}
-	for _, row := range in {
-		id := row.ID
-		if id == "" {
-			id = newTodoImageID()
-		} else {
-			var ok bool
-			if id, ok = kb.RecordingID(id); !ok {
-				return nil, http.StatusBadRequest, i18n.Err("assistant-meeting.bad_ask_id")
-			}
-		}
-		if seen[id] {
-			return nil, http.StatusBadRequest, i18n.Err("assistant-meeting.photo_id_reused")
-		}
-		seen[id] = true
-		if row.Mime != kb.PhotoJPEG && row.Mime != kb.PhotoPNG {
-			return nil, http.StatusBadRequest, i18n.Err("assistant-meeting.bad_photo_mime")
-		}
-		data, err := base64.StdEncoding.DecodeString(row.Data)
-		switch {
-		case err != nil || len(data) == 0:
-			return nil, http.StatusBadRequest, i18n.Err("assistant-meeting.bad_photo_data")
-		case len(data) > maxPhotoBytes:
-			return nil, http.StatusRequestEntityTooLarge, i18n.Err("assistant-meeting.image_too_large", i18n.Args{"size": "1 MiB"})
-		}
-		cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
-		if err != nil || "image/"+format != row.Mime || cfg.Width <= 0 || cfg.Height <= 0 {
-			return nil, http.StatusBadRequest, i18n.Err("assistant-meeting.bad_photo_data")
-		}
-		if max(cfg.Width, cfg.Height) > maxPhotoSide {
-			return nil, http.StatusBadRequest, i18n.Err("assistant-meeting.photo_too_wide", i18n.Args{"max": maxPhotoSide})
-		}
-		if _, _, err := image.Decode(bytes.NewReader(data)); err != nil {
-			return nil, http.StatusBadRequest, i18n.Err("assistant-meeting.bad_photo_data")
-		}
-		out = append(out, db.TodoImage{ID: id, Mime: row.Mime, Width: cfg.Width, Height: cfg.Height,
-			Name: row.Name, Size: len(data), Data: data})
-	}
-	return out, 0, nil
+	return visualevidence.ParseAttachments(in, newTodoImageID)
 }
 
 // newTodoImageID makes a UUID when an additive client did not supply one. randomHex is 128 bits from crypto/rand.
@@ -111,41 +41,27 @@ func newTodoImageID() string {
 	return raw[:8] + "-" + raw[8:12] + "-" + raw[12:16] + "-" + raw[16:20] + "-" + raw[20:]
 }
 
-// todoImageMetadata converts stored rows to their API metadata and retains bytes only for the storeless service.
-func todoImageMetadata(todoID string, rows []db.TodoImage) ([]TodoImage, map[string][]byte) {
-	if len(rows) == 0 {
-		return nil, nil
-	}
-	out := make([]TodoImage, 0, len(rows))
-	var contents map[string][]byte
-	for _, row := range rows {
-		size := row.Size
-		if size == 0 {
-			size = len(row.Data)
-		}
-		out = append(out, TodoImage{ID: row.ID, Mime: row.Mime, Width: row.Width, Height: row.Height,
-			URL:  "/api/v1/todos/" + url.PathEscape(todoID) + "/images/" + url.PathEscape(row.ID),
-			Name: row.Name, Size: size})
-		if len(row.Data) > 0 {
-			if contents == nil {
-				contents = map[string][]byte{}
-			}
-			contents[row.ID] = row.Data
-		}
-	}
-	return out, contents
-}
-
 func (s *Service) todoImageRoutes() {
 	s.handle("GET /api/v1/todos/{id}/images/{image}", s.todoImageHandler(func(w http.ResponseWriter) {
 		apierr.Write(w, http.StatusNotFound, i18n.Err("assistant-todos.not_found"))
 	}))
 }
 
+type noDecisionMedia struct{}
+
+func canReadTodoImages(r *http.Request) bool {
+	return fullRole(r) || r.Header.Get(RoleHeader) == "answer"
+}
+
 func (s *Service) todoImageHandler(notFound func(http.ResponseWriter)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		decision := strings.HasPrefix(r.PathValue("image"), "decision-")
 		// Answer devices may draw the same to-do as full ones. An extension gets no media scope (route_scopes.txt).
-		if !fullRole(r) && r.Header.Get(RoleHeader) != "answer" {
+		if !canReadTodoImages(r) {
+			if decision {
+				notFound(w)
+				return
+			}
 			apierr.Write(w, http.StatusForbidden, i18n.Err("assistant-todos.images_forbidden"))
 			return
 		}
@@ -155,8 +71,8 @@ func (s *Service) todoImageHandler(notFound func(http.ResponseWriter)) http.Hand
 		}
 		var img db.TodoImage
 		var err error
-		if strings.HasPrefix(r.PathValue("image"), "decision-") {
-			img, err = s.decisionImageContent(r.Context(), r.PathValue("id"), r.PathValue("image"))
+		if decision {
+			img, err = (taskMedia{s, r.PathValue("id")}).content(r.Context(), r.PathValue("image"))
 		} else {
 			img, err = s.todoImageContent(r.Context(), r.PathValue("id"), r.PathValue("image"))
 		}
@@ -176,11 +92,17 @@ func (s *Service) todoImageHandler(notFound func(http.ResponseWriter)) http.Hand
 	}
 }
 
-func (s *Service) decisionImageContent(ctx context.Context, todoID, imageID string) (db.TodoImage, error) {
+type taskMedia struct {
+	service *Service
+	id      string
+}
+
+func (media taskMedia) content(ctx context.Context, imageID string) (db.TodoImage, error) {
+	s, todoID := media.service, media.id
 	for _, round := range s.acceptanceRoundsOf(ctx, false, map[string]bool{todoID: true}) {
 		ask := &round.ask
 		index, valid := visualevidence.ImageSlot(imageID, ask.AskedAt, ask.VisualEvidence)
-		if !valid || round.todo != todoID || !s.visualDecisionVisible(ctx, todoID, ask) {
+		if !valid || round.todo != todoID || !media.visible(ctx, ask) {
 			break
 		}
 		task, ok := s.todoNow(todoID)
@@ -188,53 +110,49 @@ func (s *Service) decisionImageContent(ctx context.Context, todoID, imageID stri
 			break
 		}
 		readCtx, cancel := context.WithTimeout(ctx, visualevidence.PerImageTimeout)
-		data, _, err := s.readVisualScreenshotBytes(readCtx, task, ask.VisualEvidence.Screenshots[index])
+		data, _, err := media.source(readCtx, task, "").Screenshot(readCtx, ask.AskedAt, index, ask.VisualEvidence.Screenshots[index])
 		cancel()
 		mime, _, valid := botcard.DetectImageMIME(data)
-		if err == nil && valid && s.visualDecisionVisible(ctx, todoID, ask) {
+		if err == nil && valid && media.visible(ctx, ask) {
 			return db.TodoImage{Mime: mime, Data: data}, nil
 		}
 	}
 	return db.TodoImage{}, db.ErrTodoImageNotFound
 }
 
-func (s *Service) readVisualScreenshotBytes(ctx context.Context, task Todo, shot visualevidence.Screenshot) ([]byte, string, error) {
-	if shot.TodoImage != "" {
-		if slices.ContainsFunc(task.Images, func(image TodoImage) bool { return image.ID == shot.TodoImage }) {
-			image, err := s.todoImageContent(ctx, task.ID, shot.TodoImage)
-			if err == nil && localimage.Valid(ctx, image.Data) {
-				return image.Data, "", nil
+func (media taskMedia) source(ctx context.Context, task Todo, reviewer string) visualevidence.Source {
+	service := media.service
+	return visualevidence.Source{
+		TaskID: media.id, Store: service.store(), Attachments: task.Images, ReadAttachment: service.todoImageContent,
+		LocalMachine: service.settings(ctx).MachineID, ScratchRoot: service.accept.decisionScratchRoot,
+		AllowScratch: func(ctx context.Context) bool {
+			if task.ID != media.id || !service.isMain(ctx, task.Origin) || len(task.Spaces) != 0 ||
+				reviewer != "" && reviewer != task.Origin || supervisorOf(task) != "" && supervisorOf(task) != task.Origin {
+				return false
 			}
-		}
-		return nil, visualevidence.CodeTodoImage, errors.New("task image unavailable")
-	}
-	path, err := visualevidence.ValidateImagePathSyntax(shot.Path)
-	if err != nil || !filepath.IsAbs(path) {
-		return nil, visualevidence.CodeInvalidPath, errors.New("invalid image path")
-	}
-	root := s.accept.decisionScratchRoot
-	if (shot.MachineID == "" || s.sameMachine(shot.MachineID, s.settings(ctx).MachineID)) && localimage.WithinRoot(root, path) {
-		_, data, code, err := localimage.ReadContext(ctx, root, path)
-		return data, code, err
-	}
-	machine, roots, bound := visualevidence.ResolveRemoteTarget(shot.MachineID, len(task.Agents), func(index int) (string, string) {
-		agent := task.Agents[index]
-		if !agent.active() || agent.SessionID == "" {
-			return "", ""
-		}
-		return agent.MachineID, agent.Cwd
-	}, s.sameMachine)
-	if bound {
-		for _, workspace := range roots {
-			if visualevidence.StrictlyUnderAny(path, []string{workspace}) {
-				return visualevidence.ReadTaskImage(ctx, machine, workspace, path, s.call)
+			space, known := service.conversationSpace(ctx, task.Origin)
+			if !known || space != "" || service.askPolicyBlocked(ctx, task, nil) {
+				return false
 			}
-		}
+			for _, agent := range task.Agents {
+				if identity.SpaceAt(agent.Cwd) != "" {
+					return false
+				}
+			}
+			return ctx.Err() == nil
+		},
+		SameMachine: service.sameMachine, Call: service.call, AgentCount: len(task.Agents),
+		Agent: func(index int) (string, string) {
+			agent := task.Agents[index]
+			if !agent.active() || agent.SessionID == "" {
+				return "", ""
+			}
+			return agent.MachineID, agent.Cwd
+		},
 	}
-	return nil, visualevidence.CodeInvalidPath, errors.New("image outside allowed roots")
 }
 
-func (s *Service) prepareDecisionTodoImages(task Todo, ask *acceptAsk) {
+func prepareDecisionTodoImages(task Todo, ask *acceptAsk) {
 	if ask == nil || !decideAsk(ask) {
 		return
 	}
@@ -244,13 +162,18 @@ func (s *Service) prepareDecisionTodoImages(task Todo, ask *acceptAsk) {
 	})
 }
 
-func (s *Service) prepareVisualEvidence(ctx context.Context, task Todo, ask *acceptAsk) bool {
+func (media taskMedia) prepare(ctx context.Context, task Todo, ask *acceptAsk) bool {
+	s := media.service
 	blocked := func() bool {
 		current, ok := s.todoNow(task.ID)
-		return !ok || s.askPolicyBlocked(ctx, current, ask)
+		return !ok || current.DoneAt != nil || !media.bound(current, ask) || s.askPolicyBlocked(ctx, current, ask)
 	}
 	read := func(ctx context.Context, index int, shot visualevidence.Screenshot) ([]byte, string, error) {
-		return s.readVisualScreenshotBytes(ctx, task, shot)
+		current, ok := s.todoNow(media.id)
+		if !ok || !media.bound(current, ask) {
+			return nil, visualevidence.CodeNotFound, db.ErrTodoImageNotFound
+		}
+		return media.source(ctx, current, "").Screenshot(ctx, ask.AskedAt, index, shot)
 	}
 	upload := func(ctx context.Context, data []byte) (string, error) {
 		var result struct {
@@ -262,6 +185,37 @@ func (s *Service) prepareVisualEvidence(ctx context.Context, task Todo, ask *acc
 	prepared, changed := visualevidence.Prepare(ctx, ask.VisualEvidence, blocked, read, upload)
 	ask.VisualEvidence = prepared
 	return changed
+}
+
+func (media taskMedia) reviewable(ctx context.Context, self string) (Todo, bool) {
+	s, id := media.service, media.id
+	task, ok := s.todoNow(id)
+	if !ok || task.DoneAt != nil || !s.canReviewLedger(ctx, self, task, task.Supervision) {
+		return Todo{}, false
+	}
+	rules, err := s.toolSessionReferenceRules(ctx)
+	return task, err == nil && s.checkReviewWorkers(ctx, rules, task) == nil
+}
+
+func toolTodoEvidenceAdd(ctx context.Context, s *Service, self string, raw json.RawMessage) (string, error) {
+	id, path, machine, label, err := visualevidence.ParseImportRequest(raw)
+	if err != nil {
+		return "", err
+	}
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		return "", errTodosUnavailable
+	}
+	shot := visualevidence.Screenshot{Label: label, Path: path, MachineID: machine}
+	ask := &acceptAsk{VisualEvidence: &visualEvidence{Screenshots: []visualevidence.Screenshot{shot}}}
+	media := taskMedia{s, id}
+	task, ok := media.reviewable(ctx, self)
+	if !ok || s.askPolicyBlocked(ctx, task, ask) {
+		return "", errors.New("task not available for evidence import")
+	}
+	return media.source(ctx, task, self).Import(ctx, shot, func() bool {
+		current, allowed := media.reviewable(ctx, self)
+		return allowed && current.UpdatedAt.Equal(task.UpdatedAt) && !s.askPolicyBlocked(ctx, current, ask)
+	}, func() string { return "ev_" + randomHex(12) })
 }
 
 func (s *Service) todoImageContent(ctx context.Context, todoID, imageID string) (db.TodoImage, error) {
@@ -302,16 +256,4 @@ func (s *Service) todoImageContents(ctx context.Context, t Todo) ([]db.TodoImage
 			Name: meta.Name, Size: len(data), Data: data})
 	}
 	return out, nil
-}
-
-func todoProtoImages(rows []db.TodoImage) []proto.Image {
-	if len(rows) == 0 {
-		return nil
-	}
-	out := make([]proto.Image, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, proto.Image{Mime: row.Mime, Data: base64.StdEncoding.EncodeToString(row.Data),
-			Size: len(row.Data), Width: row.Width, Height: row.Height})
-	}
-	return out
 }

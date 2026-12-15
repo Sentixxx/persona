@@ -754,6 +754,9 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		apierr.Call(w, err)
 		return
 	}
+	if !canReadTodoImages(r) {
+		r = r.WithContext(context.WithValue(r.Context(), noDecisionMedia{}, true))
+	}
 	s.mux.ServeHTTP(w, s.extensionReaderRequest(r))
 }
 

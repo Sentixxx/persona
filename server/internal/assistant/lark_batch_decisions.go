@@ -7,11 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/decisionformat"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
@@ -144,13 +144,9 @@ type batchDecisionSection struct {
 	items     []batchDecisionEntry
 }
 
-// batchTodoPolicyBlocked reports whether task t (and optionally its pending ask a) is blocked
+// askPolicyBlocked reports whether task t (and optionally its pending ask a) is blocked
 // or redacted from Feishu batch decision cards under track/space isolation, private ("Just me")
 // turns, or content-level exitPolicy inspection (matching visual_evidence.go / todo_ask.go / briefing.go).
-func (s *Service) batchTodoPolicyBlocked(ctx context.Context, t Todo, a *acceptAsk) bool {
-	return s.askPolicyBlocked(ctx, t, a)
-}
-
 func (s *Service) askPolicyBlocked(ctx context.Context, t Todo, a *acceptAsk) bool {
 	hintMachine := ""
 	if a != nil && strings.TrimSpace(a.MachineID) != "" {
@@ -158,7 +154,7 @@ func (s *Service) askPolicyBlocked(ctx context.Context, t Todo, a *acceptAsk) bo
 	} else if ag := lastAgent(t); ag.MachineID != "" {
 		hintMachine = ag.MachineID
 	}
-	if s.todoPolicyBlocked(ctx, hintMachine, t) {
+	if s.todoPolicyBlocked(ctx, "", t) || hintMachine != "" && s.todoPolicyBlocked(ctx, hintMachine, t) {
 		return true
 	}
 
@@ -293,7 +289,7 @@ func (s *Service) collectLarkDecisionGroups(ctx context.Context) (batchable []ba
 				continue
 			}
 			ask, err := s.askRound(ctx, id, "")
-			if err != nil || ask == nil || s.batchTodoPolicyBlocked(ctx, todo, ask) {
+			if err != nil || ask == nil || s.askPolicyBlocked(ctx, todo, ask) {
 				continue
 			}
 			headline, detail := decisionHeadlineAndDetail(ask)
@@ -581,48 +577,7 @@ func (s *Service) packBatchDecisionCards(l i18n.Lang, batchable []batchDecisionS
 	return cards, fallbacks
 }
 
-// formatBatchGroupLabel turns a raw group label (often a full PR/MR URL from pendingDecisionGroups)
-// into a concise mobile-friendly heading without mid-URL slicing.
-func formatBatchGroupLabel(raw string) string {
-	s := strings.TrimSpace(oneLine(raw))
-	if s == "" {
-		return ""
-	}
-	prefix := ""
-	if i := strings.Index(s, ": http"); i > 0 {
-		prefix = strings.TrimSpace(s[:i]) + ": "
-		s = strings.TrimSpace(s[i+2:])
-	}
-	if isHTTPURL(s) {
-		if u, err := url.Parse(s); err == nil && u.Host != "" {
-			segs := strings.FieldsFunc(u.Path, func(r rune) bool { return r == '/' })
-			n := len(segs)
-			switch {
-			case n >= 4 && segs[n-2] == "merge_requests":
-				repoSegs := segs[:n-2]
-				if len(repoSegs) > 0 && repoSegs[len(repoSegs)-1] == "-" {
-					repoSegs = repoSegs[:len(repoSegs)-1]
-				}
-				if len(repoSegs) >= 2 {
-					return clipWordSafe(prefix+repoSegs[len(repoSegs)-2]+"/"+repoSegs[len(repoSegs)-1]+" !"+segs[n-1], 60)
-				}
-			case n >= 4 && (segs[n-2] == "pull" || segs[n-2] == "issues"):
-				repoSegs := segs[:n-2]
-				if len(repoSegs) > 0 && repoSegs[len(repoSegs)-1] == "-" {
-					repoSegs = repoSegs[:len(repoSegs)-1]
-				}
-				if len(repoSegs) >= 2 {
-					return clipWordSafe(prefix+repoSegs[len(repoSegs)-2]+"/"+repoSegs[len(repoSegs)-1]+" #"+segs[n-1], 60)
-				}
-			case n > 0:
-				return clipWordSafe(prefix+u.Host+"/…/"+segs[n-1], 60)
-			default:
-				return clipWordSafe(prefix+u.Host, 60)
-			}
-		}
-	}
-	return clipWordSafe(prefix+s, 60)
-}
+var formatBatchGroupLabel = decisionformat.GroupLabel
 
 func buildBatchGroupBlock(l i18n.Lang, g batchDecisionSection) renderedBatchBlock {
 	groupLabel := formatBatchGroupLabel(g.label)
@@ -798,89 +753,8 @@ func safeBatchLinkButton(label, rawURL string, appPage bool) botcard.Button {
 	return botcard.LinkBtn(label, rawURL)
 }
 
-// appendBoundedCollapsible attaches a collapsed detail panel only when detailSections is non-empty,
-// dropping trailing sections at whole-section boundaries first and only trimming a single remaining
-// section safely at line/tag boundaries so CardKit Markdown and <text_tag> stay valid within MaxBytes.
-func appendBoundedCollapsible(c *botcard.Card, l i18n.Lang, detailSections []string) {
-	if len(detailSections) == 0 || len(c.Body.Elements) >= botcard.MaxElements {
-		return
-	}
-	title := i18n.T(l, "assistant-reports.batch_details_title")
-	baseBytes := len(c.JSON())
-	minPanelBytes := botcard.ElementBytes(func(tmp *botcard.Card) { tmp.Panel(title, false, "x") })
-	if baseBytes+minPanelBytes > botcard.MaxBytes {
-		return
-	}
-	fits := func(md string) bool {
-		if strings.TrimSpace(md) == "" {
-			return false
-		}
-		return baseBytes+botcard.ElementBytes(func(tmp *botcard.Card) { tmp.Panel(title, false, md) }) <= botcard.MaxBytes
-	}
-	kept := slices.Clone(detailSections)
-	for len(kept) > 0 {
-		joined := strings.Join(kept, "\n\n")
-		if fits(joined) {
-			c.Panel(title, false, joined)
-			return
-		}
-		if len(kept) == 1 {
-			break
-		}
-		kept = kept[:len(kept)-1]
-	}
-	if len(kept) == 1 {
-		if trimmed := trimCollapsibleSectionSafe(kept[0], fits); trimmed != "" {
-			c.Panel(title, false, trimmed)
-		}
-	}
-}
-
-func trimCollapsibleSectionSafe(section string, fits func(string) bool) string {
-	if fits(section) {
-		return section
-	}
-	lines := strings.Split(section, "\n")
-	for len(lines) > 1 {
-		lines = lines[:len(lines)-1]
-		cand := closeOpenMarkdown(strings.Join(lines, "\n"))
-		if fits(cand) {
-			return cand
-		}
-	}
-	line := lines[0]
-	for maxRunes := min(utf8.RuneCountInString(line)-1, 400); maxRunes >= 24; maxRunes = maxRunes * 3 / 4 {
-		cand := sanitizeTruncatedMarkdown(clipWordSafe(line, maxRunes))
-		if strings.TrimSpace(cand) != "" && fits(cand) {
-			return cand
-		}
-		if maxRunes <= 24 {
-			break
-		}
-	}
-	return ""
-}
-
-func sanitizeTruncatedMarkdown(s string) string {
-	if openIdx := strings.LastIndex(s, "<text_tag"); openIdx >= 0 {
-		if !strings.Contains(s[openIdx:], "</text_tag>") {
-			s = strings.TrimRight(s[:openIdx], " ·—-\t")
-		}
-	}
-	if lt := strings.LastIndex(s, "<"); lt >= 0 && strings.LastIndex(s, ">") < lt {
-		s = strings.TrimRight(s[:lt], " ·—-\t")
-	}
-	if lb := strings.LastIndex(s, "["); lb >= 0 {
-		tail := s[lb:]
-		rb := strings.Index(tail, "]")
-		if rb < 0 {
-			s = strings.TrimRight(s[:lb], " ·—-\t")
-		} else if rest := tail[rb+1:]; strings.HasPrefix(rest, "(") && !strings.Contains(rest, ")") {
-			s = strings.TrimRight(s[:lb], " ·—-\t")
-		}
-	}
-	return closeOpenMarkdown(strings.TrimSpace(s))
-}
+var appendBoundedCollapsible = decisionformat.AppendBoundedCollapsible
+var sanitizeTruncatedMarkdown = decisionformat.SanitizeTruncatedMarkdown
 
 // parseLarkBatchDecisionAction extracts and validates a Feishu "batch_decide" callback payload.
 // Unlike the HTTP batch endpoint, Feishu batch-confirm callbacks strictly enforce:
@@ -951,7 +825,7 @@ func (s *Service) batchDecisionAction(ctx context.Context, a *botcard.CardAction
 	for _, it := range items {
 		if t, ok := s.todoNow(it.TodoID); ok {
 			ask, _ := s.askRound(ctx, it.TodoID, "")
-			if s.batchTodoPolicyBlocked(ctx, t, ask) {
+			if s.askPolicyBlocked(ctx, t, ask) {
 				titles[it.TodoID] = redactedLabel
 				continue
 			}
@@ -964,7 +838,7 @@ func (s *Service) batchDecisionAction(ctx context.Context, a *botcard.CardAction
 	}
 
 	guard := func(ctx context.Context, t Todo, ask *acceptAsk, item batchDecisionItem) error {
-		if s.batchTodoPolicyBlocked(ctx, t, ask) {
+		if s.askPolicyBlocked(ctx, t, ask) {
 			titles[item.TodoID] = redactedLabel
 			return errBatchDecisionIneligible
 		}

@@ -73,6 +73,7 @@ func isStalledReworkKind(kind string) bool {
 
 // Supervision is a supervised task's ledger, as the apps get it on the todo (supervision).
 type Supervision struct {
+	decisionImages    []db.DecisionImageInput
 	AcceptanceRecheck *acceptanceRecheckStatus `json:"acceptance_recheck,omitempty"`
 	Supervisor        string                   `json:"supervisor"`                  // the conversation currently supervising it
 	SupervisorSource  string                   `json:"supervisor_source,omitempty"` // "plan" for a planned leader assignment; "explicit_transfer" after a move (legacy "explicit" stays readable)
@@ -252,6 +253,7 @@ func (v *Supervision) clone() *Supervision {
 		return nil
 	}
 	out := *v
+	out.decisionImages = nil
 	out.AcceptanceRecheck = nil
 	if p := pendingDeliveryRecheck(v); p != nil {
 		out.AcceptanceRecheck = &acceptanceRecheckStatus{Reason: p.Reason, RequestedAt: p.At, Queued: p.QueuedAt != nil}
@@ -534,10 +536,14 @@ func (v *Supervision) row(todoID string) db.TodoSupervisionRow {
 	if v.Investigation != nil {
 		investigation, _ = json.Marshal(v.Investigation)
 	}
-	return db.TodoSupervisionRow{TodoID: todoID, InvestigationFindings: investigation, Supervisor: v.Supervisor, SupervisorSource: v.SupervisorSource, DoneWhen: v.DoneWhen, Criteria: v.Criteria, ExpectMinutes: v.ExpectMinutes,
+	row := db.TodoSupervisionRow{TodoID: todoID, InvestigationFindings: investigation, Supervisor: v.Supervisor, SupervisorSource: v.SupervisorSource, DoneWhen: v.DoneWhen, Criteria: v.Criteria, ExpectMinutes: v.ExpectMinutes,
 		State: v.State, Round: v.Round, Reviews: raw, AutoReview: auto, Waits: waits, OwnerWork: ownerWork,
 		PendingSince: v.PendingSince, CardlessToldAt: v.CardlessToldAt, FollowedUpAt: v.FollowedUpAt, UpdatedAt: v.UpdatedAt,
 		StateGuard: db.TodoSupervisionGuard{PriorAt: &v.UpdatedAt}}
+	if last := triageLatestReview(v); last != nil && last.Verdict == reviewNeedsUser && len(v.decisionImages) != 0 {
+		row.DecisionAskKey, row.DecisionImages = last.At.UTC().Format(time.RFC3339Nano), v.decisionImages
+	}
+	return row
 }
 
 // cleanDoneWhen is a task's criteria as kept: trimmed, no empty or repeated ones, at most 6 of at most 200 characters.
@@ -785,6 +791,8 @@ func (s *Service) updateSupervisionGuardedLockedAt(ctx context.Context, id strin
 			}
 			return Supervision{}, false, err
 		}
+	} else if len(v.decisionImages) > 0 {
+		return Supervision{}, false, errors.New("task evidence storage is unavailable")
 	}
 	s.todos.mu.Lock()
 	if cur := s.todos.todos[id]; cur != nil {

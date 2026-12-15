@@ -164,10 +164,10 @@ func (ve *Evidence) ToTodoView() *View {
 			break
 		}
 		row := Metric{
-			Metric: decisionformat.ClipWordSafe(textfmt.OneLine(m.Metric), visualEvidenceMetricMaxRunes),
-			Before: decisionformat.ClipWordSafe(textfmt.OneLine(m.Before), MetricValueMaxRunes),
-			After:  decisionformat.ClipWordSafe(textfmt.OneLine(m.After), MetricValueMaxRunes),
-			Delta:  decisionformat.ClipWordSafe(textfmt.OneLine(m.Delta), MetricDeltaMaxRunes),
+			Metric: displayText(m.Metric, visualEvidenceMetricMaxRunes),
+			Before: displayText(m.Before, MetricValueMaxRunes),
+			After:  displayText(m.After, MetricValueMaxRunes),
+			Delta:  displayText(m.Delta, MetricDeltaMaxRunes),
 			Status: NormalizeMetricStatus(m.Status),
 		}
 		if row.Metric != "" && (row.Before != "" || row.After != "") {
@@ -184,7 +184,7 @@ func (ve *Evidence) ToTodoView() *View {
 			continue
 		}
 		seenLinks[u] = true
-		label := decisionformat.ClipWordSafe(textfmt.OneLine(lk.Label), LabelMaxRunes)
+		label := displayText(lk.Label, LabelMaxRunes)
 		if label == "" {
 			label = LinkFallbackLabel(u)
 		}

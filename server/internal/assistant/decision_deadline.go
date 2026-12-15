@@ -240,8 +240,8 @@ func (s *Service) remindOverdue(ctx context.Context, id string, asked time.Time)
 	if !ok || acceptAskEnded(a, t) || acceptAskStale(a, t) || ownerDecisionReturned(t.Supervision) {
 		return
 	}
-	s.prepareDecisionTodoImages(t, a)
-	visualUpdated := s.prepareVisualEvidence(ctx, t, a)
+	prepareDecisionTodoImages(t, a)
+	visualUpdated := (taskMedia{s, t.ID}).prepare(ctx, t, a)
 	mid, err := s.chat().Post(ctx, larkhost.Target{}, "", s.acceptCard(ctx, t, *a, true), askSummary(s.botLang(ctx), a), "")
 	if err != nil {
 		if visualUpdated {

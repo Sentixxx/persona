@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/decisionformat"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -186,7 +187,7 @@ const decisionElse = "When nothing needs the user, don't use needs_user: decide 
 // Long rationale, verification metrics, and overflow details go into EvidenceDetail (collapsed on Feishu cards).
 const (
 	decisionReasonMaxRunes        = 2000
-	decisionOptionLeadsToMaxRunes = 80
+	decisionOptionLeadsToMaxRunes = decisionformat.OptionLeadsMaxRunes
 	decisionOptionFullMaxRunes    = 400
 	decisionCostOfWaitingMaxRunes = 80
 	decisionCostFullMaxRunes      = 400

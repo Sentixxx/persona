@@ -48,6 +48,9 @@ func Prepare(ctx context.Context, evidence *Evidence, blocked func() bool, read 
 		if budget.Err() != nil {
 			break
 		}
+		if index > 0 && blocked() {
+			return evidence, false
+		}
 		imageCtx, done := context.WithTimeout(budget, PerImageTimeout)
 		data, code, err := read(imageCtx, index, *shot)
 		if err != nil || len(data) == 0 {

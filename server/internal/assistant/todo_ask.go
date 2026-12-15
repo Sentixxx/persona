@@ -143,22 +143,30 @@ func (s *Service) todoAsks(ctx context.Context) map[string]todoAsk {
 	return s.todoAsksInZone(ctx, s.location(ctx), nil)
 }
 
-func (s *Service) visualDecisionVisible(ctx context.Context, id string, ask *acceptAsk) bool {
+func (media taskMedia) bound(task Todo, ask *acceptAsk) bool {
+	if media.id != task.ID || ask.VisualOrigin != "" && ask.VisualOrigin != task.Origin ||
+		ask.VisualSupervisor != "" && (task.Supervision == nil || task.Supervision.Supervisor != ask.VisualSupervisor) {
+		return false
+	}
+	if ask.SessionID == "" {
+		return lastAgent(task).SessionID == ""
+	}
+	agent, bound := findActiveLinkedAgent(task, ask.MachineID, ask.SessionID)
+	return bound && !agent.LinkedAt.After(ask.AskedAt)
+}
+
+func (media taskMedia) visible(ctx context.Context, ask *acceptAsk) bool {
+	s, id := media.service, media.id
 	task, ok := s.todoNow(id)
-	if !ok || !decisionOpen(ask, task) || !ask.RecheckAt.IsZero() || ownerDecisionReturned(task.Supervision) {
+	if !ok || ctx.Value(noDecisionMedia{}) != nil || ctx.Value(extensionReaderKey{}) != nil ||
+		!decisionOpen(ask, task) || !media.bound(task, ask) || !ask.RecheckAt.IsZero() || ownerDecisionReturned(task.Supervision) {
 		return false
 	}
 	review := triageLatestReview(task.Supervision)
 	if review == nil || review.Verdict != reviewNeedsUser || !review.At.Equal(ask.AskedAt) || acceptAskEnded(ask, task) {
 		return false
 	}
-	if ask.SessionID != "" {
-		agent, bound := findActiveLinkedAgent(task, ask.MachineID, ask.SessionID)
-		if !bound || agent.LinkedAt.After(ask.AskedAt) {
-			return false
-		}
-	}
-	return !s.askPolicyBlocked(ctx, task, ask)
+	return !s.askPolicyBlocked(ctx, task, ask) && s.checkDecisionID(ctx, id, *ask) == nil
 }
 
 func (s *Service) todoAsksInZone(ctx context.Context, loc *time.Location, ids map[string]bool) map[string]todoAsk {
@@ -201,7 +209,7 @@ func (s *Service) todoAsksInZone(ctx context.Context, loc *time.Location, ids ma
 			if a.FollowUpPreview != "" {
 				a.Question = strings.TrimPrefix(a.Question+"\n\n"+a.FollowUpPreview, "\n\n")
 			}
-			if w.ask.VisualEvidence.HasAny() && s.visualDecisionVisible(ctx, w.todo, &w.ask) {
+			if w.ask.VisualEvidence.HasAny() && (taskMedia{s, w.todo}).visible(ctx, &w.ask) {
 				a.VisualEvidence = w.ask.VisualEvidence.ToTodoView()
 				a.VisualEvidence.BindImages(w.todo, w.ask.AskedAt)
 				if plain := formatVisualEvidencePlain(l, w.ask.VisualEvidence); plain != "" {
