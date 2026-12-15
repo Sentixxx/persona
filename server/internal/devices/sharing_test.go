@@ -3,13 +3,18 @@ package devices
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -1013,7 +1018,7 @@ func TestShareTitleMetadataAndMetaEndpoint(t *testing.T) {
 
 	anon := devicewire.Caller{Kind: "anonymous"}
 	code, pub, _ := call(anon, "GET", "/api/public/agent-shares/"+token, nil)
-	if code != 200 || pub["title"] != "Rate limiter architecture review" || pub["agent"] != "claude" || pub["agent_label"] != "Claude Code" || pub["model"] != "sonnet-4.6" || pub["total_messages"] != float64(2) || pub["created_at"] == "" {
+	if code != 200 || pub["title"] != "Rate limiter architecture review" || pub["agent"] != "claude" || pub["agent_label"] != "Claude Code" || pub["model"] != "sonnet-4.6" || pub["target_kind"] != "agent" || pub["total_messages"] != float64(2) || pub["created_at"] == "" {
 		t.Fatalf("unexpected public metadata: %d %v", code, pub)
 	}
 	// ?meta=1 returns only the title and never any message content.
@@ -1050,6 +1055,31 @@ func TestShareTitleMetadataAndMetaEndpoint(t *testing.T) {
 	code, _, rawRevoked := call(anon, "GET", "/api/public/agent-shares/"+token+"?meta=1", nil)
 	if code != 404 || strings.Contains(rawRevoked, "Rate limiter") {
 		t.Fatalf("revoked meta=1 leaked title: %d %s", code, rawRevoked)
+	}
+}
+
+// The dialog's "Latest messages" snippet keeps a message's lines, so a table or a list still reads as one there (#27787).
+func TestShareRecentSnippetKeepsLines(t *testing.T) {
+	table := "Hello, I can help.\r\n\n\n\n| Item | Notes |   \n| --- | --- |\n| Calendar | Meetings\x07 and reminders |\n"
+	if got, want := shareRecentSnippet(table, 240), "Hello, I can help.\n\n| Item | Notes |\n| --- | --- |\n| Calendar | Meetings and reminders |"; got != want {
+		t.Fatalf("table snippet = %q, want %q", got, want)
+	}
+	command := "Run:\n1) find ~/project -not -path '*/.*' | sort\n2) du -sh ~/project/*\tdone"
+	if got := shareRecentSnippet(command, 240); got != command {
+		t.Fatalf("command snippet = %q, want it unchanged", got)
+	}
+	// Cut at the last line break once that keeps half the limit: no table row is cut through.
+	rows := "| A | B |\n| --- | --- |\n| one | two |\n| three | four |"
+	if got, want := shareRecentSnippet(rows, 40), "| A | B |\n| --- | --- |\n| one | two |"; got != want {
+		t.Fatalf("cut snippet = %q, want %q", got, want)
+	}
+	// A first line longer than the limit is cut in it, by characters.
+	if got := shareRecentSnippet("中文标题很长需要按字符截断\n第二行", 4); got != "中文标题" {
+		t.Fatalf("long first line = %q, want %q", got, "中文标题")
+	}
+	// A short first line under half the limit does not leave the snippet that short.
+	if got, want := shareRecentSnippet("Hi\nabcdefghijklmnopqrstuvwxyz", 10), "Hi\nabcdefg"; got != want {
+		t.Fatalf("short first line = %q, want %q", got, want)
 	}
 }
 
@@ -1093,5 +1123,522 @@ func TestSharePublicMetadataHelpers(t *testing.T) {
 	})
 	if title != "Legacy agent title" || agent != "claude" || label != "Claude Code" || model != "" {
 		t.Fatalf("legacy agent sharePublicMetadata = (%q,%q,%q,%q)", title, agent, label, model)
+	}
+}
+
+func TestBuildPublicShareResponseTargetKind(t *testing.T) {
+	// The authoritative kind lets the viewer label the assistant correctly. Every
+	// non-assistant sealed share normalizes to "agent", including Agent shares created
+	// before target_kind/metadata existed (empty TargetKind and no agent fields) and
+	// Agent shares that captured only a display label without the runtime id.
+	cases := []struct {
+		name string
+		s    sealedShare
+		want string
+	}{
+		{"current assistant", sealedShare{TargetKind: db.ShareTargetAssistant, AgentLabel: "Persona"}, db.ShareTargetAssistant},
+		{"current agent", sealedShare{TargetKind: db.ShareTargetAgent, Agent: "claude", AgentLabel: "Claude Code"}, db.ShareTargetAgent},
+		{"legacy agent without kind or metadata", sealedShare{}, db.ShareTargetAgent},
+		{"legacy agent with label but no id", sealedShare{AgentLabel: "Claude Code"}, db.ShareTargetAgent},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := buildPublicShareResponse(tc.s, publicSharePageResult{}, 0)
+			if got["target_kind"] != tc.want {
+				t.Fatalf("target_kind = %v, want %q (full: %v)", got["target_kind"], tc.want, got)
+			}
+		})
+	}
+}
+
+func TestPublishedAssistantFiltersBeforePagination(t *testing.T) {
+	devices := New(Options{})
+	read := func(query string) (map[string]any, error) {
+		snapshot := sealedShare{
+			TargetKind: db.ShareTargetAssistant,
+			Meta:       shareMetadata{ID: "sample", Revision: 1, ContentVersion: 1, Tools: true},
+			Messages: []devicewire.ShareProjectionMessage{
+				{Message: devicewire.PublicShareMessage{ID: "first", Role: "user", Text: "Question"}},
+				{Message: devicewire.PublicShareMessage{ID: "private", Role: "assistant", Text: "Read /home/example/private.txt"}},
+				{Message: devicewire.PublicShareMessage{ID: "reply", Role: "assistant", Text: "The session ID is 12345678-1234-4234-8234-123456789012", Execution: []devicewire.ShareExecution{{Text: "tool output"}}}},
+			},
+		}
+		body, err := devices.publishedResponse(nil, httptest.NewRequest(http.MethodGet, "/?"+query, nil), "token", snapshot)
+		if err != nil {
+			return nil, err
+		}
+		return body.(map[string]any), nil
+	}
+	latest, err := read("from=latest&limit=1")
+	if err != nil || latest["total_messages"] != 2 {
+		t.Fatalf("unexpected filtered total: %v %v", latest, err)
+	}
+	messages := latest["messages"].([]devicewire.PublicShareMessage)
+	if len(messages) != 1 || !strings.Contains(messages[0].Text, "session ID") || strings.Contains(messages[0].Text, "12345678") || len(messages[0].Execution) != 0 {
+		t.Fatalf("public assistant reply: %+v", messages)
+	}
+	before := latest["before_cursor"].(*string)
+	if before == nil {
+		t.Fatal("missing earlier page")
+	}
+	older, err := read("before=" + *before + "&limit=1")
+	if err != nil || older["has_older"] != false || older["total_messages"] != 2 {
+		t.Fatalf("unexpected page before reply: %v %v", older, err)
+	}
+	if rows := older["messages"].([]devicewire.PublicShareMessage); len(rows) != 1 || rows[0].Text != "Question" {
+		t.Fatalf("earlier page contained a filtered message: %+v", rows)
+	}
+	fallback, err := read("around=" + shareHash([]byte("public:sample/private"))[:32] + "&limit=1")
+	if err != nil || fallback["has_older"] != false || fallback["total_messages"] != 2 {
+		t.Fatalf("filtered anchor did not fall back to the opening page: %v %v", fallback, err)
+	}
+	if rows := fallback["messages"].([]devicewire.PublicShareMessage); len(rows) != 1 || rows[0].Text != "Question" {
+		t.Fatalf("filtered anchor exposed hidden text: %+v", rows)
+	}
+}
+
+func TestPublishedPageNeverLeavesSelection(t *testing.T) {
+	devices := New(Options{})
+	var history []devicewire.ShareProjectionMessage
+	for index := range 93 {
+		name := fmt.Sprintf("line-%d", index)
+		history = append(history, devicewire.ShareProjectionMessage{Message: devicewire.PublicShareMessage{ID: devicewire.PublicShareMessageID(name), Text: name}})
+	}
+	selected := sealedShare{Meta: shareMetadata{ID: "first", Revision: 1, ContentVersion: 2}, Messages: history[89:]}
+	read := func(token string, snapshot sealedShare, query string) (publicSharePageResult, error) {
+		return devices.publishedPage(nil, httptest.NewRequest(http.MethodGet, "/?"+query, nil), token, snapshot, false)
+	}
+	page, err := read("original", selected, "from=latest&limit=2")
+	if err != nil || page.BeforeCursor == nil || len(page.Messages) != 2 || page.Messages[0].Text != "line-91" {
+		t.Fatalf("latest %+v %v", page, err)
+	}
+	query := "before=" + *page.BeforeCursor
+	older, err := read("original", selected, query)
+	if err != nil || older.BeforeCursor != nil || len(older.Messages) != 2 || older.Messages[0].Text != "line-89" {
+		t.Fatalf("older %+v %v", older, err)
+	}
+	for _, invalid := range []string{query + "&before=other", query + "&cursor=old", query + "A"} {
+		if _, err := read("original", selected, invalid); err == nil {
+			t.Fatal("invalid cursor accepted")
+		}
+	}
+	if _, err := read("additional", selected, query); err == nil {
+		t.Fatal("another capability reused a cursor")
+	}
+	box := devices.shareSecretBox()
+	root, err := box.Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, err := box.Derive("persona share link v1", 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range [][]byte{root, link} {
+		mac := hmac.New(sha256.New, key)
+		fmt.Fprint(mac, "share-page/v1/public:original/first")
+		cursor := encodePublicShareCursor(hex.EncodeToString(mac.Sum(nil)), "first", 1, 2, 2)
+		if _, err := read("original", selected, "before="+cursor); err == nil {
+			t.Fatal("cursor authenticated with a non-cursor key")
+		}
+	}
+	other := selected
+	other.Meta.ID = "second"
+	if _, err := read("original", other, query); err == nil {
+		t.Fatal("another share reused a cursor")
+	}
+	selected.Meta.Revision++
+	if _, err := read("original", selected, query); err != shareFail("share_changed") {
+		t.Fatalf("stale cursor %v", err)
+	}
+}
+
+func TestPublicShareWindowPaginationAndBounds(t *testing.T) {
+	if got := normalizeShareOpenAt(""); got != "start" {
+		t.Fatalf("normalizeShareOpenAt(\"\") = %q, want start", got)
+	}
+	if got := normalizeShareOpenAt("latest"); got != "latest" {
+		t.Fatalf("normalizeShareOpenAt(latest) = %q, want latest", got)
+	}
+	if got := normalizeShareOpenAt("unknown"); got != "start" {
+		t.Fatalf("normalizeShareOpenAt(unknown) = %q, want start", got)
+	}
+	if got, err := parseShareOpenAt("", false); err != nil || got != "start" {
+		t.Fatalf("parseShareOpenAt(\"\", false) = (%q, %v)", got, err)
+	}
+	if _, err := parseShareOpenAt("", true); err == nil {
+		t.Fatal("parseShareOpenAt(\"\", true) expected error")
+	}
+	if _, err := parseShareOpenAt("middle", false); err == nil {
+		t.Fatal("parseShareOpenAt(middle) expected error")
+	}
+
+	const total = 210
+	msgs := make([]devicewire.PublicShareMessage, total)
+	for i := range msgs {
+		role := devicewire.PublicShareRoleUser
+		if i%2 == 1 {
+			role = devicewire.PublicShareRoleAssistant
+		}
+		msgs[i] = devicewire.PublicShareMessage{
+			ID:   devicewire.PublicShareMessageID(fmt.Sprintf("msg-%03d", i)),
+			Role: role,
+			Text: fmt.Sprintf("Message #%03d", i),
+		}
+	}
+	const actor = "public:hash-a"
+	const resource = "share-id-1"
+	const rev, cver int64 = 2, 3
+
+	runQuery := func(rawQuery, openAt string) (publicSharePageResult, error) {
+		r := httptest.NewRequest(http.MethodGet, "/api/public/agent-shares/tok?"+rawQuery, nil)
+		return publicSharePage(nil, r, actor, resource, rev, cver, openAt, msgs)
+	}
+
+	// Default resolves according to openAt.
+	resStart, err := runQuery("from=default&limit=25", "start")
+	if err != nil || len(resStart.Messages) != 25 || resStart.Messages[0].ID != "msg-000" || resStart.Messages[24].ID != "msg-024" || resStart.HasOlder || !resStart.HasNewer || resStart.BeforeCursor != nil || resStart.AfterCursor == nil {
+		t.Fatalf("from=default (start): err=%v len=%d hasOlder=%v hasNewer=%v", err, len(resStart.Messages), resStart.HasOlder, resStart.HasNewer)
+	}
+	resLatest, err := runQuery("from=default&limit=25", "latest")
+	if err != nil || len(resLatest.Messages) != 25 || resLatest.Messages[0].ID != "msg-185" || resLatest.Messages[24].ID != "msg-209" || !resLatest.HasOlder || resLatest.HasNewer || resLatest.BeforeCursor == nil || resLatest.AfterCursor != nil {
+		t.Fatalf("from=default (latest): err=%v len=%d first=%v last=%v", err, len(resLatest.Messages), resLatest.Messages[0].ID, resLatest.Messages[len(resLatest.Messages)-1].ID)
+	}
+
+	// Walk newest-to-oldest via ?before= and confirm complete disjoint chronological coverage.
+	var backward [][]devicewire.PublicShareMessage
+	backward = append(backward, resLatest.Messages)
+	cursor := resLatest.BeforeCursor
+	for cursor != nil {
+		page, err := runQuery("before="+url.QueryEscape(*cursor)+"&limit=25", "latest")
+		if err != nil {
+			t.Fatalf("before walk failed: %v", err)
+		}
+		if len(page.Messages) == 0 {
+			t.Fatal("empty before page")
+		}
+		// Each page itself stays chronological oldest->newest.
+		for i := 1; i < len(page.Messages); i++ {
+			if page.Messages[i-1].ID >= page.Messages[i].ID {
+				t.Fatalf("non-chronological order in before page: %s >= %s", page.Messages[i-1].ID, page.Messages[i].ID)
+			}
+		}
+		if !page.HasNewer || page.AfterCursor == nil {
+			t.Fatalf("before page must expose after_cursor for newer messages")
+		}
+		backward = append(backward, page.Messages)
+		cursor = page.BeforeCursor
+	}
+	var assembledBack []devicewire.PublicShareMessage
+	for i := len(backward) - 1; i >= 0; i-- {
+		assembledBack = append(assembledBack, backward[i]...)
+	}
+	if len(assembledBack) != total || assembledBack[0].ID != "msg-000" || assembledBack[total-1].ID != "msg-209" {
+		t.Fatalf("backward walk assembled %d messages, want %d", len(assembledBack), total)
+	}
+	for i, m := range assembledBack {
+		if m.ID != msgs[i].ID {
+			t.Fatalf("backward walk mismatch at %d: got %s want %s", i, m.ID, msgs[i].ID)
+		}
+	}
+
+	// Walk oldest-to-newest via ?after= and confirm complete disjoint chronological coverage.
+	var assembledFwd []devicewire.PublicShareMessage
+	assembledFwd = append(assembledFwd, resStart.Messages...)
+	afterCursor := resStart.AfterCursor
+	for afterCursor != nil {
+		page, err := runQuery("after="+url.QueryEscape(*afterCursor)+"&limit=25", "start")
+		if err != nil {
+			t.Fatalf("after walk failed: %v", err)
+		}
+		if !page.HasOlder || page.BeforeCursor == nil {
+			t.Fatal("after page must expose before_cursor for older messages")
+		}
+		assembledFwd = append(assembledFwd, page.Messages...)
+		afterCursor = page.AfterCursor
+	}
+	if len(assembledFwd) != total {
+		t.Fatalf("forward walk assembled %d messages, want %d", len(assembledFwd), total)
+	}
+	for i, m := range assembledFwd {
+		if m.ID != msgs[i].ID {
+			t.Fatalf("forward walk mismatch at %d: got %s want %s", i, m.ID, msgs[i].ID)
+		}
+	}
+
+	// Deep-link lookup (?around=): middle, near start, near end, and missing fallback.
+	mid, err := runQuery("around=msg-105&limit=20", "start")
+	if err != nil || len(mid.Messages) != 20 || !mid.HasOlder || !mid.HasNewer || mid.BeforeCursor == nil || mid.AfterCursor == nil {
+		t.Fatalf("around middle unexpected: err=%v len=%d older=%v newer=%v", err, len(mid.Messages), mid.HasOlder, mid.HasNewer)
+	}
+	foundMid := false
+	for _, m := range mid.Messages {
+		if m.ID == "msg-105" {
+			foundMid = true
+		}
+	}
+	if !foundMid {
+		t.Fatal("around=msg-105 did not include target message")
+	}
+
+	nearStart, err := runQuery("around=msg-002&limit=20", "latest")
+	if err != nil || len(nearStart.Messages) != 20 || nearStart.Messages[0].ID != "msg-000" || nearStart.HasOlder || !nearStart.HasNewer {
+		t.Fatalf("around near start unexpected: err=%v len=%d first=%s", err, len(nearStart.Messages), nearStart.Messages[0].ID)
+	}
+
+	nearEnd, err := runQuery("around=msg-208&limit=20", "start")
+	if err != nil || len(nearEnd.Messages) != 20 || nearEnd.Messages[19].ID != "msg-209" || !nearEnd.HasOlder || nearEnd.HasNewer {
+		t.Fatalf("around near end unexpected: err=%v len=%d last=%s", err, len(nearEnd.Messages), nearEnd.Messages[len(nearEnd.Messages)-1].ID)
+	}
+
+	// Unknown around target falls back cleanly to share's open_at page without erroring.
+	missingFallback, err := runQuery("around=msg-does-not-exist&limit=15", "latest")
+	if err != nil || len(missingFallback.Messages) != 15 || missingFallback.Messages[14].ID != "msg-209" {
+		t.Fatalf("around missing fallback unexpected: err=%v len=%d", err, len(missingFallback.Messages))
+	}
+
+	// Bounds, mutually exclusive params, forged cursor, and stale version checks.
+	assertFault := func(query string, wantStatus int, wantCode string) {
+		t.Helper()
+		_, err := runQuery(query, "start")
+		var f shareFault
+		if !errors.As(err, &f) || f.status != wantStatus || f.code != wantCode {
+			t.Fatalf("query(%q) err=%v, want %d %s", query, err, wantStatus, wantCode)
+		}
+	}
+	assertFault("from=bogus&limit=10", 400, "invalid_request")
+	assertFault("from=&limit=10", 400, "invalid_request")
+	assertFault("before=&limit=10", 400, "invalid_request")
+	assertFault("after=&limit=10", 400, "invalid_request")
+	assertFault("around=&limit=10", 400, "invalid_request")
+	assertFault("from=start&limit=0", 400, "invalid_request")
+	assertFault("from=start&limit=101", 400, "invalid_request")
+	assertFault("before="+url.QueryEscape(*resLatest.BeforeCursor)+"&after="+url.QueryEscape(*resStart.AfterCursor), 400, "invalid_request")
+	assertFault("from=start&around=msg-010", 400, "invalid_request")
+	assertFault("before=not-valid-base64!!!", 400, "invalid_request")
+	assertFault("before="+url.QueryEscape(encodePublicShareCursor("public:other", resource, rev, cver, 10)), 400, "invalid_request")
+	assertFault("before="+url.QueryEscape(encodePublicShareCursor(actor, resource, rev, cver, 0)), 400, "invalid_request")
+	assertFault("before="+url.QueryEscape(encodePublicShareCursor(actor, resource, rev, cver, total+1)), 400, "invalid_request")
+	assertFault("after="+url.QueryEscape(encodePublicShareCursor(actor, resource, rev, cver, total)), 400, "invalid_request")
+	assertFault("before="+url.QueryEscape(encodePublicShareCursor(actor, resource, rev-1, cver, 50)), 409, "share_changed")
+	assertFault("after="+url.QueryEscape(encodePublicShareCursor(actor, resource, rev, cver-1, 50)), 409, "share_changed")
+}
+
+func TestShareOpenAtAndBidirectionalPaginationHTTP(t *testing.T) {
+	ctx := context.Background()
+	dsn := os.Getenv(dbtest.Env)
+	if dsn == "" {
+		t.Skip("test database is required")
+	}
+	store, err := db.Open(ctx, dsn, db.AllSets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	owner := db.SessionShareOwnership{
+		Machine: "synthetic-page-machine", SessionID: "synthetic-page-session",
+		Issuer: "synthetic-page-authority", Subject: "10000000-0000-4000-8000-000000000088",
+		Incarnation: "synthetic-incarnation", Generation: "synthetic-generation",
+	}
+	owner, err = store.AttributeSession(ctx, owner, "synthetic-admin", "Synthetic pagination test", "synthetic-checkpoint")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := devicewire.ShareAuthority{Issuer: owner.Issuer, Machine: owner.Machine, Generation: owner.Generation}
+	handle := make([]byte, 16)
+	if _, err = rand.Read(handle); err != nil {
+		t.Fatal(err)
+	}
+	d := New(Options{Store: store})
+	d.cfg = devicewire.Config{
+		ShareAuthorities:   map[string]devicewire.ShareAuthority{owner.Machine: a},
+		SharePublicOrigin:  "https://share.example.test",
+		ShareRoutingHandle: handle,
+	}
+	caller := devicewire.Caller{Kind: "device", Issuer: owner.Issuer, OwnerSubject: owner.Subject, CredentialID: "synthetic-dev", BindingRevision: 1, AdmissionID: "synthetic-adm"}
+
+	const total = 45
+	projMsgs := make([]devicewire.ShareProjectionMessage, total)
+	for i := range projMsgs {
+		role := devicewire.PublicShareRoleUser
+		if i%2 == 1 {
+			role = devicewire.PublicShareRoleAssistant
+		}
+		projMsgs[i] = devicewire.ShareProjectionMessage{
+			Identity: fmt.Sprintf("id-%03d", i),
+			Message:  devicewire.PublicShareMessage{ID: devicewire.PublicShareMessageID(fmt.Sprintf("sel-%03d", i)), Role: role, Text: fmt.Sprintf("Turn %03d", i)},
+		}
+	}
+	snap := shareSnapshot{
+		Machine: owner.Machine, Session: owner.SessionID, Owner: owner, Authority: a,
+		Version: "snap-page-v1", Expires: time.Now().Add(5 * time.Minute),
+		Projection: devicewire.ShareProjection{Complete: true, Messages: projMsgs},
+	}
+	if err = store.ShareTransaction(ctx, func(tx *db.ShareTx) error {
+		return tx.PutObject("snap-page", "snapshot", shareActor(caller), snap.Expires, snap)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mux := d.Handler(http.NotFoundHandler())
+	call := func(c devicewire.Caller, method, path string, body any) (int, map[string]any, string) {
+		t.Helper()
+		raw, _ := json.Marshal(body)
+		r := httptest.NewRequest(method, path, bytes.NewReader(raw))
+		r.Header.Set("Content-Type", "application/json")
+		r = r.WithContext(devicewire.WithCaller(r.Context(), c))
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		var out map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatalf("invalid json %d: %s", w.Code, w.Body.String())
+		}
+		return w.Code, out, w.Body.String()
+	}
+
+	// Reject invalid open_at on create.
+	code, _, _ := call(caller, "POST", "/api/v1/agent-shares", shareCreateRequest{
+		RequestID: testShareUUID(t), Machine: owner.Machine, Session: owner.SessionID,
+		SnapshotID: "snap-page", SnapshotVersion: snap.Version, OpenAt: "invalid",
+		Selection: devicewire.ShareSelection{Mode: "all"}, Days: 3,
+	})
+	if code != 400 {
+		t.Fatalf("invalid open_at create = %d, want 400", code)
+	}
+
+	// Create default share (omitted open_at -> "start").
+	code, createdDefault, _ := call(caller, "POST", "/api/v1/agent-shares", shareCreateRequest{
+		RequestID: testShareUUID(t), Machine: owner.Machine, Session: owner.SessionID,
+		SnapshotID: "snap-page", SnapshotVersion: snap.Version,
+		Selection: devicewire.ShareSelection{Mode: "all"}, Days: 3,
+	})
+	if code != 201 {
+		t.Fatalf("create default: %d %v", code, createdDefault)
+	}
+	if createdDefault["share"].(map[string]any)["open_at"] != "start" {
+		t.Fatalf("default open_at = %v, want start", createdDefault["share"].(map[string]any)["open_at"])
+	}
+	defaultToken := strings.TrimPrefix(createdDefault["public_url"].(string), "https://share.example.test/share/")
+
+	// Create share explicitly configured with open_at="latest".
+	code, createdLatest, _ := call(caller, "POST", "/api/v1/agent-shares", shareCreateRequest{
+		RequestID: testShareUUID(t), Machine: owner.Machine, Session: owner.SessionID,
+		SnapshotID: "snap-page", SnapshotVersion: snap.Version, OpenAt: "latest",
+		Selection: devicewire.ShareSelection{Mode: "all"}, Days: 3,
+	})
+	if code != 201 {
+		t.Fatalf("create latest: %d %v", code, createdLatest)
+	}
+	latestMeta := createdLatest["share"].(map[string]any)
+	if latestMeta["open_at"] != "latest" {
+		t.Fatalf("latest open_at = %v, want latest", latestMeta["open_at"])
+	}
+	latestID := latestMeta["share_id"].(string)
+	latestToken := strings.TrimPrefix(createdLatest["public_url"].(string), "https://share.example.test/share/")
+
+	anon := devicewire.Caller{Kind: "anonymous"}
+
+	// Older client full/forward read without windowed params still works unchanged and includes open_at.
+	code, legacyAll, _ := call(anon, "GET", "/api/public/agent-shares/"+latestToken, nil)
+	if code != 200 || legacyAll["open_at"] != "latest" || len(legacyAll["messages"].([]any)) != total {
+		t.Fatalf("legacy full read: code=%d open_at=%v count=%d", code, legacyAll["open_at"], len(legacyAll["messages"].([]any)))
+	}
+	allMsgs := legacyAll["messages"].([]any)
+	targetMidID := allMsgs[22].(map[string]any)["message_id"].(string)
+
+	// Initial chat-view load (?from=default&limit=15) honors open_at on each share.
+	code, defStart, _ := call(anon, "GET", "/api/public/agent-shares/"+defaultToken+"?from=default&limit=15", nil)
+	if code != 200 || defStart["open_at"] != "start" || defStart["has_older"] != false || defStart["has_newer"] != true {
+		t.Fatalf("default start page: %d %v", code, defStart)
+	}
+	startMsgs := defStart["messages"].([]any)
+	if len(startMsgs) != 15 || startMsgs[0].(map[string]any)["text"] != "Turn 000" || startMsgs[14].(map[string]any)["text"] != "Turn 014" {
+		t.Fatalf("unexpected start page slice: len=%d first=%v last=%v", len(startMsgs), startMsgs[0], startMsgs[len(startMsgs)-1])
+	}
+
+	code, defLatest, _ := call(anon, "GET", "/api/public/agent-shares/"+latestToken+"?from=default&limit=15", nil)
+	if code != 200 || defLatest["open_at"] != "latest" || defLatest["has_older"] != true || defLatest["has_newer"] != false {
+		t.Fatalf("default latest page: %d %v", code, defLatest)
+	}
+	latestMsgs := defLatest["messages"].([]any)
+	if len(latestMsgs) != 15 || latestMsgs[0].(map[string]any)["text"] != "Turn 030" || latestMsgs[14].(map[string]any)["text"] != "Turn 044" {
+		t.Fatalf("unexpected latest page slice: len=%d first=%v last=%v", len(latestMsgs), latestMsgs[0], latestMsgs[len(latestMsgs)-1])
+	}
+
+	// Scroll up with ?before= cursor returns [15..30) in chronological order.
+	beforeCur := defLatest["before_cursor"].(string)
+	code, olderPage, _ := call(anon, "GET", "/api/public/agent-shares/"+latestToken+"?before="+url.QueryEscape(beforeCur)+"&limit=15", nil)
+	if code != 200 || olderPage["has_older"] != true || olderPage["has_newer"] != true {
+		t.Fatalf("before page: %d %v", code, olderPage)
+	}
+	olderMsgs := olderPage["messages"].([]any)
+	if len(olderMsgs) != 15 || olderMsgs[0].(map[string]any)["text"] != "Turn 015" || olderMsgs[14].(map[string]any)["text"] != "Turn 029" {
+		t.Fatalf("unexpected older page slice: len=%d first=%v last=%v", len(olderMsgs), olderMsgs[0], olderMsgs[len(olderMsgs)-1])
+	}
+
+	// Deep link ?around=<id>&limit=11 returns the page containing Turn 022 with both cursors.
+	code, aroundPage, _ := call(anon, "GET", "/api/public/agent-shares/"+latestToken+"?around="+url.QueryEscape(targetMidID)+"&limit=11", nil)
+	if code != 200 || aroundPage["has_older"] != true || aroundPage["has_newer"] != true {
+		t.Fatalf("around page: %d %v", code, aroundPage)
+	}
+	aroundMsgs := aroundPage["messages"].([]any)
+	if len(aroundMsgs) != 11 {
+		t.Fatalf("around len = %d, want 11", len(aroundMsgs))
+	}
+	foundTarget := false
+	for _, item := range aroundMsgs {
+		if item.(map[string]any)["message_id"] == targetMidID {
+			foundTarget = true
+		}
+	}
+	if !foundTarget {
+		t.Fatal("around page did not contain target message")
+	}
+
+	// Update open_at via PATCH without preview/widening; bumps revision and retires old cursors (409 share_changed).
+	startVal := "start"
+	code, patched, _ := call(caller, "PATCH", "/api/v1/agent-shares/"+latestID, sharePatchRequest{Revision: 1, OpenAt: &startVal})
+	if code != 200 || patched["share"].(map[string]any)["open_at"] != "start" || patched["share"].(map[string]any)["revision"] != float64(2) {
+		t.Fatalf("patch open_at: %d %v", code, patched)
+	}
+	code, staleResp, _ := call(anon, "GET", "/api/public/agent-shares/"+latestToken+"?before="+url.QueryEscape(beforeCur)+"&limit=15", nil)
+	if code != 409 || staleResp["code"] != "share_changed" {
+		t.Fatalf("stale cursor after open_at patch = %d %v, want 409 share_changed", code, staleResp)
+	}
+	code, afterPatchDefault, _ := call(anon, "GET", "/api/public/agent-shares/"+latestToken+"?from=default&limit=15", nil)
+	if code != 200 || afterPatchDefault["open_at"] != "start" || afterPatchDefault["messages"].([]any)[0].(map[string]any)["text"] != "Turn 000" {
+		t.Fatalf("after patch from=default: %d %v", code, afterPatchDefault)
+	}
+
+	// Revoking hides paginated and deep-link queries behind uniform 404.
+	code, _, _ = call(caller, "DELETE", "/api/v1/agent-shares/"+latestID, map[string]any{"expected_revision": 2})
+	if code != 200 {
+		t.Fatalf("revoke: %d", code)
+	}
+	for _, q := range []string{"", "?from=default&limit=15", "?from=latest&limit=15", "?around=" + url.QueryEscape(targetMidID) + "&limit=11", "?meta=1"} {
+		code, _, _ = call(anon, "GET", "/api/public/agent-shares/"+latestToken+q, nil)
+		if code != 404 {
+			t.Fatalf("revoked public read %q = %d, want 404", q, code)
+		}
+	}
+
+	// Expired share also returns uniform 404 for paginated and deep-link queries.
+	defaultID := createdDefault["share"].(map[string]any)["share_id"].(string)
+	if err := store.ShareTransaction(ctx, func(tx *db.ShareTx) error {
+		row, s, err := loadSealed(tx, defaultID)
+		if err != nil {
+			return err
+		}
+		s.Meta.Expires = time.Now().UTC().Add(-time.Minute)
+		return saveSealed(tx, row, s)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{"", "?from=default&limit=15", "?from=start&limit=15", "?around=" + url.QueryEscape(targetMidID) + "&limit=11", "?meta=1"} {
+		code, _, _ = call(anon, "GET", "/api/public/agent-shares/"+defaultToken+q, nil)
+		if code != 404 {
+			t.Fatalf("expired public read %q = %d, want 404", q, code)
+		}
 	}
 }

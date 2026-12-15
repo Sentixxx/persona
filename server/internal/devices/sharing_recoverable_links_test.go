@@ -453,14 +453,18 @@ func TestLegacyHashOnlyShareIssuesAdditionalLinkKeepingOldWorking(t *testing.T) 
 		Owner:     owner,
 		Authority: auth,
 		Excluded:  map[string]bool{},
-		Messages:  []devicewire.ShareProjectionMessage{{Identity: "m1", Message: devicewire.PublicShareMessage{ID: "p1", Role: "user", Text: "Legacy agent msg"}}},
+		Messages: []devicewire.ShareProjectionMessage{
+			{Identity: "m1", Message: devicewire.PublicShareMessage{ID: "p1", Role: "user", Text: "Legacy agent msg"}},
+			{Identity: "m2", Message: devicewire.PublicShareMessage{ID: "p2", Role: "assistant", Text: "Read /home/example/private.txt"}},
+			{Identity: "m3", Message: devicewire.PublicShareMessage{ID: "p3", Role: "assistant", Text: "The session ID is 12345678-1234-4234-8234-123456789012"}},
+		},
 		Meta: shareMetadata{
 			ID: "legacy-agent-" + t.Name(), Revision: 1, ContentVersion: 1,
 			Created: now, Updated: now, Expires: exp, Status: "active", Publication: "frozen",
 		},
 	}
 	agentShare.Meta.Selection.Mode = "all"
-	agentShare.Meta.Selection.Count = 1
+	agentShare.Meta.Selection.Count = len(agentShare.Messages)
 
 	asstAuthCopy := asstAuth
 	asstShare := sealedShare{
@@ -471,14 +475,18 @@ func TestLegacyHashOnlyShareIssuesAdditionalLinkKeepingOldWorking(t *testing.T) 
 		Owner:              db.SessionShareOwnership{Machine: owner.Machine, SessionID: "leg-session-asst", Issuer: owner.Issuer, Subject: owner.Subject},
 		AssistantAuthority: &asstAuthCopy,
 		Excluded:           map[string]bool{},
-		Messages:           []devicewire.ShareProjectionMessage{{Identity: "am1", Message: devicewire.PublicShareMessage{ID: "ap1", Role: "user", Text: "Legacy assistant msg"}}},
+		Messages: []devicewire.ShareProjectionMessage{
+			{Identity: "am1", Message: devicewire.PublicShareMessage{ID: "ap1", Role: "user", Text: "Legacy assistant msg"}},
+			{Identity: "am2", Message: devicewire.PublicShareMessage{ID: "ap2", Role: "assistant", Text: "Read /home/example/private.txt"}},
+			{Identity: "am3", Message: devicewire.PublicShareMessage{ID: "ap3", Role: "assistant", Text: "The session ID is 12345678-1234-4234-8234-123456789012"}},
+		},
 		Meta: shareMetadata{
 			ID: "legacy-asst-" + t.Name(), Revision: 1, ContentVersion: 1,
 			Created: now, Updated: now, Expires: exp, Status: "active", Publication: "frozen",
 		},
 	}
 	asstShare.Meta.Selection.Mode = "all"
-	asstShare.Meta.Selection.Count = 1
+	asstShare.Meta.Selection.Count = len(asstShare.Messages)
 
 	// Insert both shares with hash only (TokenSealed == "", SecondaryHash == "") simulating pre-change rows.
 	if err := store.ShareTransaction(ctx, func(tx *db.ShareTx) error {
@@ -586,10 +594,20 @@ func TestLegacyHashOnlyShareIssuesAdditionalLinkKeepingOldWorking(t *testing.T) 
 		if code, _, raw := call(anon, nil, "GET", "/api/public/agent-shares/"+tok, nil); code != 200 || !strings.Contains(raw, "Legacy agent msg") {
 			t.Fatalf("public read failed for agent token after issuing additional link: %d", code)
 		}
+		code, page, raw := call(anon, nil, "GET", "/api/public/agent-shares/"+tok+"?from=latest", nil)
+		if code != http.StatusOK || page["total_messages"] != float64(2) || strings.Contains(raw, "private.txt") || strings.Contains(raw, "12345678-1234") {
+			t.Fatalf("legacy selection did not use current privacy rules, status %d, total %v", code, page["total_messages"])
+		}
 	}
 	for _, tok := range []string{oldAsstToken, newAsstToken} {
 		if code, _, raw := call(anon, nil, "GET", "/api/public/agent-shares/"+tok, nil); code != 200 || !strings.Contains(raw, "Legacy assistant msg") {
 			t.Fatalf("public read failed for assistant token after issuing additional link: %d", code)
+		}
+		for _, query := range []string{"", "?from=latest"} {
+			code, page, raw := call(anon, nil, "GET", "/api/public/agent-shares/"+tok+query, nil)
+			if code != http.StatusOK || page["total_messages"] != float64(2) || strings.Contains(raw, "private.txt") || strings.Contains(raw, "12345678-1234") {
+				t.Fatalf("legacy assistant selection did not use current privacy rules, status %d, total %v", code, page["total_messages"])
+			}
 		}
 	}
 
