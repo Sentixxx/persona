@@ -501,3 +501,136 @@ func TestEffectiveTreeStateAndArchivedKanbanColumn(t *testing.T) {
 		t.Fatalf("blocked subagent with asking_parent_session_id should attach under parent: %+v", fb.Trees)
 	}
 }
+
+func TestProjectForestLivePrunesDormantChildrenAndCountsActiveOnly(t *testing.T) {
+	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	persisted := []proto.SessionTreeNode{
+		{
+			MachineID: "devbox", SessionID: "root-1",
+			RootMachineID: "devbox", RootSessionID: "root-1",
+			Kind: proto.SessionTreeKindSession, State: proto.SessionTreeStateActive,
+			Title: "Lead", Policy: sessiontree.DefaultRootPolicy(), UpdatedAt: now,
+		},
+		{
+			MachineID: "devbox", SessionID: "child-active",
+			ParentMachineID: "devbox", ParentSessionID: "root-1",
+			RootMachineID: "devbox", RootSessionID: "root-1",
+			Depth: 1, Kind: proto.SessionTreeKindSession, State: proto.SessionTreeStateActive,
+			Title: "Active worker", Policy: sessiontree.DefaultRootPolicy(), UpdatedAt: now,
+		},
+		{
+			MachineID: "devbox", SessionID: "child-done",
+			ParentMachineID: "devbox", ParentSessionID: "root-1",
+			RootMachineID: "devbox", RootSessionID: "root-1",
+			Depth: 1, Kind: proto.SessionTreeKindSession, State: proto.SessionTreeStateCompleted,
+			Title: "Completed worker", Policy: sessiontree.DefaultRootPolicy(), UpdatedAt: now.Add(-time.Hour),
+		},
+		{
+			MachineID: "devbox", SessionID: "child-hibernated",
+			ParentMachineID: "devbox", ParentSessionID: "root-1",
+			RootMachineID: "devbox", RootSessionID: "root-1",
+			Depth: 1, Kind: proto.SessionTreeKindSession, State: proto.SessionTreeStateWaiting,
+			Hibernated: true, Title: "Hibernated worker", Policy: sessiontree.DefaultRootPolicy(), UpdatedAt: now.Add(-2 * time.Hour),
+		},
+		{
+			MachineID: "devbox", SessionID: "child-archived",
+			ParentMachineID: "devbox", ParentSessionID: "root-1",
+			RootMachineID: "devbox", RootSessionID: "root-1",
+			Depth: 1, Kind: proto.SessionTreeKindSession, State: proto.SessionTreeStateArchived,
+			Title: "Archived worker", Policy: sessiontree.DefaultRootPolicy(), UpdatedAt: now.Add(-3 * time.Hour),
+		},
+	}
+	live := []proto.Session{
+		{MachineID: "devbox", SessionID: "root-1", Status: "working", State: "working", Title: "Lead", UpdatedAt: now},
+		{MachineID: "devbox", SessionID: "child-active", Status: "working", State: "working", Title: "Active worker", UpdatedAt: now},
+	}
+
+	// Default ScopeLive prunes dormant children and keeps Rollup.Total active-only.
+	liveResp := sessiontree.ProjectForest(persisted, live, proto.SessionTreeQuery{Scope: sessiontree.ScopeLive})
+	if len(liveResp.Trees) != 1 {
+		t.Fatalf("expected 1 live root, got %d", len(liveResp.Trees))
+	}
+	root := liveResp.Trees[0]
+	if len(root.Children) != 1 || root.Children[0].Node.SessionID != "child-active" {
+		t.Fatalf("expected only child-active under live root, got %+v", root.Children)
+	}
+	if root.Rollup.Total != 2 {
+		t.Fatalf("expected active-only rollup.Total=2 (root + active child), got %d", root.Rollup.Total)
+	}
+	if root.Projection == nil || root.Projection.DormantChildren != 3 {
+		t.Fatalf("expected dormant_children=3, got %+v", root.Projection)
+	}
+
+	// Explicit include_dormant=true restores all dormant children.
+	incTrue := true
+	fullResp := sessiontree.ProjectForest(persisted, live, proto.SessionTreeQuery{
+		Scope:          sessiontree.ScopeLive,
+		IncludeDormant: &incTrue,
+	})
+	if len(fullResp.Trees) != 1 || len(fullResp.Trees[0].Children) != 4 {
+		t.Fatalf("expected all 4 children when include_dormant=true, got %+v", fullResp.Trees)
+	}
+}
+
+func TestProjectSubtreeAndTodoMatchesIncludeDormant(t *testing.T) {
+	now := time.Date(2026, 12, 15, 11, 0, 0, 0, time.UTC)
+	persisted := []proto.SessionTreeNode{
+		{
+			MachineID: "devbox", SessionID: "root-1",
+			RootMachineID: "devbox", RootSessionID: "root-1",
+			Kind: proto.SessionTreeKindProject, State: proto.SessionTreeStateActive,
+			Title: "Project", Policy: sessiontree.DefaultRootPolicy(), UpdatedAt: now,
+		},
+		{
+			MachineID: "devbox", SessionID: "issue-active",
+			ParentMachineID: "devbox", ParentSessionID: "root-1",
+			RootMachineID: "devbox", RootSessionID: "root-1",
+			Depth: 1, Kind: proto.SessionTreeKindIssue, State: proto.SessionTreeStateActive,
+			TodoID: "todo_100", Title: "Active issue", Policy: sessiontree.DefaultRootPolicy(), UpdatedAt: now,
+		},
+		{
+			MachineID: "devbox", SessionID: "issue-done",
+			ParentMachineID: "devbox", ParentSessionID: "root-1",
+			RootMachineID: "devbox", RootSessionID: "root-1",
+			Depth: 1, Kind: proto.SessionTreeKindIssue, State: proto.SessionTreeStateCompleted,
+			TodoID: "todo_100", Title: "Done issue", Policy: sessiontree.DefaultRootPolicy(), UpdatedAt: now.Add(-time.Hour),
+		},
+		{
+			MachineID: "devbox", SessionID: "issue-canceled",
+			ParentMachineID: "devbox", ParentSessionID: "root-1",
+			RootMachineID: "devbox", RootSessionID: "root-1",
+			Depth: 1, Kind: proto.SessionTreeKindIssue, State: proto.SessionTreeStateCanceled,
+			TodoID: "todo_100", Title: "Canceled issue", Policy: sessiontree.DefaultRootPolicy(), UpdatedAt: now.Add(-2 * time.Hour),
+		},
+	}
+	live := []proto.Session{
+		{MachineID: "devbox", SessionID: "issue-active", Status: "working", State: "working", Title: "Active issue", UpdatedAt: now},
+	}
+
+	// Subtree with includeDormant=false prunes dormant children and records dormant_children.
+	subActive, err := sessiontree.ProjectSubtreeWithOptions(persisted, live, sessiontree.NodeKey{MachineID: "devbox", SessionID: "root-1"}, false)
+	if err != nil {
+		t.Fatalf("ProjectSubtreeWithOptions(false): %v", err)
+	}
+	if len(subActive.Children) != 1 || subActive.Children[0].Node.SessionID != "issue-active" {
+		t.Fatalf("expected 1 active child, got %+v", subActive.Children)
+	}
+	if subActive.Projection == nil || subActive.Projection.DormantChildren != 2 {
+		t.Fatalf("expected dormant_children=2, got %+v", subActive.Projection)
+	}
+
+	// TodoMatches with includeDormant=false returns only active match but reports both counts.
+	todoActive := sessiontree.ProjectTodoMatchesWithOptions(persisted, live, "todo_100", false)
+	if len(todoActive.Matches) != 1 || todoActive.Matches[0].Node.SessionID != "issue-active" {
+		t.Fatalf("expected 1 active todo match, got %+v", todoActive.Matches)
+	}
+	if todoActive.ActiveCount != 1 || todoActive.DormantCount != 2 {
+		t.Fatalf("expected active=1 dormant=2, got active=%d dormant=%d", todoActive.ActiveCount, todoActive.DormantCount)
+	}
+
+	// TodoMatches with includeDormant=true returns all 3 matches with the same counts.
+	todoAll := sessiontree.ProjectTodoMatchesWithOptions(persisted, live, "todo_100", true)
+	if len(todoAll.Matches) != 3 || todoAll.ActiveCount != 1 || todoAll.DormantCount != 2 {
+		t.Fatalf("expected 3 total matches (active=1 dormant=2), got %+v", todoAll)
+	}
+}

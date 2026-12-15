@@ -636,5 +636,9 @@
   "personal_due_today": "今日",
   "personal_due_tomorrow": "明日",
   "personal_due_this_week": "今週",
-  "personal_due_later": "後日"
+  "personal_due_later": "後日",
+  "linked_issue_sessions": "関連プロジェクトセッション / イシュー",
+  "show_dormant_sessions": "休止セッションを表示 ({count})",
+  "hide_dormant_sessions": "休止セッションを非表示",
+  "loading_dormant_sessions": "休止セッションを読み込み中…"
 }

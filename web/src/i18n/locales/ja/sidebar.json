@@ -243,5 +243,8 @@
   "style_avatar": "アバター",
   "style_compact": "2 行",
   "style_cards": "状態カード",
-  "style_list": "コンパクトリスト"
+  "style_list": "コンパクトリスト",
+  "live_show_dormant": "休止セッションを表示 ({count})",
+  "live_hide_dormant": "休止セッションを非表示",
+  "live_loading_dormant": "休止セッションを読み込み中…"
 }

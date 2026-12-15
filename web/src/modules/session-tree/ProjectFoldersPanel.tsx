@@ -44,6 +44,15 @@ const tabLabel: Record<Tab, string> = {
   config: "session-tree.project_config",
 };
 
+function isDormantRunState(state?: string): boolean {
+  const s = (state ?? "").trim().toLowerCase();
+  return s === "offline" || s === "done" || s === "completed" || s === "canceled" || s === "archived";
+}
+
+function isDormantProjectRun(run: { active: boolean; released_at?: string; state?: string }): boolean {
+  return !run.active || Boolean(run.released_at) || isDormantRunState(run.state);
+}
+
 function assigneeLabel(issue: ProjectIssue): string {
   switch (issue.assignee_kind) {
     case "master": return t(tabLabel.master);
@@ -75,25 +84,51 @@ export function ProjectFoldersPanel({ onToggleSidebar, onSwitchToSessionTree }: 
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [dormantLoaded, setDormantLoaded] = useState(false);
+  const [dormantLoading, setDormantLoading] = useState(false);
+  const [dormantSessionsOpen, setDormantSessionsOpen] = useState(false);
+  const includeDormantRef = useRef(false);
 
   const workspace = data && "project" in data && data.project.id === projectId ? data : undefined;
   const root = data && "needs_you" in data ? data : undefined;
   const selected = workspace?.issues.find((issue) => issue.id === selectedId);
   const canWrite = data?.can_write === true;
 
-  const load = useCallback(async (pid?: string) => {
+  const load = useCallback(async (pid?: string, includeDormant = includeDormantRef.current) => {
     if (pid !== currentProject.current) return;
     const revision = ++request.current;
     setLoading(true);
     try {
-      const next = pid ? await getProjectFolderWorkspace(pid) : await listProjectFolders();
-      if (revision === request.current) setData(next);
+      const next = pid
+        ? await getProjectFolderWorkspace(pid, { includeDormant })
+        : await listProjectFolders({ includeDormant: false });
+      if (revision === request.current) {
+        setData(next);
+        if (pid && includeDormant) setDormantLoaded(true);
+      }
     } catch (e) {
       if (revision === request.current) setError(e instanceof Error ? e.message : t("session-tree.project_failed"));
     } finally {
       if (revision === request.current) setLoading(false);
     }
   }, []);
+
+  const ensureDormantLoaded = useCallback(async (pid: string) => {
+    if (dormantLoaded) return;
+    includeDormantRef.current = true;
+    setDormantLoading(true);
+    try {
+      const next = await getProjectFolderWorkspace(pid, { includeDormant: true });
+      if (currentProject.current === pid) {
+        setData(next);
+        setDormantLoaded(true);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : t("session-tree.project_failed"));
+    } finally {
+      setDormantLoading(false);
+    }
+  }, [dormantLoaded]);
 
   useEffect(() => {
     void load();
@@ -115,13 +150,16 @@ export function ProjectFoldersPanel({ onToggleSidebar, onSwitchToSessionTree }: 
 
   const visit = (pid?: string, issueId?: string) => {
     currentProject.current = pid;
+    includeDormantRef.current = false;
+    setDormantLoaded(false);
+    setDormantSessionsOpen(false);
     setProjectId(pid);
     setSelectedId(issueId);
     setTab("issues");
     setError("");
     setNewIssue(false);
     setMoving(undefined);
-    void load(pid);
+    void load(pid, false);
   };
 
   const mutate = async (action: () => Promise<void>) => {
@@ -222,10 +260,12 @@ export function ProjectFoldersPanel({ onToggleSidebar, onSwitchToSessionTree }: 
                 ))}
               </div>}
             </section>}
-            {tab === "sessions" && <section className="space-y-2" aria-label={t(tabLabel.sessions)}>
-              {workspace.sessions.length === 0 && <p className="text-sm text-ink-3">{t("session-tree.project_no_sessions")}</p>}
-              {workspace.sessions.map((row) => (
-                <div key={sessionKey(row)} className="flex flex-wrap items-center gap-2 rounded-control border border-line bg-surface p-2">
+            {tab === "sessions" && (() => {
+              const activeSessions = workspace.sessions.filter((row) => !isDormantRunState(row.state));
+              const dormantSessions = workspace.sessions.filter((row) => isDormantRunState(row.state));
+              const dormantSessionCount = workspace.project.dormant_session_count ?? dormantSessions.length;
+              const renderSessionRow = (row: ProjectSessionRow, muted = false) => (
+                <div key={sessionKey(row)} className={cx("flex flex-wrap items-center gap-2 rounded-control border border-line bg-surface p-2", muted && "opacity-75")}>
                   <Button tone="secondary" className="min-w-0 flex-1 justify-start" onClick={() => openSession(row)}>{row.title || t("session-tree.project_agent")}</Button>
                   {row.issue_id ? (
                     <Button tone="secondary" size="sm" onClick={() => {
@@ -243,8 +283,47 @@ export function ProjectFoldersPanel({ onToggleSidebar, onSwitchToSessionTree }: 
                     })}>{t("session-tree.project_promote")}</Button>
                   </>}
                 </div>
-              ))}
-            </section>}
+              );
+              return (
+                <section className="space-y-2" aria-label={t(tabLabel.sessions)}>
+                  {activeSessions.length === 0 && dormantSessionCount === 0 && <p className="text-sm text-ink-3">{t("session-tree.project_no_sessions")}</p>}
+                  {activeSessions.map((row) => renderSessionRow(row))}
+                  {dormantSessionCount > 0 && (
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        data-testid="project-dormant-sessions-toggle"
+                        aria-expanded={dormantSessionsOpen}
+                        disabled={dormantLoading}
+                        onClick={() => {
+                          if (dormantSessionsOpen) {
+                            setDormantSessionsOpen(false);
+                          } else {
+                            setDormantSessionsOpen(true);
+                            void ensureDormantLoaded(workspace.project.id);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 text-xs text-ink-3 hover:text-ink-2 disabled:opacity-60"
+                      >
+                        <Icon name={dormantSessionsOpen ? "chevron" : "chevronRight"} size={11} />
+                        <span>
+                          {dormantLoading
+                            ? t("session-tree.loading_dormant_sessions")
+                            : dormantSessionsOpen
+                              ? t("session-tree.hide_dormant_sessions")
+                              : t("session-tree.show_dormant_sessions", { count: dormantSessionCount })}
+                        </span>
+                      </button>
+                      {dormantSessionsOpen && dormantSessions.length > 0 && (
+                        <div className="mt-2 space-y-2">
+                          {dormantSessions.map((row) => renderSessionRow(row, true))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </section>
+              );
+            })()}
             {tab === "master" && <section className="space-y-2">
               <div className="text-sm font-semibold text-ink">{workspace.project.master_name || t(tabLabel.master)}</div>
               <Button tone="secondary" disabled={busy || !workspace.project.enabled} onClick={() => void mutate(async () => {
@@ -287,6 +366,8 @@ export function ProjectFoldersPanel({ onToggleSidebar, onSwitchToSessionTree }: 
           }
         })} />}
       {selected && workspace && <IssueDetail key={selected.id} issue={selected} workspace={workspace} busy={busy} writable={canWrite} error={error}
+        dormantLoading={dormantLoading}
+        onLoadDormant={() => ensureDormantLoaded(workspace.project.id)}
         onClose={() => { if (!busy) setSelectedId(undefined); }}
         onAssign={(assignment) => mutate(async () => {
           await assignProjectIssue(selected.project_id, selected.id, assignment);
@@ -399,12 +480,14 @@ function NewIssueDialog({ busy, error, onClose, onCreate }: {
   );
 }
 
-function IssueDetail({ issue, workspace, busy, writable, error, onClose, onAssign, onComment, onToggleDone, onDelete }: {
+function IssueDetail({ issue, workspace, busy, writable, error, dormantLoading, onLoadDormant, onClose, onAssign, onComment, onToggleDone, onDelete }: {
   issue: ProjectIssue;
   workspace: ProjectWorkspaceResponse;
   busy: boolean;
   writable: boolean;
   error: string;
+  dormantLoading: boolean;
+  onLoadDormant: () => Promise<void>;
   onClose: () => void;
   onAssign: (assignment: IssueAssignment) => Promise<boolean>;
   onComment: (body: string) => Promise<boolean>;
@@ -414,6 +497,10 @@ function IssueDetail({ issue, workspace, busy, writable, error, onClose, onAssig
   const [instruction, setInstruction] = useState("");
   const assignee = assigneeLabel(issue);
   const [comment, setComment] = useState("");
+  const [dormantRunsOpen, setDormantRunsOpen] = useState(false);
+  const activeRuns = issue.runs.filter((run) => !isDormantProjectRun(run));
+  const dormantRuns = issue.runs.filter((run) => isDormantProjectRun(run));
+  const dormantRunCount = issue.dormant_run_count ?? dormantRuns.length;
   const assign = (assignment: IssueAssignment) => {
     const text = instruction.trim();
     void onAssign(text ? { ...assignment, instruction: text } : assignment).then((ok) => { if (ok) setInstruction(""); });
@@ -475,11 +562,50 @@ function IssueDetail({ issue, workspace, busy, writable, error, onClose, onAssig
             </details>}
           </details>
         )}
-        {issue.runs.length > 0 && <section className="space-y-2">
-          <h3 className="text-sm font-medium text-ink">{t("session-tree.project_runs")}</h3>
-          {issue.runs.map((run) => (
-            <Button key={sessionKey(run)} tone="secondary" size="sm" onClick={() => openSession(run)}>{run.title || t("session-tree.project_agent")}</Button>
-          ))}
+        {(activeRuns.length > 0 || dormantRunCount > 0) && <section className="space-y-2">
+          <h3 className="text-sm font-medium text-ink">
+            {t("session-tree.project_runs")}{activeRuns.length > 0 ? ` (${activeRuns.length})` : ""}
+          </h3>
+          <div className="flex flex-wrap gap-2">
+            {activeRuns.map((run) => (
+              <Button key={sessionKey(run)} tone="secondary" size="sm" onClick={() => openSession(run)}>{run.title || t("session-tree.project_agent")}</Button>
+            ))}
+          </div>
+          {dormantRunCount > 0 && (
+            <div className="pt-1">
+              <button
+                type="button"
+                data-testid="issue-dormant-runs-toggle"
+                aria-expanded={dormantRunsOpen}
+                disabled={dormantLoading}
+                onClick={() => {
+                  if (dormantRunsOpen) {
+                    setDormantRunsOpen(false);
+                  } else {
+                    setDormantRunsOpen(true);
+                    void onLoadDormant();
+                  }
+                }}
+                className="inline-flex items-center gap-1 text-xs text-ink-3 hover:text-ink-2 disabled:opacity-60"
+              >
+                <Icon name={dormantRunsOpen ? "chevron" : "chevronRight"} size={11} />
+                <span>
+                  {dormantLoading
+                    ? t("session-tree.loading_dormant_sessions")
+                    : dormantRunsOpen
+                      ? t("session-tree.hide_dormant_sessions")
+                      : t("session-tree.show_dormant_sessions", { count: dormantRunCount })}
+                </span>
+              </button>
+              {dormantRunsOpen && dormantRuns.length > 0 && (
+                <div className="mt-2 flex flex-wrap gap-2 opacity-75">
+                  {dormantRuns.map((run) => (
+                    <Button key={sessionKey(run)} tone="secondary" size="sm" onClick={() => openSession(run)}>{run.title || t("session-tree.project_agent")}</Button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </section>}
         {issue.comments.length > 0 && <section className="space-y-2">
           <h3 className="text-sm font-medium text-ink">{t("session-tree.project_comments")}</h3>

@@ -636,5 +636,9 @@
   "personal_due_today": "今天",
   "personal_due_tomorrow": "明天",
   "personal_due_this_week": "本周",
-  "personal_due_later": "稍后"
+  "personal_due_later": "稍后",
+  "linked_issue_sessions": "关联项目会话 / Issue",
+  "show_dormant_sessions": "显示已休眠会话 ({count})",
+  "hide_dormant_sessions": "收起已休眠会话",
+  "loading_dormant_sessions": "正在加载已休眠会话…"
 }

@@ -32,12 +32,29 @@ func (c *Component) registerIssueRoutes(k seam.Kernel) {
 	owner(assistantwire.RouteProjectSessionPromote, c.promoteIssueSession)
 }
 
+func parseIncludeDormantParam(raw string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "1", "true":
+		return true, nil
+	case "0", "false":
+		return false, nil
+	default:
+		return false, errIssueInput
+	}
+}
+
 func (c *Component) listIssueWorkspaces(w http.ResponseWriter, r *http.Request) {
+	includeDormant, err := parseIncludeDormantParam(r.URL.Query().Get("include_dormant"))
+	if err != nil {
+		c.writeIssueError(w, err)
+		return
+	}
 	ws, err := c.readIssueWorkspace(r.Context(), true)
 	if err != nil {
 		c.writeIssueError(w, err)
 		return
 	}
+	ws = filterIssueWorkspaceDormant(ws, includeDormant)
 	needs := []projectIssue{}
 	for _, issues := range ws.Issues {
 		for _, issue := range issues {
@@ -54,12 +71,18 @@ func (c *Component) listIssueWorkspaces(w http.ResponseWriter, r *http.Request) 
 }
 
 func (c *Component) getIssueWorkspace(w http.ResponseWriter, r *http.Request) {
+	includeDormant, err := parseIncludeDormantParam(r.URL.Query().Get("include_dormant"))
+	if err != nil {
+		c.writeIssueError(w, err)
+		return
+	}
 	ctx, id := r.Context(), r.PathValue("id")
 	ws, err := c.readIssueWorkspace(ctx, true)
 	if err != nil {
 		c.writeIssueError(w, err)
 		return
 	}
+	ws = filterIssueWorkspaceDormant(ws, includeDormant)
 	folder, ok := ws.folder(id)
 	if !ok {
 		c.writeIssueError(w, db.ErrProjectNotFound)

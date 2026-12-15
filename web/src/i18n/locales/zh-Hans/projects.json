@@ -298,5 +298,7 @@
   "sessions_status_error": "异常",
   "sessions_status_idle": "空闲",
   "sessions_status_history": "已结束",
-  "sessions_todo_linked": "待办"
+  "sessions_todo_linked": "待办",
+  "sessions_show_dormant": "显示已休眠会话 ({count})",
+  "sessions_loading_dormant": "正在加载已休眠会话…"
 }

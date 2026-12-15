@@ -224,6 +224,9 @@ export function ProjectDetailView({
       : { session: EMPTY_TAB, todo: EMPTY_TAB, inbox_item: EMPTY_TAB },
   );
   const [treeViews, setTreeViews] = useState<SessionTreeView[]>([]);
+  const [dormantTreesLoaded, setDormantTreesLoaded] = useState(false);
+  const [dormantTreesLoading, setDormantTreesLoading] = useState(false);
+  const [dormantTreeCount, setDormantTreeCount] = useState(0);
   const [error, setError] = useState("");
   const [movingKey, setMovingKey] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
@@ -258,7 +261,7 @@ export function ProjectDetailView({
         listProjectMembers(projectId, { kind: "inbox_item", limit: 50 }),
         listProjectRules().catch(() => ({ revision: 0, rules: [] as ProjectRule[] })),
         listProjectRuleConflicts().catch(() => [] as ProjectRuleWarning[]),
-        api<SessionTreeListResponse>("/sessions/tree?scope=all&limit=200").catch(() => ({ trees: [] as SessionTreeView[] })),
+        api<SessionTreeListResponse>("/sessions/tree?scope=live&include_dormant=0&limit=200").catch(() => ({ trees: [] as SessionTreeView[], counts: undefined })),
       ]);
       if (mine !== seq.current) return;
       setProject(detail);
@@ -266,6 +269,8 @@ export function ProjectDetailView({
       setAllRules(ruleset.rules);
       setRuleWarnings(conflicts);
       setTreeViews(treeRes.trees ?? []);
+      setDormantTreesLoaded(false);
+      setDormantTreeCount(treeRes.counts?.history ?? 0);
       setTabs({
         session: { items: sessionsPage.assignments, nextCursor: sessionsPage.next_cursor, loaded: true, loadingMore: false },
         todo: { items: todosPage.assignments, nextCursor: todosPage.next_cursor, loaded: true, loadingMore: false },
@@ -280,6 +285,21 @@ export function ProjectDetailView({
   useEffect(() => {
     void load();
   }, [load]);
+
+  const loadDormantTrees = useCallback(async () => {
+    if (dormantTreesLoaded || dormantTreesLoading || initialData) return;
+    setDormantTreesLoading(true);
+    try {
+      const res = await api<SessionTreeListResponse>("/sessions/tree?scope=all&include_dormant=1&limit=200");
+      setTreeViews(res.trees ?? []);
+      setDormantTreesLoaded(true);
+      setDormantTreeCount(res.counts?.history ?? 0);
+    } catch {
+      // Keep already-loaded live trees on transient failure.
+    } finally {
+      setDormantTreesLoading(false);
+    }
+  }, [dormantTreesLoaded, dormantTreesLoading, initialData]);
 
   const loadMore = async (kind: MemberTab) => {
     const state = tabs[kind];
@@ -773,6 +793,10 @@ export function ProjectDetailView({
                       onSuggestion={(row, action) => void handleSuggestion(row, action)}
                       onLoadMore={() => void loadMore("session")}
                       onRefresh={() => void load()}
+                      dormantCount={dormantTreeCount}
+                      dormantLoaded={dormantTreesLoaded}
+                      dormantLoading={dormantTreesLoading}
+                      onLoadDormant={() => void loadDormantTrees()}
                       viewMode={sessionsView}
                       onViewModeChange={setSessionsView}
                     />

@@ -165,6 +165,10 @@ export function ProjectSessionsPanel({
   onSuggestion,
   onLoadMore,
   onRefresh,
+  dormantCount,
+  dormantLoaded,
+  dormantLoading,
+  onLoadDormant,
   viewMode,
   onViewModeChange,
 }: {
@@ -180,6 +184,10 @@ export function ProjectSessionsPanel({
   onSuggestion?: (assignment: ProjectAssignment, action: "confirm" | "dismiss") => void;
   onLoadMore: () => void;
   onRefresh?: () => void;
+  dormantCount?: number;
+  dormantLoaded?: boolean;
+  dormantLoading?: boolean;
+  onLoadDormant?: () => void;
   viewMode?: WorkspaceViewMode;
   onViewModeChange?: (mode: WorkspaceViewMode) => void;
 }) {
@@ -484,6 +492,10 @@ export function ProjectSessionsPanel({
         hasMore={hasMore}
         loadingMore={loadingMore}
         onLoadMore={onLoadMore}
+        dormantCount={dormantCount}
+        dormantLoaded={dormantLoaded}
+        dormantLoading={dormantLoading}
+        onLoadDormant={onLoadDormant}
         onMoveState={(node, nextState) => void handleMoveState(node, nextState)}
         onSpawnChild={(parent, meta) =>
           setSpawnTarget({

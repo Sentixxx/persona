@@ -18,6 +18,7 @@ import {
   type Todo,
   type TodoStatus,
 } from "../../../lib/todos";
+import { linkedAgentStatus } from "../../../lib/todo-detail-template";
 import type { Interaction, StatusMarkState } from "../../../lib/types";
 import { todoUltracode } from "../../../lib/ultracode";
 import { usageLimitLabel } from "../../../lib/usage-limit";
@@ -105,7 +106,9 @@ function agentRowView(todo: Todo, lookup: SessionLookup, interactions: Interacti
   const status = projectedStatus ?? todoStatus(todo, lookup);
   const wait = projectedStatus && todo.primary_wait ? serverWaitReason(todo.primary_wait) : waitOf(todo, status, lookup);
   const urgent = mostUrgentAgent(todo, lookup);
-  const activeCount = (todo.agents ?? []).filter((a) => !a.released_at).length;
+  const activeCount = (todo.agents ?? []).filter(
+    (a) => linkedAgentStatus(a, lookup(a.machine_id, a.session_id), lookup, Boolean(todo.done_at)).active,
+  ).length;
   const view: TodoRowView = { status, dotState: DOT_STATE[projectedStatus ?? shownStatus(todo, status)], age: lastMoved(todo, lookup), activeCount, urgentLine: false, urgentLead: "", urgentText: "", orphaned: false, ultracode: todoUltracode(todo, lookup), wait, supervisorLabel: todoSupervisorLabel(todo, status, lookup) };
   if ((projectedStatus && todo.primary_wait) || todo.wait != null || todo.done_at || !urgent?.session) return view;
   const limit = status === "usage_limit" ? usageLimitLabel(urgent.session) : undefined;

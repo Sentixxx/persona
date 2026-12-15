@@ -354,6 +354,7 @@ type SessionTreeProjection struct {
 	NeedsYou             bool                    `json:"needs_you,omitempty"`
 	HasError             bool                    `json:"has_error,omitempty"`
 	Hibernated           bool                    `json:"hibernated,omitempty"`
+	DormantChildren      int                     `json:"dormant_children,omitempty"`
 	Retrying             bool                    `json:"retrying,omitempty"`
 	EffectiveDirectories []SessionDirectory      `json:"effective_directories,omitempty"`
 	EffectiveDefaultPool string                  `json:"effective_default_pool,omitempty"`
@@ -380,6 +381,7 @@ type SessionTreeQuery struct {
 	Machine        string `json:"machine,omitempty"`
 	Query          string `json:"q,omitempty"`
 	HasDirectories bool   `json:"has_directories,omitempty"`
+	IncludeDormant *bool  `json:"include_dormant,omitempty"`
 	Limit          int    `json:"limit,omitempty"`
 }
 
@@ -435,8 +437,10 @@ type SessionTreeTodoMatch struct {
 // SessionTreeTodoResponse is the wire response for GET /api/v1/sessions/tree?todo_id=<id>.
 // Nodes is preserved for backward compatibility; Matches adds root, ancestors, and projection.
 type SessionTreeTodoResponse struct {
-	Nodes   []SessionTreeNode      `json:"nodes"`
-	Matches []SessionTreeTodoMatch `json:"matches,omitempty"`
+	Nodes        []SessionTreeNode      `json:"nodes"`
+	Matches      []SessionTreeTodoMatch `json:"matches,omitempty"`
+	ActiveCount  int                    `json:"active_count,omitempty"`
+	DormantCount int                    `json:"dormant_count,omitempty"`
 }
 
 // SessionTreeRootRequest registers a root Session node with initial workspace, optional directory group, and policy budgets.

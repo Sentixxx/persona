@@ -252,5 +252,8 @@
   "style_avatar": "Avatar",
   "style_compact": "Two Lines",
   "style_cards": "State Cards",
-  "style_list": "Compact List"
+  "style_list": "Compact List",
+  "live_show_dormant": "Show dormant sessions ({count})",
+  "live_hide_dormant": "Hide dormant sessions",
+  "live_loading_dormant": "Loading dormant sessions…"
 }

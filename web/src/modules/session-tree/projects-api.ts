@@ -43,6 +43,7 @@ export interface ProjectFolderSummary {
   enabled: boolean;
   issue_counts: ProjectIssueCounts;
   session_count: number;
+  dormant_session_count?: number;
   routine_count: number;
 }
 
@@ -85,6 +86,7 @@ export interface ProjectIssue {
   stage?: string;
   needs_you: boolean;
   runs: ProjectIssueRun[];
+  dormant_run_count?: number;
   comments: ProjectIssueComment[];
   created_at: string;
   updated_at: string;
@@ -132,12 +134,17 @@ export interface ProjectWorkspaceResponse {
   generated_at: string;
 }
 
-export function listProjectFolders(): Promise<ProjectsListResponse> {
-  return api<ProjectsListResponse>("/projects/workspaces/list");
+export function listProjectFolders(opts?: { includeDormant?: boolean }): Promise<ProjectsListResponse> {
+  const q = opts?.includeDormant !== undefined ? `?include_dormant=${opts.includeDormant ? "1" : "0"}` : "";
+  return api<ProjectsListResponse>(`/projects/workspaces/list${q}`);
 }
 
-export function getProjectFolderWorkspace(projectId: string): Promise<ProjectWorkspaceResponse> {
-  return api<ProjectWorkspaceResponse>(`/projects/${encodeURIComponent(projectId)}/workspace`);
+export function getProjectFolderWorkspace(
+  projectId: string,
+  opts?: { includeDormant?: boolean },
+): Promise<ProjectWorkspaceResponse> {
+  const q = opts?.includeDormant !== undefined ? `?include_dormant=${opts.includeDormant ? "1" : "0"}` : "";
+  return api<ProjectWorkspaceResponse>(`/projects/${encodeURIComponent(projectId)}/workspace${q}`);
 }
 
 export function createProjectIssue(

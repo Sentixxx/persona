@@ -131,6 +131,7 @@ export interface SessionTreeProjection {
   needs_you?: boolean;
   has_error?: boolean;
   hibernated?: boolean;
+  dormant_children?: number;
   retrying?: boolean;
   effective_directories?: SessionDirectory[];
   effective_default_pool?: string;
@@ -154,6 +155,7 @@ export interface SessionTreeListQuery {
   view?: "active" | "attention" | "trees" | "all";
   machine?: string;
   q?: string;
+  include_dormant?: boolean;
   limit?: number;
 }
 
@@ -202,4 +204,35 @@ export interface SessionTreeTodoMatch {
 export interface SessionTreeTodoResponse {
   nodes?: SessionTreeNode[];
   matches?: SessionTreeTodoMatch[];
+  active_count?: number;
+  dormant_count?: number;
+}
+
+/** Reports whether a session/issue node is dormant (offline/completed/canceled/archived/hibernated without active live work). */
+export function isDormantSessionNode(
+  node: Pick<SessionTreeNode, "kind" | "state" | "hibernated">,
+  projection?: Pick<SessionTreeProjection, "own_status" | "hibernated">,
+): boolean {
+  if (node.kind === "project") return false;
+  if (projection) {
+    if (projection.own_status === "offline") return true;
+    if (
+      projection.hibernated &&
+      projection.own_status !== "working" &&
+      projection.own_status !== "needs_you" &&
+      projection.own_status !== "error" &&
+      projection.own_status !== "unread"
+    ) {
+      return true;
+    }
+  }
+  if (node.state === "completed" || node.state === "canceled" || node.state === "archived") {
+    return true;
+  }
+  return Boolean(node.hibernated);
+}
+
+/** Reports whether a SessionTreeView's own node is dormant. */
+export function isDormantSessionView(tv: Pick<SessionTreeView, "node" | "projection">): boolean {
+  return isDormantSessionNode(tv.node, tv.projection);
 }

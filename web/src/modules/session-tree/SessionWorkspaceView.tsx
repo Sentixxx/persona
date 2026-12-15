@@ -835,6 +835,10 @@ export function SessionWorkspaceView({
   triageSlot,
   hasMore = false,
   loadingMore = false,
+  dormantCount = 0,
+  dormantLoaded = true,
+  dormantLoading = false,
+  onLoadDormant,
   viewMode: viewModeProp,
   onViewModeChange,
   onLoadMore,
@@ -846,6 +850,10 @@ export function SessionWorkspaceView({
   triageSlot?: ReactNode;
   hasMore?: boolean;
   loadingMore?: boolean;
+  dormantCount?: number;
+  dormantLoaded?: boolean;
+  dormantLoading?: boolean;
+  onLoadDormant?: () => void;
   /** Controlled layout, so a host page can widen itself for the board. */
   viewMode?: WorkspaceViewMode;
   onViewModeChange?: (mode: WorkspaceViewMode) => void;
@@ -869,8 +877,17 @@ export function SessionWorkspaceView({
 
   const allFlat = useMemo(() => flattenItems(items), [items]);
   const activeCount = useMemo(() => allFlat.filter((r) => r.active).length, [allFlat]);
-  const historyCount = allFlat.length - activeCount;
-  const effectiveFilter: SessionFilter = filterOverride ?? (activeCount > 0 ? "active" : "all");
+  const localHistoryCount = allFlat.length - activeCount;
+  const historyCount = dormantLoaded ? localHistoryCount : Math.max(localHistoryCount, dormantCount);
+  const effectiveFilter: SessionFilter =
+    filterOverride ?? (activeCount > 0 || (!dormantLoaded && dormantCount > 0) ? "active" : "all");
+
+  const handleFilterChange = (next: SessionFilter) => {
+    setFilterOverride(next);
+    if ((next === "all" || next === "history") && !dormantLoaded) {
+      onLoadDormant?.();
+    }
+  };
 
   const visibleTree = useMemo(
     () => filterTreeItems(items, effectiveFilter, query.trim().toLowerCase()),
@@ -954,10 +971,10 @@ export function SessionWorkspaceView({
           <SegmentedChoice<SessionFilter>
             label={t("projects.sessions_filter_label")}
             value={effectiveFilter}
-            onChange={setFilterOverride}
+            onChange={handleFilterChange}
             options={[
               { id: "active", label: countLabel(t("projects.sessions_filter_active"), activeCount) },
-              { id: "all", label: countLabel(t("projects.sessions_filter_all"), allFlat.length) },
+              { id: "all", label: countLabel(t("projects.sessions_filter_all"), activeCount + historyCount) },
               { id: "history", label: countLabel(t("projects.sessions_filter_history"), historyCount) },
             ]}
           />
@@ -1063,6 +1080,25 @@ export function SessionWorkspaceView({
               />
             ))}
           </div>
+        </div>
+      )}
+
+      {effectiveFilter === "active" && historyCount > 0 && (
+        <div className="border-t border-line px-4 py-2 text-center">
+          <button
+            type="button"
+            data-testid="project-sessions-show-dormant"
+            disabled={dormantLoading}
+            onClick={() => handleFilterChange("all")}
+            className="inline-flex items-center gap-1.5 text-xs text-ink-3 transition-colors hover:text-ink disabled:opacity-60"
+          >
+            <Icon name="history" size={12} />
+            <span>
+              {dormantLoading
+                ? t("projects.sessions_loading_dormant")
+                : t("projects.sessions_show_dormant", { count: historyCount })}
+            </span>
+          </button>
         </div>
       )}
 

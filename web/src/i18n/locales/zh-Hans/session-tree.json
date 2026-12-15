@@ -224,5 +224,9 @@
   "project_retry_assignment": "重试指派",
   "project_role": "角色",
   "project_pool": "执行池",
-  "project_name": "项目名称"
+  "project_name": "项目名称",
+  "show_dormant_sessions": "显示已休眠会话 ({count})",
+  "hide_dormant_sessions": "收起已休眠会话",
+  "loading_dormant_sessions": "正在加载已休眠会话…",
+  "dormant_sessions_heading": "已休眠会话 ({count})"
 }

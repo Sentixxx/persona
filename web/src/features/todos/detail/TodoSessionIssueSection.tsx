@@ -1,6 +1,7 @@
 // Bidirectional link panel inside TodoDetail connecting an Assistant Todo to a SessionTree Issue node.
 // Talks directly to /api/v1/sessions/tree* without importing any feature module (respects Core boundary).
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { t } from "../../../i18n";
 import { api, errorText } from "../../../lib/api";
 import { navigate } from "../../../lib/router";
 import {
@@ -8,10 +9,11 @@ import {
   resolveRootOption,
   type SessionLabelLookupContext,
 } from "../../../lib/session-tree-labels";
-import type {
-  SessionTreeNode,
-  SessionTreeTodoResponse,
-  SessionTreeView,
+import {
+  isDormantSessionNode,
+  type SessionTreeNode,
+  type SessionTreeTodoResponse,
+  type SessionTreeView,
 } from "../../../lib/session-tree-wire";
 import { onHubEvent, refreshTodos, useStore } from "../../../lib/store";
 import { byTime } from "../../../lib/times";
@@ -25,6 +27,7 @@ interface BoundMatch {
   node: SessionTreeNode;
   root: SessionTreeNode;
   routePath: string;
+  dormant: boolean;
 }
 
 const STATE_TEXT: Record<string, string> = {
@@ -50,6 +53,11 @@ export function TodoSessionIssueSection({ todo, open }: { todo: Todo; open: bool
     [sessions, sessionSummaries, machines],
   );
   const [bound, setBound] = useState<BoundMatch[]>([]);
+  const [dormantBound, setDormantBound] = useState<BoundMatch[]>([]);
+  const [dormantCount, setDormantCount] = useState(0);
+  const [dormantOpen, setDormantOpen] = useState(false);
+  const [dormantLoaded, setDormantLoaded] = useState(false);
+  const [dormantLoading, setDormantLoading] = useState(false);
   const [roots, setRoots] = useState<SessionTreeView[]>([]);
   const [rootsLoaded, setRootsLoaded] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -59,43 +67,83 @@ export function TodoSessionIssueSection({ todo, open }: { todo: Todo; open: bool
   const [allowWrite, setAllowWrite] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  const loadBound = useCallback(async () => {
+  const parseMatches = useCallback((res: SessionTreeTodoResponse): BoundMatch[] => {
+    const matches = res.matches ?? [];
+    if (matches.length > 0) {
+      return matches.map((m) => {
+        const chain = m.ancestors && m.ancestors.length > 0 ? m.ancestors : [m.node];
+        return {
+          node: m.node,
+          root: m.root,
+          routePath: `/session-tree/${chain.map(encodeSeg).join("/")}`,
+          dormant: isDormantSessionNode(m.node, m.projection),
+        };
+      });
+    }
+    if (res.nodes && res.nodes.length > 0) {
+      return res.nodes.map((n) => ({
+        node: n,
+        root: n,
+        routePath: `/session-tree/${encodeSeg(n)}`,
+        dormant: isDormantSessionNode(n),
+      }));
+    }
+    return [];
+  }, []);
+
+  const loadBound = useCallback(async (includeDormant = false) => {
     try {
-      const res = await api<SessionTreeTodoResponse>(`/sessions/tree?todo_id=${encodeURIComponent(todo.id)}`);
-      const matches = res.matches ?? [];
-      if (matches.length > 0) {
-        setBound(
-          matches.map((m) => {
-            const chain = m.ancestors && m.ancestors.length > 0 ? m.ancestors : [m.node];
-            return {
-              node: m.node,
-              root: m.root,
-              routePath: `/session-tree/${chain.map(encodeSeg).join("/")}`,
-            };
-          }),
-        );
-      } else if (res.nodes && res.nodes.length > 0) {
-        // Legacy fallback when an older server returns nodes without matches.
-        setBound(
-          res.nodes.map((n) => ({
-            node: n,
-            root: n,
-            routePath: `/session-tree/${encodeSeg(n)}`,
-          })),
-        );
+      const res = await api<SessionTreeTodoResponse>(
+        `/sessions/tree?todo_id=${encodeURIComponent(todo.id)}&include_dormant=${includeDormant ? "1" : "0"}`,
+      );
+      const all = parseMatches(res);
+      const active = all.filter((m) => !m.dormant);
+      const dormant = all.filter((m) => m.dormant);
+      setBound(active);
+      if (includeDormant) {
+        setDormantBound(dormant);
+        setDormantCount(res.dormant_count ?? dormant.length);
+        setDormantLoaded(true);
+      } else if (res.dormant_count !== undefined) {
+        setDormantCount(res.dormant_count);
       } else {
-        setBound([]);
+        // Older hub fallback: server returned all matches regardless of include_dormant=0.
+        setDormantBound(dormant);
+        setDormantCount(dormant.length);
+        setDormantLoaded(true);
       }
     } catch {
       setBound([]);
+      if (includeDormant) {
+        setDormantBound([]);
+      }
+      setDormantCount(0);
     } finally {
       setLoaded(true);
     }
-  }, [todo.id]);
+  }, [todo.id, parseMatches]);
+
+  const handleToggleDormant = useCallback(async () => {
+    if (dormantOpen) {
+      setDormantOpen(false);
+      return;
+    }
+    if (dormantLoaded) {
+      setDormantOpen(true);
+      return;
+    }
+    setDormantLoading(true);
+    try {
+      await loadBound(true);
+      setDormantOpen(true);
+    } finally {
+      setDormantLoading(false);
+    }
+  }, [dormantOpen, dormantLoaded, loadBound]);
 
   const loadRoots = useCallback(async () => {
     try {
-      const res = await api<{ trees?: SessionTreeView[] }>("/sessions/tree?scope=trees&limit=50");
+      const res = await api<{ trees?: SessionTreeView[] }>("/sessions/tree?scope=trees&include_dormant=0&limit=50");
       setRoots(res.trees ?? []);
     } catch {
       setRoots([]);
@@ -107,9 +155,13 @@ export function TodoSessionIssueSection({ todo, open }: { todo: Todo; open: bool
   useEffect(() => {
     setPickerOpen(false);
     setWorkPath("");
-    void loadBound();
+    setDormantOpen(false);
+    setDormantLoaded(false);
+    setDormantBound([]);
+    setDormantCount(0);
+    void loadBound(false);
     const off = onHubEvent("session_tree", () => {
-      void loadBound();
+      void loadBound(false);
     });
     return off;
   }, [todo.id, loadBound]);
@@ -207,15 +259,56 @@ export function TodoSessionIssueSection({ todo, open }: { todo: Todo; open: bool
     }
   };
 
-  if (!loaded || (bound.length === 0 && !open)) {
+  if (!loaded || (bound.length === 0 && dormantCount === 0 && !open)) {
     return null;
   }
+
+  const renderBoundRow = (m: BoundMatch) => (
+    <div
+      key={`${m.node.machine_id}/${m.node.session_id}`}
+      className={cx(
+        "flex flex-wrap items-center justify-between gap-2 rounded-control border border-line bg-surface px-3 py-2.5 text-[12.5px]",
+        m.dormant && "opacity-75",
+      )}
+    >
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Icon name="workflow" size={13} className="shrink-0 text-accent" />
+          <span className="truncate font-semibold text-ink">{resolveNodeDisplayTitle(m.node, lookupCtx)}</span>
+          <span className="rounded bg-field px-1.5 py-0.5 text-[10.5px] text-ink-2">
+            {STATE_TEXT[m.node.state] ?? m.node.state}
+          </span>
+          {m.root.session_id !== m.node.session_id && (
+            <span className="truncate text-[11px] text-ink-3">
+              所属：{resolveNodeDisplayTitle(m.root, lookupCtx)}
+            </span>
+          )}
+        </div>
+        <div className="mt-0.5 truncate font-mono text-[11px] text-ink-3">
+          {m.node.machine_id} · {m.node.workspace.path || "无目录对话"}
+        </div>
+      </div>
+      <div className="flex shrink-0 items-center gap-1.5">
+        <Button size="sm" tone="secondary" onClick={() => navigate(m.routePath)}>
+          打开 Issue 看板
+        </Button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void handleUnbind(m.node)}
+          className="px-1.5 text-[11.5px] text-ink-3 hover:text-red"
+        >
+          解绑
+        </button>
+      </div>
+    </div>
+  );
 
   return (
     <div className="mt-5" data-testid="todo-session-issue-section">
       <div className="mb-2 flex items-center justify-between gap-2">
         <span className="text-[11.5px] font-medium tracking-[0.04em] text-ink-3">
-          关联项目会话 / Issue{bound.length > 0 ? ` (${bound.length})` : ""}
+          {t("todos.linked_issue_sessions")}{bound.length > 0 ? ` (${bound.length})` : ""}
         </span>
         {open && !pickerOpen && (
           <button
@@ -233,43 +326,38 @@ export function TodoSessionIssueSection({ todo, open }: { todo: Todo; open: bool
 
       {bound.length > 0 && (
         <div className="space-y-2">
-          {bound.map((m) => (
-            <div
-              key={`${m.node.machine_id}/${m.node.session_id}`}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-line bg-surface px-3 py-2.5 text-[12.5px]"
-            >
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Icon name="workflow" size={13} className="shrink-0 text-accent" />
-                  <span className="truncate font-semibold text-ink">{resolveNodeDisplayTitle(m.node, lookupCtx)}</span>
-                  <span className="rounded bg-field px-1.5 py-0.5 text-[10.5px] text-ink-2">
-                    {STATE_TEXT[m.node.state] ?? m.node.state}
-                  </span>
-                  {m.root.session_id !== m.node.session_id && (
-                    <span className="truncate text-[11px] text-ink-3">
-                      所属：{resolveNodeDisplayTitle(m.root, lookupCtx)}
-                    </span>
-                  )}
-                </div>
-                <div className="mt-0.5 truncate font-mono text-[11px] text-ink-3">
-                  {m.node.machine_id} · {m.node.workspace.path || "无目录对话"}
-                </div>
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                <Button size="sm" tone="secondary" onClick={() => navigate(m.routePath)}>
-                  打开 Issue 看板
-                </Button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleUnbind(m.node)}
-                  className="px-1.5 text-[11.5px] text-ink-3 hover:text-red"
-                >
-                  解绑
-                </button>
-              </div>
+          {bound.map(renderBoundRow)}
+        </div>
+      )}
+
+      {dormantCount > 0 && (
+        <div className="mt-2">
+          <button
+            type="button"
+            data-testid="todo-dormant-sessions-toggle"
+            aria-expanded={dormantOpen}
+            disabled={dormantLoading}
+            onClick={() => void handleToggleDormant()}
+            className="inline-flex items-center gap-1 text-[12px] text-ink-3 transition-colors hover:text-ink-2 disabled:opacity-60"
+          >
+            <Icon
+              name={dormantOpen ? "chevron" : "chevronRight"}
+              size={11}
+              className="shrink-0"
+            />
+            <span>
+              {dormantLoading
+                ? t("todos.loading_dormant_sessions")
+                : dormantOpen
+                  ? t("todos.hide_dormant_sessions")
+                  : t("todos.show_dormant_sessions", { count: dormantCount })}
+            </span>
+          </button>
+          {dormantOpen && dormantBound.length > 0 && (
+            <div className="mt-2 space-y-2" data-testid="todo-dormant-sessions-list">
+              {dormantBound.map(renderBoundRow)}
             </div>
-          ))}
+          )}
         </div>
       )}
 

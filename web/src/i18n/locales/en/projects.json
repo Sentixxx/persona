@@ -302,5 +302,7 @@
   "sessions_status_error": "Error",
   "sessions_status_idle": "Idle",
   "sessions_status_history": "Ended",
-  "sessions_todo_linked": "To-do"
+  "sessions_todo_linked": "To-do",
+  "sessions_show_dormant": "Show dormant sessions ({count})",
+  "sessions_loading_dormant": "Loading dormant sessions…"
 }

@@ -179,7 +179,7 @@ export interface AssistantSessionAdapter {
   readonly label: string;
   listTrees(): Promise<SessionTreeView[]>;
   listProjectedTrees?(query?: SessionTreeListQuery): Promise<SessionTreeListResponse>;
-  getTree(machineId: string, sessionId: string): Promise<SessionTreeView>;
+  getTree(machineId: string, sessionId: string, opts?: { includeDormant?: boolean }): Promise<SessionTreeView>;
   listPools?(): Promise<ExecutionPoolSummary[]>;
   registerRoot(req: SessionTreeRootRequest): Promise<SessionTreeNode>;
   spawnChild(req: SessionTreeSpawnRequest): Promise<SessionTreeNode>;
@@ -424,13 +424,15 @@ export function createHubSessionTreeAdapter(): AssistantSessionAdapter {
       if (query?.view) q.set("view", query.view);
       if (query?.machine && query.machine !== "all") q.set("machine", query.machine);
       if (query?.q?.trim()) q.set("q", query.q.trim());
+      if (query?.include_dormant !== undefined) q.set("include_dormant", query.include_dormant ? "1" : "0");
       if (query?.limit && query.limit > 0) q.set("limit", String(query.limit));
       const suffix = q.toString() ? `?${q.toString()}` : "";
       const res = await api<{ trees?: SessionTreeView[]; counts?: SessionTreeListCounts }>(`/sessions/tree${suffix}`);
       return { trees: res.trees ?? [], counts: res.counts };
     },
-    async getTree(machineId, sessionId) {
+    async getTree(machineId, sessionId, opts) {
       const q = new URLSearchParams({ machine_id: machineId, session_id: sessionId });
+      if (opts?.includeDormant !== undefined) q.set("include_dormant", opts.includeDormant ? "1" : "0");
       return api<SessionTreeView>(`/sessions/tree?${q.toString()}`);
     },
     async listPools() {

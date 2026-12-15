@@ -203,4 +203,65 @@ describe("TodoSessionIssueSection picker rendering", () => {
       "未命名会话 (019f5fa1) · local",
     ]);
   });
+
+  it("loads only active linked sessions by default, keeps active-only count, and lazy-loads dormant sessions on expand", async () => {
+    const activeNode = makeView(
+      { session_id: "issue-active", state: "active", title: "Active issue session" },
+      { own_status: "working", status: "working", bucket: "running", sort_rank: 2, title: "Active issue session" },
+    );
+    const dormantNode = makeView(
+      { session_id: "issue-done", state: "completed", title: "Finished issue session" },
+      { own_status: "offline", status: "offline", bucket: "history", sort_rank: 5, title: "Finished issue session" },
+    );
+
+    apiMock.mockImplementation((path: string) => {
+      if (path === "/sessions/tree?todo_id=td-lazy&include_dormant=0") {
+        return Promise.resolve({
+          matches: [{ node: activeNode.node, root: activeNode.node, projection: activeNode.projection }],
+          active_count: 1,
+          dormant_count: 1,
+        });
+      }
+      if (path === "/sessions/tree?todo_id=td-lazy&include_dormant=1") {
+        return Promise.resolve({
+          matches: [
+            { node: activeNode.node, root: activeNode.node, projection: activeNode.projection },
+            { node: dormantNode.node, root: dormantNode.node, projection: dormantNode.projection },
+          ],
+          active_count: 1,
+          dormant_count: 1,
+        });
+      }
+      return Promise.resolve({ matches: [] });
+    });
+
+    const todo: Todo = {
+      id: "td-lazy",
+      title: "Lazy dormant test",
+      created_at: "2026-12-10T00:00:00Z",
+      updated_at: "2026-12-10T00:00:00Z",
+    } as Todo;
+
+    await act(async () => {
+      root.render(<TodoSessionIssueSection todo={todo} open={true} />);
+    });
+    await flush();
+
+    // Initial load requests include_dormant=0 and renders only active session with active-only count (1).
+    expect(apiMock.mock.calls.map((c) => c[0])).toContain("/sessions/tree?todo_id=td-lazy&include_dormant=0");
+    expect(host.textContent).toContain("(1)");
+    expect(host.textContent).toContain("Active issue session");
+    expect(host.textContent).not.toContain("Finished issue session");
+
+    // Clicking the dormant toggle lazy-loads include_dormant=1 and reveals the dormant session.
+    const toggle = host.querySelector<HTMLButtonElement>('[data-testid="todo-dormant-sessions-toggle"]');
+    expect(toggle).not.toBeNull();
+    await act(async () => {
+      toggle!.click();
+    });
+    await flush();
+
+    expect(apiMock.mock.calls.map((c) => c[0])).toContain("/sessions/tree?todo_id=td-lazy&include_dormant=1");
+    expect(host.querySelector('[data-testid="todo-dormant-sessions-list"]')?.textContent).toContain("Finished issue session");
+  });
 });

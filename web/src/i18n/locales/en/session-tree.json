@@ -224,5 +224,9 @@
   "project_retry_assignment": "Retry assignment",
   "project_role": "Role",
   "project_pool": "Execution pool",
-  "project_name": "Project name"
+  "project_name": "Project name",
+  "show_dormant_sessions": "Show dormant sessions ({count})",
+  "hide_dormant_sessions": "Hide dormant sessions",
+  "loading_dormant_sessions": "Loading dormant sessions…",
+  "dormant_sessions_heading": "Dormant sessions ({count})"
 }

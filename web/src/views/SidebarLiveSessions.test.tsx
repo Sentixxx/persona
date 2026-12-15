@@ -650,4 +650,67 @@ describe("SidebarLiveSessions thin projection renderer", () => {
     });
     expect(navigateMock).toHaveBeenCalledWith({ name: "agent-archives" });
   });
+
+  it("counts only active descendants and lazy-loads dormant children and dormant roots on click", async () => {
+    const activeChild = makeProjectedRoot("child-active", "running", undefined, { title: "Active worker", status: "working", ownStatus: "working" });
+    const dormantChild = makeProjectedRoot("child-done", "idle", undefined, { title: "Completed worker", status: "offline", ownStatus: "offline" });
+    dormantChild.node.state = "completed";
+    dormantChild.projection!.live = false;
+    dormantChild.projection!.bucket = "history" as never;
+
+    const lead = makeProjectedRoot("lead-1", "running", [activeChild], { title: "Lead session", status: "working", ownStatus: "working", autoExpand: true });
+    lead.projection!.dormant_children = 1;
+
+    const dormantRoot = makeProjectedRoot("old-root", "idle", undefined, { title: "Old dormant root", status: "offline", ownStatus: "offline" });
+    dormantRoot.node.state = "completed";
+    dormantRoot.projection!.live = false;
+    dormantRoot.projection!.bucket = "history" as never;
+
+    apiMock.mockImplementation((path: string) => {
+      if (path === "/sessions/tree?scope=live&limit=200") {
+        return Promise.resolve({
+          trees: [lead],
+          counts: { total: 2, active: 1, running: 1, attention: 0, needs_you: 0, unread: 0, trees: 1, history: 1 },
+        });
+      }
+      if (path === "/sessions/tree?machine_id=devbox&session_id=lead-1&include_dormant=1") {
+        return Promise.resolve({
+          ...lead,
+          children: [activeChild, dormantChild],
+        });
+      }
+      if (path === "/sessions/tree?scope=all&include_dormant=1&limit=200") {
+        return Promise.resolve({
+          trees: [lead, dormantRoot],
+          counts: { total: 2, active: 1, running: 1, attention: 0, needs_you: 0, unread: 0, trees: 1, history: 1 },
+        });
+      }
+      return Promise.reject(new Error(`unexpected ${path}`));
+    });
+
+    await renderSidebar();
+    await act(async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); });
+
+    // Active child count pill shows 1 (excludes dormant child), and dormant child is not rendered yet.
+    const leadToggle = host!.querySelector<HTMLButtonElement>('[data-live-tree-node="devbox/lead-1"] button[data-live-tree-toggle]');
+    expect(leadToggle?.textContent?.trim()).toBe("1");
+    expect(host!.textContent).not.toContain("Completed worker");
+    expect(host!.textContent).not.toContain("Old dormant root");
+
+    // Click node-level dormant toggle -> lazy-loads dormant child.
+    const nodeDormantBtn = host!.querySelector<HTMLButtonElement>('[data-live-tree-dormant-toggle="devbox/lead-1"]');
+    expect(nodeDormantBtn).not.toBeNull();
+    await act(async () => nodeDormantBtn!.click());
+    await act(async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); });
+    expect(apiMock).toHaveBeenCalledWith("/sessions/tree?machine_id=devbox&session_id=lead-1&include_dormant=1");
+    expect(host!.querySelector('[data-live-tree-dormant-list="devbox/lead-1"]')?.textContent).toContain("Completed worker");
+
+    // Click root-level dormant toggle -> lazy-loads dormant root without polluting active count.
+    const rootDormantBtn = host!.querySelector<HTMLButtonElement>('[data-testid="sidebar-dormant-roots-toggle"]');
+    expect(rootDormantBtn).not.toBeNull();
+    await act(async () => rootDormantBtn!.click());
+    await act(async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); });
+    expect(apiMock).toHaveBeenCalledWith("/sessions/tree?scope=all&include_dormant=1&limit=200");
+    expect(host!.querySelector('[data-testid="sidebar-dormant-roots-list"]')?.textContent).toContain("Old dormant root");
+  });
 });

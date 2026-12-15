@@ -298,5 +298,7 @@
   "sessions_status_error": "エラー",
   "sessions_status_idle": "待機",
   "sessions_status_history": "終了",
-  "sessions_todo_linked": "ToDo"
+  "sessions_todo_linked": "ToDo",
+  "sessions_show_dormant": "休止セッションを表示 ({count})",
+  "sessions_loading_dormant": "休止セッションを読み込み中…"
 }

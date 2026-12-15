@@ -183,9 +183,10 @@ func (c *issueCounts) add(status string) {
 
 type projectFolder struct {
 	routedProjectView
-	IsGeneral    bool        `json:"is_general,omitempty"`
-	IssueCounts  issueCounts `json:"issue_counts"`
-	SessionCount int         `json:"session_count"`
+	IsGeneral           bool        `json:"is_general,omitempty"`
+	IssueCounts         issueCounts `json:"issue_counts"`
+	SessionCount        int         `json:"session_count"`
+	DormantSessionCount int         `json:"dormant_session_count,omitempty"`
 }
 
 type projectIssue struct {
@@ -207,6 +208,7 @@ type projectIssue struct {
 	Stage            string         `json:"stage,omitempty"`
 	NeedsYou         bool           `json:"needs_you"`
 	Runs             []issueRun     `json:"runs"`
+	DormantRunCount  int            `json:"dormant_run_count,omitempty"`
 	Comments         []issueComment `json:"comments"`
 	CreatedAt        time.Time      `json:"created_at"`
 	UpdatedAt        time.Time      `json:"updated_at"`
@@ -303,6 +305,66 @@ func (c *Component) issueView(ctx context.Context, t IssueTodo, rec projectIssue
 	for i, run := range out.Runs {
 		if session, ok := c.host.Session(ctx, run.MachineID, run.SessionID); ok {
 			out.Runs[i].State = session.FoldedState()
+		}
+	}
+	return out
+}
+
+func isDormantSessionState(state string) bool {
+	switch strings.ToLower(strings.TrimSpace(state)) {
+	case "offline", "done", "completed", "canceled", "archived":
+		return true
+	}
+	return false
+}
+
+func isDormantIssueRun(run issueRun) bool {
+	return !run.Active || run.ReleasedAt != nil || isDormantSessionState(run.State)
+}
+
+func filterIssueWorkspaceDormant(ws issueWorkspace, includeDormant bool) issueWorkspace {
+	out := ws
+	out.Projects = slices.Clone(ws.Projects)
+	out.Issues = make(map[string][]projectIssue, len(ws.Issues))
+	out.Sessions = make(map[string][]issueSession, len(ws.Sessions))
+	for pid, issues := range ws.Issues {
+		filteredIssues := make([]projectIssue, len(issues))
+		for i, iv := range issues {
+			dormantRuns := 0
+			activeRuns := make([]issueRun, 0, len(iv.Runs))
+			for _, run := range iv.Runs {
+				if isDormantIssueRun(run) {
+					dormantRuns++
+				} else {
+					activeRuns = append(activeRuns, run)
+				}
+			}
+			iv.DormantRunCount = dormantRuns
+			if !includeDormant {
+				iv.Runs = activeRuns
+			}
+			filteredIssues[i] = iv
+		}
+		out.Issues[pid] = filteredIssues
+	}
+	for i := range out.Projects {
+		pid := out.Projects[i].ID
+		rows := ws.Sessions[pid]
+		activeRows := make([]issueSession, 0, len(rows))
+		dormantSessions := 0
+		for _, row := range rows {
+			if isDormantSessionState(row.State) {
+				dormantSessions++
+			} else {
+				activeRows = append(activeRows, row)
+			}
+		}
+		out.Projects[i].DormantSessionCount = dormantSessions
+		if !includeDormant {
+			out.Sessions[pid] = activeRows
+			out.Projects[i].SessionCount = len(activeRows)
+		} else {
+			out.Sessions[pid] = rows
 		}
 	}
 	return out

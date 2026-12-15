@@ -676,6 +676,97 @@ func compareProjectedViews(a, b proto.SessionTreeView) int {
 	return cmp.Compare(a.Node.SessionID, b.Node.SessionID)
 }
 
+// IsDormantNode reports whether a projected session or issue node is dormant
+// (offline, completed, canceled, archived, or hibernated without active live work).
+// Project folder nodes are containers and are never treated as dormant leaves.
+func IsDormantNode(n proto.SessionTreeNode, proj *proto.SessionTreeProjection) bool {
+	if n.Kind == proto.SessionTreeKindProject || IsProjectSessionID(n.SessionID) {
+		return false
+	}
+	if proj != nil {
+		if proj.OwnStatus == proto.SessionStatusOffline {
+			return true
+		}
+		if proj.Hibernated &&
+			proj.OwnStatus != proto.SessionStatusWorking &&
+			proj.OwnStatus != proto.SessionStatusNeedsYou &&
+			proj.OwnStatus != proto.SessionStatusError &&
+			proj.OwnStatus != proto.SessionStatusUnread {
+			return true
+		}
+	}
+	switch n.State {
+	case proto.SessionTreeStateCompleted, proto.SessionTreeStateCanceled, proto.SessionTreeStateArchived:
+		return true
+	}
+	return n.Hibernated
+}
+
+func ownProjectedRollup(n proto.SessionTreeNode, ownStatus proto.SessionProjectionStatus) proto.SessionTreeRollup {
+	rollup := nodeRollup(n)
+	switch ownStatus {
+	case proto.SessionStatusWorking:
+		rollup.Working = 1
+	case proto.SessionStatusUnread:
+		rollup.Unread = 1
+	case proto.SessionStatusError:
+		rollup.Error = 1
+		rollup.Attention = 1
+	case proto.SessionStatusNeedsYou:
+		rollup.Attention = 1
+	case proto.SessionStatusIdle:
+		rollup.Idle = 1
+	case proto.SessionStatusOffline:
+		rollup.Offline = 1
+	}
+	return rollup
+}
+
+func countSubtreeNodes(v proto.SessionTreeView) int {
+	total := 1
+	for _, ch := range v.Children {
+		total += countSubtreeNodes(ch)
+	}
+	return total
+}
+
+// pruneDormantSubtree removes entirely dormant subtrees from v.Children, records the count of
+// dormant descendants on v.Projection.DormantChildren, and recomputes v.Rollup from kept nodes only.
+// The boolean return reports whether v itself has active work (self or any descendant).
+func pruneDormantSubtree(v proto.SessionTreeView) (proto.SessionTreeView, bool) {
+	kept := make([]proto.SessionTreeView, 0, len(v.Children))
+	dormantDescendants := 0
+	for _, ch := range v.Children {
+		prunedChild, keepChild := pruneDormantSubtree(ch)
+		if keepChild {
+			kept = append(kept, prunedChild)
+			if prunedChild.Projection != nil {
+				dormantDescendants += prunedChild.Projection.DormantChildren
+			}
+		} else {
+			dormantDescendants += countSubtreeNodes(ch)
+		}
+	}
+	out := v
+	if len(kept) > 0 {
+		out.Children = kept
+	} else {
+		out.Children = nil
+	}
+	if out.Projection != nil {
+		projCopy := *out.Projection
+		projCopy.DormantChildren = dormantDescendants
+		out.Projection = &projCopy
+		rollup := ownProjectedRollup(out.Node, projCopy.OwnStatus)
+		for _, ch := range kept {
+			rollup = mergeProjectedRollup(rollup, ch.Rollup)
+		}
+		out.Rollup = rollup
+	}
+	keepSelf := !IsDormantNode(out.Node, out.Projection) || len(kept) > 0
+	return out, keepSelf
+}
+
 func buildProjectedSubtree(mf mergedForest, target NodeKey) (proto.SessionTreeView, bool) {
 	if _, ok := mf.byKey[target]; !ok {
 		return proto.SessionTreeView{}, false
@@ -712,22 +803,7 @@ func buildProjectedSubtree(mf mergedForest, target NodeKey) (proto.SessionTreeVi
 		effStatus := ownStatus
 		sortAt := bestSortTime(n, ls)
 
-		rollup := nodeRollup(n)
-		switch ownStatus {
-		case proto.SessionStatusWorking:
-			rollup.Working = 1
-		case proto.SessionStatusUnread:
-			rollup.Unread = 1
-		case proto.SessionStatusError:
-			rollup.Error = 1
-			rollup.Attention = 1
-		case proto.SessionStatusNeedsYou:
-			rollup.Attention = 1
-		case proto.SessionStatusIdle:
-			rollup.Idle = 1
-		case proto.SessionStatusOffline:
-			rollup.Offline = 1
-		}
+		rollup := ownProjectedRollup(n, ownStatus)
 
 		rawKids := mf.childrenByParent[k]
 		var kids []proto.SessionTreeView
@@ -910,6 +986,13 @@ func matchesQuery(v proto.SessionTreeView, qLower string) bool {
 // ProjectSubtree builds the server-projected SessionTreeView rooted at target from persisted + live sessions,
 // including the full root-to-target ancestor breadcrumb chain in view.Ancestors.
 func ProjectSubtree(persisted []proto.SessionTreeNode, live []proto.Session, target NodeKey, memberships ...map[NodeKey]proto.SessionTreeProject) (proto.SessionTreeView, error) {
+	return ProjectSubtreeWithOptions(persisted, live, target, true, memberships...)
+}
+
+// ProjectSubtreeWithOptions builds the server-projected SessionTreeView rooted at target.
+// When includeDormant is false, entirely dormant child subtrees are pruned while keeping
+// the target root node itself and recording the hidden count in projection.dormant_children.
+func ProjectSubtreeWithOptions(persisted []proto.SessionTreeNode, live []proto.Session, target NodeKey, includeDormant bool, memberships ...map[NodeKey]proto.SessionTreeProject) (proto.SessionTreeView, error) {
 	mf := assembleMergedForest(persisted, live)
 	if key, ok := mf.projectHandles[target]; ok {
 		target = key
@@ -921,6 +1004,9 @@ func ProjectSubtree(persisted []proto.SessionTreeNode, live []proto.Session, tar
 	if !ok {
 		return proto.SessionTreeView{}, ErrNodeNotFound
 	}
+	if !includeDormant {
+		v, _ = pruneDormantSubtree(v)
+	}
 	v.Ancestors = ancestorChain(mf, target)
 	return v, nil
 }
@@ -928,6 +1014,13 @@ func ProjectSubtree(persisted []proto.SessionTreeNode, live []proto.Session, tar
 // ProjectTodoMatches returns all SessionTree nodes bound to todoID together with their root,
 // ancestor breadcrumb chain, and server-computed projection.
 func ProjectTodoMatches(persisted []proto.SessionTreeNode, live []proto.Session, todoID string, memberships ...map[NodeKey]proto.SessionTreeProject) proto.SessionTreeTodoResponse {
+	return ProjectTodoMatchesWithOptions(persisted, live, todoID, true, memberships...)
+}
+
+// ProjectTodoMatchesWithOptions returns SessionTree nodes bound to todoID.
+// ActiveCount and DormantCount always reflect the full set of bound nodes; when includeDormant
+// is false, dormant nodes are omitted from Nodes and Matches so initial loads stay compact.
+func ProjectTodoMatchesWithOptions(persisted []proto.SessionTreeNode, live []proto.Session, todoID string, includeDormant bool, memberships ...map[NodeKey]proto.SessionTreeProject) proto.SessionTreeTodoResponse {
 	tid := strings.TrimSpace(todoID)
 	mf := assembleMergedForest(persisted, live)
 	if len(memberships) > 0 {
@@ -954,10 +1047,21 @@ func ProjectTodoMatches(persisted []proto.SessionTreeNode, live []proto.Session,
 		}
 		return cmp.Compare(na.SessionID, nb.SessionID)
 	})
+	activeCount := 0
+	dormantCount := 0
 	for _, k := range keys {
 		v, ok := buildProjectedSubtree(mf, k)
 		if !ok {
 			continue
+		}
+		dormant := IsDormantNode(v.Node, v.Projection)
+		if dormant {
+			dormantCount++
+			if !includeDormant {
+				continue
+			}
+		} else {
+			activeCount++
 		}
 		anc := ancestorChain(mf, k)
 		root := v.Node
@@ -973,8 +1077,10 @@ func ProjectTodoMatches(persisted []proto.SessionTreeNode, live []proto.Session,
 		})
 	}
 	return proto.SessionTreeTodoResponse{
-		Nodes:   nodes,
-		Matches: matches,
+		Nodes:        nodes,
+		Matches:      matches,
+		ActiveCount:  activeCount,
+		DormantCount: dormantCount,
 	}
 }
 
@@ -1048,6 +1154,11 @@ func ProjectForestWithHiddenRoot(persisted []proto.SessionTreeNode, live []proto
 		}
 	}
 
+	includeDormant := scope != ScopeLive
+	if opts.IncludeDormant != nil {
+		includeDormant = *opts.IncludeDormant
+	}
+
 	filtered := make([]proto.SessionTreeView, 0, len(allRoots))
 	for _, v := range allRoots {
 		p := v.Projection
@@ -1073,6 +1184,13 @@ func ProjectForestWithHiddenRoot(persisted []proto.SessionTreeNode, live []proto
 		}
 		if qLower != "" && !matchesQuery(v, qLower) {
 			continue
+		}
+		if !includeDormant {
+			pruned, keep := pruneDormantSubtree(v)
+			if !keep {
+				continue
+			}
+			v = pruned
 		}
 		filtered = append(filtered, v)
 	}

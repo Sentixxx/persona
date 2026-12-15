@@ -22,12 +22,13 @@ import { assistantConversationIds, openProjectManagerRoute, projectManagerOf, us
 import { href, navigate } from "../lib/router";
 import { draftLine } from "../lib/row-line";
 import { isMuted } from "../lib/session-actions";
-import type {
-  SessionProjectionStatus,
-  SessionTreeListCounts,
-  SessionTreeListResponse,
-  SessionTreeNode,
-  SessionTreeView,
+import {
+  isDormantSessionView,
+  type SessionProjectionStatus,
+  type SessionTreeListCounts,
+  type SessionTreeListResponse,
+  type SessionTreeNode,
+  type SessionTreeView,
 } from "../lib/session-tree-wire";
 import { AGENTS_FOLD, agentsFoldAction, setAllFolded } from "../lib/sidebar-api";
 import { useHeldOrder, useSidebarEngaged } from "../lib/sidebar-engaged";
@@ -200,18 +201,20 @@ interface DescendantSummary {
   unread: number;
 }
 
-/** Sum server-computed `own_status` across descendants so folded parents show exact child health. */
+/** Sum server-computed `own_status` across active (non-dormant) descendants so folded parents show exact active child health. */
 export function summarizeDescendants(tv: SessionTreeView): DescendantSummary {
   const out: DescendantSummary = { total: 0, needs_you: 0, error: 0, working: 0, unread: 0 };
   const walk = (nodes: readonly SessionTreeView[] | undefined) => {
     if (!nodes) return;
     for (const ch of nodes) {
-      out.total++;
-      const st = ch.projection?.own_status ?? ch.projection?.status;
-      if (st === "needs_you") out.needs_you++;
-      else if (st === "error") out.error++;
-      else if (st === "working") out.working++;
-      else if (st === "unread") out.unread++;
+      if (!isDormantSessionView(ch)) {
+        out.total++;
+        const st = ch.projection?.own_status ?? ch.projection?.status;
+        if (st === "needs_you") out.needs_you++;
+        else if (st === "error") out.error++;
+        else if (st === "working") out.working++;
+        else if (st === "unread") out.unread++;
+      }
       walk(ch.children);
     }
   };
@@ -398,9 +401,47 @@ const LiveTreeNode = memo(function LiveTreeNode({
   const rowK = `s:${k}`;
   const isActive = activeKey === rowK;
   const rawKids = tv.children ?? [];
-  const kids = useHeldOrder(rawKids, (ch) => keyOf(ch.node), engaged);
+  const activeRawKids = useMemo(() => rawKids.filter((ch) => !isDormantSessionView(ch)), [rawKids]);
+  const inlineDormantKids = useMemo(() => rawKids.filter((ch) => isDormantSessionView(ch)), [rawKids]);
+  const dormantChildrenCount = p?.dormant_children ?? inlineDormantKids.length;
+  const kids = useHeldOrder(activeRawKids, (ch) => keyOf(ch.node), engaged);
   const hasKids = kids.length > 0;
+  const hasAnyBranch = hasKids || dormantChildrenCount > 0;
   const hasActiveDescendant = hasKids && subtreeContainsKey(tv, activeKey);
+
+  const [dormantOpen, setDormantOpen] = useState(false);
+  const [dormantLoading, setDormantLoading] = useState(false);
+  const [loadedDormantKids, setLoadedDormantKids] = useState<SessionTreeView[] | null>(null);
+  const dormantKids = loadedDormantKids ?? inlineDormantKids;
+
+  const handleToggleDormantChildren = useCallback(
+    async (e: React.MouseEvent) => {
+      e.stopPropagation();
+      if (dormantOpen) {
+        setDormantOpen(false);
+        return;
+      }
+      if (loadedDormantKids !== null || inlineDormantKids.length > 0) {
+        setDormantOpen(true);
+        return;
+      }
+      setDormantLoading(true);
+      try {
+        const res = await api<SessionTreeView>(
+          `/sessions/tree?machine_id=${encodeURIComponent(n.machine_id)}&session_id=${encodeURIComponent(n.session_id)}&include_dormant=1`,
+        );
+        const fetched = (res?.children ?? []).filter((ch) => isDormantSessionView(ch));
+        setLoadedDormantKids(fetched);
+        setDormantOpen(true);
+      } catch {
+        setLoadedDormantKids([]);
+        setDormantOpen(true);
+      } finally {
+        setDormantLoading(false);
+      }
+    },
+    [dormantOpen, loadedDormantKids, inlineDormantKids.length, n.machine_id, n.session_id],
+  );
 
   // Follow server auto_expand until the user explicitly folds/unfolds; auto-reveal active descendants via `holds`.
   const defaultFolded = !(hasKids && Boolean(p?.auto_expand));
@@ -408,7 +449,7 @@ const LiveTreeNode = memo(function LiveTreeNode({
     follow: true,
     holds: hasActiveDescendant,
   });
-  const isExpanded = hasKids && !nodeFolded;
+  const isExpanded = hasAnyBranch && !nodeFolded;
 
   const regRow = useMemo(() => reg(rowK), [reg, rowK]);
   const draft = draftLine(useLeftDraft(k));
@@ -493,7 +534,7 @@ const LiveTreeNode = memo(function LiveTreeNode({
     [tv, go, to],
   );
 
-  const descendantCount = descendants?.total ?? Math.max(0, (tv.rollup.total ?? 1) - 1);
+  const descendantCount = descendants?.total ?? 0;
   const topChildState: StatusMarkState | null = !descendants
     ? null
     : descendants.needs_you > 0
@@ -604,13 +645,17 @@ const LiveTreeNode = memo(function LiveTreeNode({
 
         {/* Fixed trailing rail: child expand/collapse pill never shifts when timestamp swaps to ⋯ on hover. */}
         <div className="relative z-20 flex shrink-0 items-center gap-0.5 self-start pt-[5px] pr-1 [@media(pointer:coarse)]:pt-1.5">
-          {hasKids && (
+          {hasAnyBranch && (
             <button
               type="button"
               data-live-tree-toggle
               aria-expanded={isExpanded}
-              aria-label={t("sidebar.live_dispatched_children", { count: descendantCount })}
-              title={childBreakdownTip}
+              aria-label={
+                hasKids
+                  ? t("sidebar.live_dispatched_children", { count: descendantCount })
+                  : t("sidebar.live_show_dormant", { count: dormantChildrenCount })
+              }
+              title={hasKids ? childBreakdownTip : t("sidebar.live_show_dormant", { count: dormantChildrenCount })}
               onClick={(e) => {
                 e.stopPropagation();
                 toggleNodeFolded();
@@ -627,7 +672,7 @@ const LiveTreeNode = memo(function LiveTreeNode({
             >
               {!isExpanded && topChildState && <StatusMark state={topChildState} size="sm" label={false} />}
               <SidebarFoldChevron open={isExpanded} size={9} className="shrink-0 opacity-75 transition-transform" />
-              <span>{descendantCount}</span>
+              {hasKids ? <span>{descendantCount}</span> : <Icon name="history" size={10} className="shrink-0 opacity-75" />}
             </button>
           )}
 
@@ -665,7 +710,7 @@ const LiveTreeNode = memo(function LiveTreeNode({
         </div>
       </div>
 
-      {hasKids && (
+      {hasAnyBranch && (
         <Collapse open={isExpanded} sidebarFold>
           <div
             data-live-tree-children={k}
@@ -692,6 +737,51 @@ const LiveTreeNode = memo(function LiveTreeNode({
                 onRowMenu={onRowMenu}
               />
             ))}
+            {dormantChildrenCount > 0 && (
+              <div className="mt-0.5">
+                <button
+                  type="button"
+                  data-live-tree-dormant-toggle={k}
+                  aria-expanded={dormantOpen}
+                  disabled={dormantLoading}
+                  onClick={(e) => void handleToggleDormantChildren(e)}
+                  className="flex w-full items-center gap-1 rounded-row px-2 py-1 text-[11px] text-ink-3 transition-colors hover:bg-hover hover:text-ink-2 disabled:opacity-60"
+                >
+                  <SidebarFoldChevron open={dormantOpen} size={9} className="shrink-0 opacity-75" />
+                  <span className="truncate">
+                    {dormantLoading
+                      ? t("sidebar.live_loading_dormant")
+                      : dormantOpen
+                        ? t("sidebar.live_hide_dormant")
+                        : t("sidebar.live_show_dormant", { count: dormantChildrenCount })}
+                  </span>
+                </button>
+                {dormantOpen && dormantKids.length > 0 && (
+                  <div className="mt-px flex flex-col gap-px opacity-75" data-live-tree-dormant-list={k}>
+                    {dormantKids.map((ch) => (
+                      <LiveTreeNode
+                        key={keyOf(ch.node)}
+                        tv={ch}
+                        depth={depth + 1}
+                        grouping={grouping}
+                        machines={machines}
+                        machineName={machineName}
+                        pins={pins}
+                        mutes={mutes}
+                        showDetails={showDetails}
+                        engaged={engaged}
+                        now={now}
+                        reg={reg}
+                        hover={hover}
+                        activeKey={activeKey}
+                        go={go}
+                        onRowMenu={onRowMenu}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </Collapse>
       )}
@@ -890,6 +980,32 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [archivedKeys, setArchivedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [dormantRootsOpen, setDormantRootsOpen] = useState(false);
+  const [dormantRootsLoading, setDormantRootsLoading] = useState(false);
+  const [dormantRoots, setDormantRoots] = useState<SessionTreeView[] | null>(null);
+
+  const handleToggleDormantRoots = useCallback(async () => {
+    if (dormantRootsOpen) {
+      setDormantRootsOpen(false);
+      return;
+    }
+    if (dormantRoots !== null) {
+      setDormantRootsOpen(true);
+      return;
+    }
+    setDormantRootsLoading(true);
+    try {
+      const res = await api<SessionTreeListResponse>("/sessions/tree?scope=all&include_dormant=1&limit=200");
+      const all = Array.isArray(res?.trees) ? res.trees : [];
+      setDormantRoots(all.filter((tv) => isDormantSessionView(tv)));
+      setDormantRootsOpen(true);
+    } catch {
+      setDormantRoots([]);
+      setDormantRootsOpen(true);
+    } finally {
+      setDormantRootsLoading(false);
+    }
+  }, [dormantRootsOpen, dormantRoots]);
 
   const listMenu = useMenu();
   const [rowMenu, setRowMenu] = useState<{ s: Session; anchor: HTMLElement; at?: MenuAt } | null>(null);
@@ -1510,14 +1626,40 @@ export const SidebarLiveSessions = memo(function SidebarLiveSessions({
               )}
 
               {(counts?.history ?? 0) > 0 && (
-                <button
-                  type="button"
-                  onClick={openWorkbench}
-                  className="relative z-10 mt-0.5 flex w-full items-center justify-between rounded-row px-2 py-1 text-[11px] text-ink-3 transition-colors hover:bg-hover hover:text-ink [@media(pointer:coarse)]:min-h-11"
-                >
-                  <span>{t("sidebar.live_open_workbench")}</span>
-                  <span className="font-mono text-[10px] tabular-nums">{totalCount} →</span>
-                </button>
+                <>
+                  <div className="mt-1">
+                    <button
+                      type="button"
+                      data-testid="sidebar-dormant-roots-toggle"
+                      aria-expanded={dormantRootsOpen}
+                      disabled={dormantRootsLoading}
+                      onClick={() => void handleToggleDormantRoots()}
+                      className="relative z-10 flex w-full items-center gap-1.5 rounded-row px-2 py-1 text-[11px] text-ink-3 transition-colors hover:bg-hover hover:text-ink-2 disabled:opacity-60 [@media(pointer:coarse)]:min-h-11"
+                    >
+                      <SidebarFoldChevron open={dormantRootsOpen} size={9} className="shrink-0 opacity-75" />
+                      <span className="truncate">
+                        {dormantRootsLoading
+                          ? t("sidebar.live_loading_dormant")
+                          : dormantRootsOpen
+                            ? t("sidebar.live_hide_dormant")
+                            : t("sidebar.live_show_dormant", { count: counts?.history ?? 0 })}
+                      </span>
+                    </button>
+                    {dormantRootsOpen && dormantRoots && dormantRoots.length > 0 && (
+                      <div className="mt-px flex flex-col gap-px opacity-75" data-testid="sidebar-dormant-roots-list">
+                        {dormantRoots.map(renderTree)}
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={openWorkbench}
+                    className="relative z-10 mt-0.5 flex w-full items-center justify-between rounded-row px-2 py-1 text-[11px] text-ink-3 transition-colors hover:bg-hover hover:text-ink [@media(pointer:coarse)]:min-h-11"
+                  >
+                    <span>{t("sidebar.live_open_workbench")}</span>
+                    <span className="font-mono text-[10px] tabular-nums">{totalCount} →</span>
+                  </button>
+                </>
               )}
             </div>
           </Collapse>

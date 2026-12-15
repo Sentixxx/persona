@@ -5,6 +5,7 @@ import { t } from "../../i18n";
 import { exactTime, relativeTime } from "../../lib/relative-time";
 import { navigate } from "../../lib/router";
 import { resolveNodeDisplayTitle } from "../../lib/session-tree-labels";
+import { isDormantSessionView } from "../../lib/session-tree-wire";
 import { getState, onHubEvent, refreshTodos, useStore } from "../../lib/store";
 import type { Todo } from "../../lib/todos";
 import type { StatusMarkState } from "../../lib/types";
@@ -56,6 +57,15 @@ import {
 } from "./contracts";
 
 const field = "w-full rounded-control bg-field px-3 py-2 text-sm text-ink outline-none focus:ring-2 focus:ring-accent";
+
+function countActiveDescendants(view: SessionTreeView): number {
+  let total = 0;
+  for (const ch of view.children ?? []) {
+    if (!isDormantSessionView(ch)) total++;
+    total += countActiveDescendants(ch);
+  }
+  return total;
+}
 
 function kindLabel(kind: SessionTreeNodeKind): string {
   switch (kind) {
@@ -181,8 +191,9 @@ function DenseSessionRow({
   const sortISO = p.sort_at || n.updated_at;
   const relTime = relativeTime(sortISO);
   const absTime = exactTime(sortISO);
-  const childCount = view.children?.length ?? 0;
-  const descendantCount = Math.max(0, (view.rollup.total ?? 1) - 1);
+  const activeChildren = (view.children ?? []).filter((ch) => !isDormantSessionView(ch));
+  const childCount = activeChildren.length;
+  const descendantCount = countActiveDescendants(view);
   const hasChildren = childCount > 0;
   const isOffline = !p.live;
   const isHerdr = p.host === "herdr-core" || p.host === "herdr";
@@ -415,8 +426,8 @@ function DenseSessionRow({
 function SessionCard({ view, todo, onDrillDown, onMoveState }: SessionCardProps) {
   const n = view.node;
   const p = projectionOf(view);
-  const childCount = view.children?.length ?? 0;
-  const descendantCount = Math.max(0, (view.rollup.total ?? 1) - 1);
+  const childCount = (view.children ?? []).filter((ch) => !isDormantSessionView(ch)).length;
+  const descendantCount = countActiveDescendants(view);
   const col = kanbanColumnOf(view);
   const workLoc = p.work_location ?? null;
   const ownDirCount = n.directories?.length ?? 0;
@@ -583,6 +594,12 @@ export function SessionTreeWorkspace({
   const [collapsedOverrides, setCollapsedOverrides] = useState<Record<string, boolean>>({});
   const [expandedParents, setExpandedParents] = useState<Record<string, boolean>>({});
   const [historyLimit, setHistoryLimit] = useState(30);
+  const [dormantForestLoaded, setDormantForestLoaded] = useState(false);
+  const [dormantForestLoading, setDormantForestLoading] = useState(false);
+  const dormantForestRef = useRef(false);
+  const [nodeDormantOpen, setNodeDormantOpen] = useState(false);
+  const [nodeDormantLoading, setNodeDormantLoading] = useState(false);
+  const [nodeDormantChildren, setNodeDormantChildren] = useState<Record<string, SessionTreeView[]>>({});
   const [nodeTab, setNodeTab] = useState<NodeTabId>("board");
   const [pendingTab, setPendingTab] = useState<NodeTabId | null>(null);
   const [boardLayout, setBoardLayout] = useState<"board" | "list">("board");
@@ -618,7 +635,7 @@ export function SessionTreeWorkspace({
   const embeddedMid = embeddedSession?.mid;
   const embeddedSid = embeddedSession?.sid;
 
-  const refresh = useCallback(async (silent = false) => {
+  const refresh = useCallback(async (silent = false, includeDormant = dormantForestRef.current) => {
     if (!silent) {
       setLoading(true);
       setError(null);
@@ -626,17 +643,25 @@ export function SessionTreeWorkspace({
     try {
       const [treeResp, poolList, fetchedDirect] = await Promise.all([
         adapter.listProjectedTrees
-          ? adapter.listProjectedTrees({ scope: "all", limit: 500 })
+          ? adapter.listProjectedTrees(
+              includeDormant
+                ? { scope: "all", include_dormant: true, limit: 500 }
+                : { scope: "live", include_dormant: false, limit: 200 },
+            )
           : adapter.listTrees().then((list) => ({ trees: list, counts: undefined })),
         adapter.listPools ? adapter.listPools() : Promise.resolve([]),
         embeddedMid && embeddedSid
-          ? adapter.getTree(embeddedMid, embeddedSid).catch(() => null)
+          ? adapter.getTree(embeddedMid, embeddedSid, { includeDormant }).catch(() => null)
           : Promise.resolve(null),
       ]);
       setTrees(treeResp.trees);
       setDirectView(fetchedDirect);
       setServerCounts(treeResp.counts);
       setPools(poolList);
+      if (includeDormant) {
+        dormantForestRef.current = true;
+        setDormantForestLoaded(true);
+      }
       return treeResp.trees;
     } catch (err) {
       if (!silent) setError(err instanceof Error ? err.message : String(err));
@@ -645,6 +670,17 @@ export function SessionTreeWorkspace({
       if (!silent) setLoading(false);
     }
   }, [adapter, embeddedMid, embeddedSid]);
+
+  const loadDormantForest = useCallback(async () => {
+    if (dormantForestRef.current || dormantForestLoading) return;
+    dormantForestRef.current = true;
+    setDormantForestLoading(true);
+    try {
+      await refresh(true, true);
+    } finally {
+      setDormantForestLoading(false);
+    }
+  }, [dormantForestLoading, refresh]);
 
   useEffect(() => {
     void refresh(false);
@@ -748,6 +784,44 @@ export function SessionTreeWorkspace({
   const ancestors = resolved?.ancestors ?? [];
   const canonicalPath = resolved?.canonicalPath ?? [];
   const currentChildren: readonly SessionTreeView[] = currentView?.children ?? [];
+  const activeCurrentChildren = useMemo(
+    () => currentChildren.filter((ch) => !isDormantSessionView(ch)),
+    [currentChildren],
+  );
+  const inlineDormantCurrentChildren = useMemo(
+    () => currentChildren.filter((ch) => isDormantSessionView(ch)),
+    [currentChildren],
+  );
+  const currentNodeKey = currentNode ? nodeKey(currentNode) : "";
+  const resolvedDormantChildren =
+    (currentNodeKey && nodeDormantChildren[currentNodeKey]) || inlineDormantCurrentChildren;
+  const currentDormantChildrenCount =
+    currentView?.projection?.dormant_children ?? resolvedDormantChildren.length;
+
+  const handleToggleNodeDormant = useCallback(async () => {
+    if (!currentNode) return;
+    if (nodeDormantOpen) {
+      setNodeDormantOpen(false);
+      return;
+    }
+    const key = nodeKey(currentNode);
+    if (key in nodeDormantChildren || inlineDormantCurrentChildren.length > 0) {
+      setNodeDormantOpen(true);
+      return;
+    }
+    setNodeDormantLoading(true);
+    try {
+      const full = await adapter.getTree(currentNode.machine_id, currentNode.session_id, { includeDormant: true });
+      const dormant = (full.children ?? []).filter((ch) => isDormantSessionView(ch));
+      setNodeDormantChildren((prev) => ({ ...prev, [key]: dormant }));
+      setNodeDormantOpen(true);
+    } catch {
+      setNodeDormantChildren((prev) => ({ ...prev, [key]: [] }));
+      setNodeDormantOpen(true);
+    } finally {
+      setNodeDormantLoading(false);
+    }
+  }, [adapter, currentNode, inlineDormantCurrentChildren.length, nodeDormantChildren, nodeDormantOpen]);
 
   useEffect(() => {
     if (embeddedSession || !resolved) return;
@@ -771,7 +845,8 @@ export function SessionTreeWorkspace({
 
   useEffect(() => {
     if (!currentNode) return;
-    const hasKids = currentChildren.length > 0;
+    setNodeDormantOpen(false);
+    const hasKids = activeCurrentChildren.length > 0 || currentDormantChildrenCount > 0;
     setNodeTab(embeddedSession ? "board" : (pendingTab ?? (hasKids ? "board" : "chat")));
     setPendingTab(null);
     const draft = loadSessionTreeSpawn(currentNode);
@@ -799,12 +874,12 @@ export function SessionTreeWorkspace({
       in_review: [],
       done: [],
     };
-    for (const item of currentChildren) {
+    for (const item of activeCurrentChildren) {
       if (isArchivedView(item)) continue;
       grouped[kanbanColumnOf(item)].push(item);
     }
     return grouped;
-  }, [currentChildren]);
+  }, [activeCurrentChildren]);
 
   const gatePreflight = useMemo(() => {
     if (!currentNode || !currentRootTree) return null;
@@ -1165,7 +1240,7 @@ export function SessionTreeWorkspace({
                     nodeTab === "board" ? "bg-surface font-medium text-ink" : "text-ink-3 hover:text-ink",
                   )}
                 >
-                  {t("session-tree.tab_board", { count: currentChildren.length })}
+                  {t("session-tree.tab_board", { count: activeCurrentChildren.length })}
                 </button>
                 {!embeddedSession && (
                   <button
@@ -1288,7 +1363,12 @@ export function SessionTreeWorkspace({
                   <button
                     key={id}
                     type="button"
-                    onClick={() => setViewFilter(id)}
+                    onClick={() => {
+                      setViewFilter(id);
+                      if (id === "all" && !dormantForestLoaded) {
+                        void loadDormantForest();
+                      }
+                    }}
                     className={cx(
                       "inline-flex items-center gap-1 rounded-control px-2.5 py-1 text-xs transition-colors",
                       viewFilter === id
@@ -1518,6 +1598,27 @@ export function SessionTreeWorkspace({
                 })}
               </div>
             )}
+            {viewFilter !== "all" && rootCounts.history > 0 && !dormantForestLoaded && (
+              <div className="mt-3 flex justify-center">
+                <button
+                  type="button"
+                  data-testid="root-dormant-sessions-toggle"
+                  disabled={dormantForestLoading}
+                  onClick={() => {
+                    setViewFilter("all");
+                    void loadDormantForest();
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-control border border-line bg-surface px-3 py-1.5 text-xs text-ink-3 transition-colors hover:border-accent hover:text-ink disabled:opacity-60"
+                >
+                  <Icon name="history" size={12} />
+                  <span>
+                    {dormantForestLoading
+                      ? t("session-tree.loading_dormant_sessions")
+                      : t("session-tree.show_dormant_sessions", { count: rootCounts.history })}
+                  </span>
+                </button>
+              </div>
+            )}
           </div>
         </main>
       ) : nodeTab === "chat" ? (
@@ -1546,7 +1647,7 @@ export function SessionTreeWorkspace({
       ) : (
         /* ── Multica Kanban Board / List of THIS Session's Direct Sub-sessions ── */
         <main className="min-h-0 flex-1 overflow-y-auto p-4">
-          {currentChildren.length === 0 ? (
+          {activeCurrentChildren.length === 0 && currentDormantChildrenCount === 0 ? (
             <div className="mx-auto mt-8 flex max-w-md flex-col items-center gap-3 rounded-card border border-line bg-surface p-6 text-center">
               <Icon name="workflow" size={26} className="text-ink-3" />
               <h2 className="text-sm font-semibold text-ink">{t("session-tree.empty_children_title")}</h2>
@@ -1579,10 +1680,31 @@ export function SessionTreeWorkspace({
             </div>
           ) : (
             <>
-              <div className="mb-3 flex items-center justify-between">
-                <span className="text-xs text-ink-3">
-                  {t("session-tree.board_children_summary", { count: currentChildren.length })}
-                </span>
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-3">
+                  <span className="text-xs text-ink-3">
+                    {t("session-tree.board_children_summary", { count: activeCurrentChildren.length })}
+                  </span>
+                  {currentDormantChildrenCount > 0 && (
+                    <button
+                      type="button"
+                      data-testid="board-dormant-sessions-toggle"
+                      aria-expanded={nodeDormantOpen}
+                      disabled={nodeDormantLoading}
+                      onClick={() => void handleToggleNodeDormant()}
+                      className="inline-flex items-center gap-1 rounded-control border border-line bg-surface px-2 py-0.5 text-xs text-ink-3 transition-colors hover:border-accent hover:text-ink disabled:opacity-60"
+                    >
+                      <Icon name={nodeDormantOpen ? "chevron" : "chevronRight"} size={11} />
+                      <span>
+                        {nodeDormantLoading
+                          ? t("session-tree.loading_dormant_sessions")
+                          : nodeDormantOpen
+                            ? t("session-tree.hide_dormant_sessions")
+                            : t("session-tree.show_dormant_sessions", { count: currentDormantChildrenCount })}
+                      </span>
+                    </button>
+                  )}
+                </div>
                 <div className="flex items-center rounded-control border border-line bg-field p-0.5">
                   <button
                     type="button"
@@ -1657,10 +1779,10 @@ export function SessionTreeWorkspace({
                 </div>
               ) : (
                 <div className="mx-auto max-w-5xl overflow-hidden rounded-card border border-line bg-surface divide-y divide-line">
-                  {currentChildren.map((item) => {
+                  {activeCurrentChildren.map((item) => {
                     const n = item.node;
                     const p = projectionOf(item);
-                    const childCount = item.children?.length ?? 0;
+                    const childCount = (item.children ?? []).filter((ch) => !isDormantSessionView(ch)).length;
                     const workLoc = p.work_location ?? null;
                     const relTime = relativeTime(p.sort_at || n.updated_at);
                     return (
@@ -1726,6 +1848,26 @@ export function SessionTreeWorkspace({
                     );
                   })}
                 </div>
+              )}
+
+              {nodeDormantOpen && resolvedDormantChildren.length > 0 && (
+                <section className="mt-4" data-testid="board-dormant-sessions-list">
+                  <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-ink-3">
+                    <Icon name="history" size={12} />
+                    <span>{t("session-tree.dormant_sessions_heading", { count: resolvedDormantChildren.length })}</span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2.5 opacity-80 md:grid-cols-2 xl:grid-cols-4">
+                    {resolvedDormantChildren.map((item) => (
+                      <SessionCard
+                        key={nodeKey(item.node)}
+                        view={item}
+                        todo={item.node.todo_id ? todoById.get(item.node.todo_id) ?? null : null}
+                        onDrillDown={drillInto}
+                        onMoveState={(node, state, dirty, summary) => void handleMoveState(node, state, dirty, summary)}
+                      />
+                    ))}
+                  </div>
+                </section>
               )}
             </>
           )}

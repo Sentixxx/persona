@@ -659,5 +659,9 @@
   "personal_due_today": "Today",
   "personal_due_tomorrow": "Tomorrow",
   "personal_due_this_week": "This week",
-  "personal_due_later": "Later"
+  "personal_due_later": "Later",
+  "linked_issue_sessions": "Linked project sessions / Issues",
+  "show_dormant_sessions": "Show dormant sessions ({count})",
+  "hide_dormant_sessions": "Hide dormant sessions",
+  "loading_dormant_sessions": "Loading dormant sessions…"
 }

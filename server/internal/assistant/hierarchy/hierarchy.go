@@ -134,6 +134,12 @@ func (c *Component) SpawnChild(ctx context.Context, req proto.SessionTreeSpawnRe
 
 // Get returns the server-projected SessionTreeView rooted at (machine, session).
 func (c *Component) Get(ctx context.Context, machine, session string) (proto.SessionTreeView, error) {
+	return c.GetWithOptions(ctx, machine, session, true)
+}
+
+// GetWithOptions returns the server-projected SessionTreeView rooted at (machine, session),
+// optionally pruning dormant child subtrees when includeDormant is false.
+func (c *Component) GetWithOptions(ctx context.Context, machine, session string, includeDormant bool) (proto.SessionTreeView, error) {
 	st := c.Store()
 	targetKey := sessiontree.NodeKey{MachineID: strings.TrimSpace(machine), SessionID: strings.TrimSpace(session)}
 	root, err := getGraphProjectRoot(ctx, c.Graph())
@@ -160,7 +166,7 @@ func (c *Component) Get(ctx context.Context, machine, session string) (proto.Ses
 	live := c.liveFleetSessions()
 	memberships := c.projectDecorations(ctx, persisted)
 	persisted, live = visibleInputs(ctx, persisted, live)
-	view, err := sessiontree.ProjectSubtree(persisted, live, targetKey, memberships)
+	view, err := sessiontree.ProjectSubtreeWithOptions(persisted, live, targetKey, includeDormant, memberships)
 	view.Ancestors = visibleAncestors(view.Ancestors, root)
 	return view, err
 }
@@ -239,6 +245,12 @@ func (c *Component) ListRoots(ctx context.Context, limit int) ([]proto.SessionTr
 
 // ListByTodoProjected returns all SessionTree nodes bound to todoID with their projected breadcrumbs.
 func (c *Component) ListByTodoProjected(ctx context.Context, todoID string) (proto.SessionTreeTodoResponse, error) {
+	return c.ListByTodoProjectedWithOptions(ctx, todoID, true)
+}
+
+// ListByTodoProjectedWithOptions returns SessionTree nodes bound to todoID, optionally omitting
+// dormant nodes from Nodes/Matches while always reporting ActiveCount and DormantCount.
+func (c *Component) ListByTodoProjectedWithOptions(ctx context.Context, todoID string, includeDormant bool) (proto.SessionTreeTodoResponse, error) {
 	st := c.Store()
 	root, err := getGraphProjectRoot(ctx, c.Graph())
 	if err != nil {
@@ -265,7 +277,7 @@ func (c *Component) ListByTodoProjected(ctx context.Context, todoID string) (pro
 	live := c.liveFleetSessions()
 	memberships := c.projectDecorations(ctx, persisted)
 	persisted, live = visibleInputs(ctx, persisted, live)
-	res := sessiontree.ProjectTodoMatches(persisted, live, todoID, memberships)
+	res := sessiontree.ProjectTodoMatchesWithOptions(persisted, live, todoID, includeDormant, memberships)
 	if root.SessionID != "" {
 		res.Nodes = slices.DeleteFunc(res.Nodes, func(n proto.SessionTreeNode) bool { return sessiontree.KeyOf(n) == root })
 		res.Matches = slices.DeleteFunc(res.Matches, func(m proto.SessionTreeTodoMatch) bool { return sessiontree.KeyOf(m.Node) == root })
@@ -1521,12 +1533,32 @@ func HTTPStatus(err error) int {
 	}
 }
 
+func parseOptionalBoolQuery(raw string) (*bool, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return nil, nil
+	case "1", "true":
+		v := true
+		return &v, nil
+	case "0", "false":
+		v := false
+		return &v, nil
+	default:
+		return nil, errors.New("include_dormant must be 0, 1, true, or false")
+	}
+}
+
 func (c *Component) registerRoutes(k seam.Kernel) {
 	k.Route(seam.NewRoute("GET /api/v1/sessions/tree", func(w http.ResponseWriter, r *http.Request) {
 		if !k.Full(r) {
 			r = r.WithContext(nodegraph.WithHideProjects(r.Context()))
 		}
 		q := r.URL.Query()
+		includeDormant, err := parseOptionalBoolQuery(q.Get("include_dormant"))
+		if err != nil {
+			apierr.Write(w, http.StatusBadRequest, err)
+			return
+		}
 		mid := strings.TrimSpace(q.Get("machine_id"))
 		sid := strings.TrimSpace(q.Get("session_id"))
 		if mid != "" || sid != "" {
@@ -1534,7 +1566,11 @@ func (c *Component) registerRoutes(k seam.Kernel) {
 				apierr.Write(w, http.StatusBadRequest, fmt.Errorf("%w: both machine_id and session_id are required", sessiontree.ErrInvalidRef))
 				return
 			}
-			view, err := c.Get(r.Context(), mid, sid)
+			inc := true
+			if includeDormant != nil {
+				inc = *includeDormant
+			}
+			view, err := c.GetWithOptions(r.Context(), mid, sid, inc)
 			if err != nil {
 				apierr.Write(w, HTTPStatus(err), err)
 				return
@@ -1543,7 +1579,11 @@ func (c *Component) registerRoutes(k seam.Kernel) {
 			return
 		}
 		if tid := strings.TrimSpace(q.Get("todo_id")); tid != "" {
-			res, err := c.ListByTodoProjected(r.Context(), tid)
+			inc := true
+			if includeDormant != nil {
+				inc = *includeDormant
+			}
+			res, err := c.ListByTodoProjectedWithOptions(r.Context(), tid, inc)
 			if err != nil {
 				apierr.Write(w, HTTPStatus(err), err)
 				return
@@ -1578,6 +1618,7 @@ func (c *Component) registerRoutes(k seam.Kernel) {
 			Machine:        strings.TrimSpace(q.Get("machine")),
 			Query:          strings.TrimSpace(q.Get("q")),
 			HasDirectories: strings.TrimSpace(q.Get("has_directories")) == "1",
+			IncludeDormant: includeDormant,
 			Limit:          limit,
 		})
 		if err != nil {

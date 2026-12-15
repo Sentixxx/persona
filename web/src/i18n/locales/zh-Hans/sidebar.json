@@ -243,5 +243,8 @@
   "style_avatar": "头像",
   "style_compact": "紧凑两行",
   "style_cards": "色条卡片",
-  "style_list": "细列表"
+  "style_list": "细列表",
+  "live_show_dormant": "显示已休眠会话 ({count})",
+  "live_hide_dormant": "收起已休眠会话",
+  "live_loading_dormant": "正在加载已休眠会话…"
 }
