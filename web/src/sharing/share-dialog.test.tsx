@@ -31,6 +31,45 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); setToken(""); });
 
 describe("sharing dialog", () => {
+  it.each([true, false])("rechecks existing links and only issues a legacy link on request (recoverable %s)", async (recoverable) => {
+    const calls: string[] = [];
+    const link = origin + path;
+    const model = setup(async (url, init) => {
+      const address = String(url);
+      calls.push(`${init?.method} ${address.split("?")[0]}`);
+      if (address.endsWith("/sharing/site")) return response({ origin, ready: true, http: false });
+      if (address.endsWith("/published")) return response({ share: metadata({ public_url: link }) });
+      if (address.endsWith("/link")) return response({ share: metadata(), public_url: link, preserved_previous: true });
+      return response({ shares: [metadata(recoverable ? { public_url: link } : {})] });
+    });
+    await model.list();
+    expect(calls).toHaveLength(1);
+    expect(model.hasLink("published")).toBe(recoverable);
+    expect(JSON.stringify(model.state)).not.toContain(link);
+    await model.recoverLink("published");
+    expect(calls.slice(1)).toEqual(["GET /api/v1/sharing/site", recoverable ? "GET /api/v1/agent-shares/published" : "POST /api/v1/agent-shares/published/link"]);
+    expect(model.state.publicURL).toBe(link);
+    model.dispose();
+    expect(model.state.publicURL).toBeNull();
+  });
+
+  it.each([
+    { status: "revoked" as const }, { expires_at: new Date(0).toISOString() }, { share_id: "different" },
+    { public_url: `https://other.example.test${path}` }, { public_url: `${origin}${path}?extra=1` },
+    { public_url: `https://user@hub.example.test${path}` }, { public_url: `${origin}${path}#fragment` },
+  ])("never offers an invalid or stale capability %j", async (patch) => {
+    const model = setup(async (url) => {
+      if (String(url).endsWith("/sharing/site")) return response({ origin, ready: true, http: false });
+      const share = metadata({ public_url: origin + path });
+      return response(String(url).endsWith("/published") ? { share: { ...share, ...patch } } : { shares: [share] });
+    });
+    await model.list();
+    await model.recoverLink("published");
+    expect(model.state.publicURL).toBeNull();
+    expect(model.state.error).toBe("share_link_unrecoverable");
+    model.dispose();
+  });
+
   it("creates only after a deliberate action on a verified public site", async () => {
     const writes: unknown[] = [];
     const model = setup(async (url, init) => {

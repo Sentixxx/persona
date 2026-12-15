@@ -12,7 +12,7 @@ import { SharingModel } from "./model";
 import type { PublicMessage, Selection, ShareTargetKind } from "./types";
 
 const label = (key: string, params?: Record<string, string | number>) => t(`agent-sharing.${key}`, params);
-const reasons = new Set(["ownership_unbound", "owner_enrollment_required", "manager_owner_unbound", "empty_after_filter", "conversation_cleared", "conversation_archived", "not_owner", "source_unsupported", "source_incomplete", "source_limit", "source_changed", "inspection_changed", "ownership_conflict", "member_hub", "node_outdated", "machine_offline", "mesh_machine_unsupported", "authority_unavailable", "manager_unsupported", "public_origin_unavailable", "scope_changed", "lost"]);
+const reasons = new Set(["ownership_unbound", "owner_enrollment_required", "manager_owner_unbound", "empty_after_filter", "conversation_cleared", "conversation_archived", "not_owner", "source_unsupported", "source_incomplete", "source_limit", "source_changed", "inspection_changed", "ownership_conflict", "member_hub", "node_outdated", "machine_offline", "mesh_machine_unsupported", "authority_unavailable", "manager_unsupported", "public_origin_unavailable", "share_link_unrecoverable", "scope_changed", "lost"]);
 const GUIDANCE_KEYS = {
   ownership_unbound: {
     title: "ownership_unbound_title",
@@ -70,8 +70,7 @@ export default function SharingDialog({ session, targetKind, onClose }: { sessio
   const [model, setModel] = useState<SharingModel | null>(null);
   const [confirmation, setConfirmation] = useState<"save" | "revoke" | null>(null);
   const [copied, setCopied] = useState(false); const [copyFailed, setCopyFailed] = useState(false);
-  const publicURL = model?.state.publicURL;
-  useEffect(() => { setCopied(false); setCopyFailed(false); }, [publicURL]);
+  useEffect(() => { setCopied(false); setCopyFailed(false); }, [model, model?.state.stage]);
   const props = useRef({ session, onClose, kind }); props.current = { session, onClose, kind };
   useEffect(() => {
     const original = scope(session, kind);
@@ -94,7 +93,7 @@ export default function SharingDialog({ session, targetKind, onClose }: { sessio
   }, [session.machine_id, session.session_id, session.manager, kind]);
   const close = () => { if (!model?.state.busy) { model?.dispose(); onClose(); } };
   const state = model?.state;
-  const deadlines = [state?.preview?.expires_at, state?.catalog?.expires_at, state?.claimPreview?.expires_at].filter((value): value is string => !!value).map(Date.parse);
+  const deadlines = [state?.preview?.expires_at, state?.catalog?.expires_at, state?.claimPreview?.expires_at, state?.target?.expires_at, ...(state?.shares ?? []).map((share) => share.expires_at)].map((value) => Date.parse(value || "")).filter((value) => value > Date.now());
   const validityDeadline = Math.min(...deadlines);
   useEffect(() => {
     const remaining = validityDeadline - Date.now();
@@ -102,8 +101,13 @@ export default function SharingDialog({ session, targetKind, onClose }: { sessio
     const timer = setTimeout(() => redraw((n) => n + 1), Math.min(remaining + 1, 2_147_483_647));
     return () => clearTimeout(timer);
   }, [validityDeadline]);
-  const copy = async () => {
-    const current = modelRef.current; const url = current?.state.publicURL; if (!url || !current?.client.valid()) return;
+  const copy = async (id?: string) => {
+    const current = modelRef.current;
+    if (!current?.client.valid() || current.state.busy) return;
+    setCopied(false); setCopyFailed(false);
+    if (id) await current.recoverLink(id);
+    const url = current.state.publicURL;
+    if (!url || !current.client.valid() || (id && current.state.copiedShare !== id)) return;
     try { await navigator.clipboard.writeText(url); if (current === modelRef.current && current.client.valid()) setCopied(true); }
     catch { if (current === modelRef.current && current.client.valid()) setCopyFailed(true); }
   };
@@ -130,6 +134,14 @@ export default function SharingDialog({ session, targetKind, onClose }: { sessio
           {!state.shares.length && !state.busy && <p className="share-label">{label("empty")}</p>}
           {state.shares.map((share) => <div key={share.share_id} className="share-box share-row">
             <div className="min-w-0 flex-1"><strong>{label(share.status)}</strong><div className="share-label">{label(share.publication_status)} · {label("expiry")} {displayTime(share.expires_at)}</div><div className="share-label">{label("selected", { count: share.selection.count })}{kind !== "assistant" && ` · ${label(share.show_tools ? "tools_on" : "tools_off")}`}</div></div>
+            {share.status === "active" && Date.parse(share.expires_at) > Date.now() && <div className="share-stack">
+              <Button onClick={() => void copy(share.share_id)} disabled={state.busy}>{label(model?.hasLink(share.share_id) ? "copy" : "legacy_get_link")}</Button>
+              {!model?.hasLink(share.share_id) && <p className="share-label">{label("legacy_link_help")}</p>}
+              {state.copiedShare === share.share_id && (copied || copyFailed) && <>
+                <p role="status" className="share-label">{label(copyFailed ? "copy_failed" : "copied")}</p>
+                {copyFailed && <div className="share-link" data-sharing-link>{state.publicURL}</div>}
+              </>}
+            </div>}
             <Button onClick={() => void model?.edit(share.share_id)} disabled={state.busy}>{label("edit")}</Button>
           </div>)}
         </section>}

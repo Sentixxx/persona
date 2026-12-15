@@ -97,6 +97,9 @@ export class SharesClient {
     });
   }
   list() { return this.request<{ shares: ShareMetadata[] }>(`${this.sharesBase}?${new URLSearchParams({ machine: this.machine, session_id: this.session })}`); }
+  issueLink(id: string) {
+    return this.request<{ share: ShareMetadata; public_url: string; preserved_previous?: boolean }>(`${this.sharesBase}/${encodeURIComponent(id)}/link`, "POST", {});
+  }
   get(id: string) { return this.request<{ share: ShareMetadata; can_widen: boolean; reason: string | null }>(`${this.sharesBase}/${encodeURIComponent(id)}`); }
   messages(id: string, cursor?: string) { return this.request<MessagePage>(`${this.sharesBase}/${encodeURIComponent(id)}/messages?${new URLSearchParams({ limit: "100", ...(cursor ? { cursor } : {}) })}`); }
   update(id: string, policy: UpdatePolicy, acknowledgement?: Acknowledgement) {

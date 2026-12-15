@@ -37,7 +37,7 @@
   "ack": "I've reviewed this preview and want to share this exact content and policy.",
   "create": "Create link",
   "created": "Link created",
-  "once": "Copy this link now. It's shown only once and can't be recovered. If you lose it, revoke it and create a new one.",
+  "once": "Copy this link now or anytime later from Existing links until it expires or is revoked.",
   "copy": "Copy link",
   "copied": "Link copied",
   "copy_failed": "Couldn't copy the link. Select it and copy manually.",
@@ -141,5 +141,8 @@
   "source_changed": "The conversation changed while confirming ownership. Reload the preview and try again.",
   "inspection_changed": "The confirmation preview expired or changed. Reload the preview before confirming.",
   "ownership_conflict": "This conversation already has a verified owner. Refresh to continue.",
-  "member_hub": "Ownership confirmation is only available on the primary hub. Open this conversation on the primary hub to confirm ownership."
+  "member_hub": "Ownership confirmation is only available on the primary hub. Open this conversation on the primary hub to confirm ownership.",
+  "legacy_get_link": "Get copyable link",
+  "legacy_link_help": "Get a copyable link while keeping any link you already shared.",
+  "share_link_unrecoverable": "Couldn't retrieve a copy of this link. Your previously shared links were kept."
 }

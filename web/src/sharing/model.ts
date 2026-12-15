@@ -8,6 +8,22 @@ export interface SharingState {
   preview: Preview | null; acknowledged: boolean; transportAcknowledged: boolean; publicURL: string | null;
   claimPreview: OwnershipClaimPreview | null; claimAcknowledged: boolean;
   site: SharingSite | null;
+  copiedShare: string | null;
+}
+function active(share: ShareMetadata) {
+  return share.status === "active" && Date.parse(share.expires_at) > Date.now();
+}
+function withoutLink(share: ShareMetadata): ShareMetadata {
+  const { public_url: _link, ...metadata } = share;
+  return metadata;
+}
+function validLink(raw: string, site: SharingSite | null) {
+  try {
+    const url = new URL(raw);
+    return (url.protocol === "https:" || url.protocol === "http:") &&
+      (site ? site.origin === url.origin : url.origin !== location.origin) &&
+      raw === url.origin + url.pathname && /^\/share\/[A-Za-z0-9_-]{64}$/.test(url.pathname);
+  } catch { return false; }
 }
 export class SharingModel {
   state: SharingState = {
@@ -15,9 +31,10 @@ export class SharingModel {
     selection: { mode: "all" }, includeFuture: false, showTools: false, days: 3, expiresAt: "", replacing: false, sealed: null, removed: [],
     preview: null, acknowledged: false, transportAcknowledged: false, publicURL: null,
     claimPreview: null, claimAcknowledged: false,
-    site: null,
+    site: null, copiedShare: null,
   };
   private dead = false;
+  private recoverable = new Set<string>();
   private epoch = 0;
   private prepared: { fingerprint: string; policy: CreatePolicy | UpdatePolicy } | null = null;
   constructor(readonly client: SharesClient, private readonly changed: () => void) {}
@@ -74,8 +91,33 @@ export class SharingModel {
   }
   async list() {
     await this.run(async () => {
+      this.state.copiedShare = null;
+      this.state.publicURL = null;
       const { shares } = await this.client.list(); this.valid();
-      this.state.shares = shares; this.state.stage = "list"; this.state.publicURL = null; this.invalidate(); this.invalidateClaim();
+      this.recoverable.clear();
+      this.state.shares = (shares ?? []).map((share) => {
+        if (active(share) && share.public_url) this.recoverable.add(share.share_id);
+        return withoutLink(share);
+      });
+      this.state.stage = "list"; this.invalidate(); this.invalidateClaim();
+    });
+  }
+  hasLink(id: string) { return this.recoverable.has(id); }
+  async recoverLink(id: string) {
+    const selected = this.state.shares.find((share) => share.share_id === id);
+    if (this.state.stage !== "list" || !selected || !active(selected)) return;
+    await this.run(async () => {
+      this.state.publicURL = null;
+      this.state.copiedShare = null;
+      const site = await this.readSite();
+      const result = this.hasLink(id) ? await this.client.get(id) : await this.client.issueLink(id);
+      this.valid();
+      const url = "public_url" in result ? result.public_url : result.share.public_url;
+      if (result.share.share_id !== id || !active(result.share) || !url || !validLink(url, site)) throw new ShareError("share_link_unrecoverable");
+      this.recoverable.add(id);
+      this.state.shares = this.state.shares.map((item) => item.share_id === id ? withoutLink(result.share) : item);
+      this.state.publicURL = url;
+      this.state.copiedShare = id;
     });
   }
   async beginCreate() {
@@ -145,8 +187,11 @@ export class SharingModel {
   }
   async edit(id: string) {
     await this.run(async () => {
+      this.state.publicURL = null;
+      this.state.copiedShare = null;
+      this.state.site = null;
       const result = await this.client.get(id); this.valid();
-      this.state.stage = "edit"; this.state.target = result.share; this.state.canWiden = result.can_widen; this.state.widenReason = result.reason;
+      this.state.stage = "edit"; this.state.target = withoutLink(result.share); this.state.canWiden = result.can_widen; this.state.widenReason = result.reason;
       this.state.includeFuture = result.share.include_future; this.state.showTools = this.client.targetKind === "assistant" ? false : result.share.show_tools; this.state.expiresAt = result.share.expires_at;
       this.state.replacing = false; this.state.removed = []; this.state.catalog = null; this.state.sealed = null; this.invalidate(); this.emit();
       const messages = await this.client.messages(id); this.valid();
@@ -236,10 +281,8 @@ export class SharingModel {
       if (create) {
         try {
           const result = await this.client.create(policy as CreatePolicy, acknowledgement); this.valid();
-          const url = new URL(result.public_url);
-          const wrongOrigin = this.state.site ? this.state.site.origin !== url.origin : url.origin === location.origin;
-          if (!["http:", "https:"].includes(url.protocol) || wrongOrigin || (url.protocol === "http:" && !acknowledgement?.insecure_transport) || result.public_url !== url.origin + url.pathname || !/^\/share\/[A-Za-z0-9_-]{64}$/.test(url.pathname)) throw new ShareError("invalid_response");
-          this.state.publicURL = result.public_url; this.state.target = result.share; this.state.stage = "created"; this.invalidate();
+          if (!active(result.share) || !validLink(result.public_url, this.state.site) || (result.public_url.startsWith("http:") && !acknowledgement?.insecure_transport)) throw new ShareError("invalid_response");
+          this.state.publicURL = result.public_url; this.state.target = withoutLink(result.share); this.state.stage = "created"; this.invalidate();
         } catch (e) {
           this.invalidate();
           if (e instanceof ShareError && ["public_origin_unavailable", "revision_conflict", "owner_enrollment_required", "manager_owner_unbound", "empty_after_filter", "conversation_cleared", "conversation_archived", "not_owner", "scope_changed", "source_unsupported", "source_incomplete", "source_limit", "node_outdated", "machine_offline", "mesh_machine_unsupported", "manager_unsupported"].includes(e.code)) throw e;
@@ -247,7 +290,7 @@ export class SharingModel {
         }
       } else {
         const result = await this.client.update(this.state.target!.share_id, policy as UpdatePolicy, acknowledgement); this.valid();
-        this.state.target = result.share; this.invalidate(); this.state.sealed = null; this.state.removed = []; this.state.replacing = false;
+        this.state.target = withoutLink(result.share); this.invalidate(); this.state.sealed = null; this.state.removed = []; this.state.replacing = false;
         this.state.includeFuture = result.share.include_future; this.state.showTools = this.client.targetKind === "assistant" ? false : result.share.show_tools; this.state.expiresAt = result.share.expires_at;
         const messages = await this.client.messages(result.share.share_id); this.valid();
         if (messages.revision !== result.share.revision || messages.content_version !== result.share.content_version) throw new ShareError("revision_conflict");
