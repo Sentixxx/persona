@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistant/titleguard"
 	"github.com/nwverse/persona/server/internal/assistant/titlelang"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -154,7 +155,10 @@ func ValidAgentName(title string) bool {
 	if title == "" || utf8.RuneCountInString(title) > agentNamingTitleRunes || badAgentName(title, "") || titlelang.IsSlugTitle(title) {
 		return false
 	}
-	if strings.ContainsAny(title, "\r\n<>`#") {
+	if tag, rest := titleguard.StripLeadingTag(title); tag != "" && (rest == "" || badAgentName(rest, "") || titlelang.IsSlugTitle(rest)) {
+		return false
+	}
+	if strings.ContainsAny(title, "\r\n<>`") || strings.HasPrefix(title, "#") {
 		return false
 	}
 	hasWords := false
@@ -187,7 +191,7 @@ func agentNameDue(v Settings, r agentNameRecord, c proto.Session, now time.Time,
 		}
 	} else if c.TitleManual || c.TitleSource == proto.TitleSourceManual || r.Manual || !knownAgentTitle(c) {
 		return false
-	} else if r.InitialTitle == "" && r.Changes == 0 && badAgentSessionName(c) && (r.Title == "" || !sameAgentNamingTitle(r.RawTitle, c)) {
+	} else if (r.InitialTitle == "" || titlelang.IsSlugTitle(r.InitialTitle)) && r.Changes == 0 && badAgentSessionName(c) && (r.Title == "" || !sameAgentNamingTitle(r.RawTitle, c)) {
 		return true
 	}
 	hours := agentNamingInterval(v)
@@ -546,21 +550,43 @@ func (s *Service) agentNamingSay(reason string) bool {
 // the app; the caller logs it, even if a later native-title recheck discards the result.
 func (s *Service) agentNameFromModel(ctx context.Context, machine, id string) (title, reason string) {
 	first, recent, err := s.agentNameDialogue(ctx, machine, id)
-	reason = "dialogue_unavailable"
-	var reply ai.Reply
-	if err == nil && first == "" && recent == "" {
-		err = errors.New("no dialogue")
-		reason = "no_dialogue"
+	if err != nil {
+		return "", agentNamingCtxReason(ctx, "dialogue_unavailable")
 	}
-	if err == nil {
-		reason = "model_call_failed"
-		reply, err = s.namingModel().Chat(ctx, ai.Request{System: prompts.RenderAgentSessionName(), Messages: []ai.Message{{Role: ai.RoleUser, Content: prompts.RenderAgentSessionNameInput(prompts.AgentSessionNameInput{First: first, Recent: recent, Language: titlelang.Hint(titlelang.Source(first, recent))})}}, MaxTokens: 256, BoundOutput: true})
-		if ai.IsNotConfigured(err) {
-			reason = "model_not_configured"
-		}
+	return s.agentNameFromDialogue(ctx, first, recent)
+}
+
+func finalizeAgentTitle(raw, first, lang string, firstLine bool) string {
+	cleaned := stripTitleThinking(raw)
+	if titleReplyIsThinkingLeak(cleaned) {
+		return ""
 	}
-	title = strings.TrimSpace(strings.Trim(strings.TrimSpace(reply.Text), "\"“”『』")) // i18n-ignore: punctuation normalization
-	if err == nil && (reply.Truncated || !ValidAgentName(title)) {
+	if firstLine {
+		cleaned = strings.Join(strings.Fields(firstTitleLine(cleaned)), " ")
+	}
+	candidate := strings.TrimSpace(strings.Trim(strings.TrimSpace(cleaned), "\"“”『』")) // i18n-ignore: punctuation normalization
+	if candidate == "" || strings.HasPrefix(candidate, "-") || strings.HasPrefix(candidate, "#") || strings.ContainsAny(candidate, "\r\n<>`") {
+		return ""
+	}
+	final, topic := titleguard.ApplyAgentTag(candidate, first, agentNamingTitleRunes)
+	if !ValidAgentName(topic) || !ValidAgentName(final) || titlelang.IsSlugForLanguage(topic, lang) || titlelang.IsSlugForLanguage(final, lang) {
+		return ""
+	}
+	return final
+}
+
+func (s *Service) agentNameFromDialogue(ctx context.Context, first, recent string) (title, reason string) {
+	if first == "" && recent == "" {
+		return "", agentNamingCtxReason(ctx, "no_dialogue")
+	}
+	lang := titlelang.Hint(titlelang.Source(first, recent))
+	reason = "model_call_failed"
+	reply, err := s.namingModel().Chat(ctx, ai.Request{System: prompts.RenderAgentSessionName(), Messages: []ai.Message{{Role: ai.RoleUser, Content: prompts.RenderAgentSessionNameInput(prompts.AgentSessionNameInput{First: first, Recent: recent, Language: lang})}}, MaxTokens: 256, BoundOutput: true})
+	if ai.IsNotConfigured(err) {
+		reason = "model_not_configured"
+	}
+	title = finalizeAgentTitle(reply.Text, first, lang, false)
+	if err == nil && (reply.Truncated || title == "") {
 		err = errors.New("invalid name")
 		reason = "invalid_name"
 		if reply.Truncated {
@@ -570,12 +596,16 @@ func (s *Service) agentNameFromModel(ctx context.Context, machine, id string) (t
 	if err == nil {
 		return title, ""
 	}
+	return "", agentNamingCtxReason(ctx, reason)
+}
+
+func agentNamingCtxReason(ctx context.Context, reason string) string {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		reason = "naming_timeout"
 	} else if errors.Is(ctx.Err(), context.Canceled) {
 		reason = "naming_canceled"
 	}
-	return "", reason
+	return reason
 }
 
 func (s *Service) rawAgentForNaming(ctx context.Context, machine, id string) (proto.Session, bool) {

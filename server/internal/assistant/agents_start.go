@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistant/titlelang"
 	"github.com/nwverse/persona/server/internal/assistant/webbundlereview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -204,8 +205,8 @@ func (s *Service) tabName(ctx context.Context, prompt string) string {
 	return s.tabNameWithTimeout(ctx, prompt, tabNameSyncTimeout)
 }
 
-// tabNameWithTimeout asks agent.title for a short herdr tab name using the given model budget. ""
-// when there is no message or the model fails: the node names it agent-<n>.
+// tabNameWithTimeout asks agent.title for a short localized Agent title using the given model budget.
+// "" when there is no message or the model fails: the session keeps its placeholder.
 func (s *Service) tabNameWithTimeout(ctx context.Context, prompt string, timeout time.Duration) string {
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
@@ -214,13 +215,12 @@ func (s *Service) tabNameWithTimeout(ctx context.Context, prompt string, timeout
 	if r := []rune(prompt); len(r) > 1500 {
 		prompt = string(r[:1500])
 	}
+	lang := titlelang.Hint(prompt)
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	// Reasoning models think first: 20 tokens came back empty. Thinking is off for this short tab name, and a
-	// cut-off chain-of-thought line is rejected before tabSlug turns it into "we-need-answer-title".
 	r, err := s.purposeModel("agent.title").Chat(cctx, ai.Request{
 		System:          prompts.RenderTabName(),
-		Messages:        []ai.Message{{Role: ai.RoleUser, Content: prompt}},
+		Messages:        []ai.Message{{Role: ai.RoleUser, Content: prompts.RenderTabNameInput(prompts.TabNameInput{Prompt: prompt, Language: lang})}},
 		MaxTokens:       200,
 		DisableThinking: true,
 	})
@@ -235,7 +235,7 @@ func (s *Service) tabNameWithTimeout(ctx context.Context, prompt string, timeout
 		s.logf("tab name: dropped thinking leakage %q", clip(oneLine(r.Text), 80))
 		return ""
 	}
-	name := tabSlug(cleaned)
+	name := finalizeAgentTitle(r.Text, prompt, lang, true)
 	if name == "" {
 		s.logf("tab name: nothing usable in %q", clip(oneLine(r.Text), 80))
 	}
@@ -243,12 +243,15 @@ func (s *Service) tabNameWithTimeout(ctx context.Context, prompt string, timeout
 }
 
 // nameStartedAgent records the dispatched Agent's initial Persona title. Use the actual tab label when the host
-// made the requested name unique. A later CLI or Persona rename can replace it.
+// made the requested name unique. Default placeholders stay out of InitialTitle so background naming can replace them.
 func (s *Service) nameStartedAgent(ctx context.Context, machine string, c proto.Session, requested string) string {
 	if requested == "" || c.SessionID == "" {
 		return requested
 	}
 	title := cmp.Or(c.HerdrTabName(), requested)
+	if defaultTabName.MatchString(title) {
+		return title
+	}
 	if err := s.putInitialAgentTitle(ctx, machine, c.SessionID, title); err != nil {
 		s.logf("dispatch: save session title for %q/%q: %v", machine, c.SessionID, err)
 	} else {
@@ -257,34 +260,9 @@ func (s *Service) nameStartedAgent(ctx context.Context, machine string, c proto.
 	return title
 }
 
-// localTabName starts an Agent without a model call. The existing fixed placeholder covers prompts with no ASCII
-// words and, unlike a meaningful local slug, remains eligible for the ordinary background naming pass if a late event is lost.
-func localTabName(prompt string) string { return cmp.Or(tabSlug(prompt), "persona") }
+func localTabName(prompt string) string { return titlelang.LocalTabName(prompt) }
 
-// tabSlug keeps what a tab name may be: lowercase ASCII letters and digits, single hyphens, at most 24 characters.
-func tabSlug(s string) string {
-	if i := strings.IndexByte(strings.TrimSpace(s), '\n'); i > 0 {
-		s = strings.TrimSpace(s)[:i]
-	}
-	var b strings.Builder
-	dash := false
-	for _, r := range strings.ToLower(s) {
-		switch {
-		case r >= 'a' && r <= 'z' || r >= '0' && r <= '9':
-			if dash && b.Len() > 0 {
-				b.WriteByte('-')
-			}
-			dash = false
-			b.WriteRune(r)
-		case r == '-' || r == '_' || r == ' ' || r == '/':
-			dash = true
-		}
-		if b.Len() >= 24 {
-			break
-		}
-	}
-	return strings.Trim(b.String()[:min(b.Len(), 24)], "-")
-}
+func tabSlug(s string) string { return titlelang.TabSlug(s) }
 
 // defaultTabName: a name nobody chose — the old fixed "persona", herdr's numbers, the agent-<n> fallback.
 var defaultTabName = lazyre.New(`^(persona(-\d+)?|\d+|agent-\d+)?$`)
