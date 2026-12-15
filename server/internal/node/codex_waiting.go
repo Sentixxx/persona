@@ -711,7 +711,7 @@ func (n *Node) attachCodexWait(ctx context.Context, w *codexWait, thread, how st
 			previous = w.id
 		}
 		n.state.put(thread, sessionState{TreeChildID: st.TreeChildID, TreePreviousID: previous, Pane: w.pane, Launcher: st.Launcher, Cwd: st.Cwd, Model: st.Model, ModelEffort: st.ModelEffort, CodexStartTier: st.CodexStartTier,
-			StartedAt: st.StartedAt, AppMode: st.AppMode, AppModeExplicit: st.AppModeExplicit, CreationID: st.CreationID, Incarnation: st.Incarnation, StartOpID: st.StartOpID, TreeWriter: st.TreeWriter, OrcaBackendWorkspace: st.OrcaBackendWorkspace})
+			StartedAt: st.StartedAt, AppMode: st.AppMode, AppModeExplicit: st.AppModeExplicit, CreationID: st.CreationID, Incarnation: st.Incarnation, TodoCreationID: st.TodoCreationID, StartOpID: st.StartOpID, TreeWriter: st.TreeWriter, OrcaBackendWorkspace: st.OrcaBackendWorkspace})
 	}
 	n.mu.Lock()
 	occupied := n.agents[thread].PaneID

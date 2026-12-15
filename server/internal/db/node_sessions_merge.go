@@ -11,7 +11,13 @@ import (
 // store-side projections, so the two must stay in lockstep.
 func MergeNodeSession(newer *NodeSession, older NodeSession) {
 	newer.AssistantStartID = firstNonEmpty(newer.AssistantStartID, older.AssistantStartID)
+	if older.CreationConversation != "" || newer.CreationID == "" || newer.Incarnation == "" ||
+		(older.CreationID != "" && older.CreationID != newer.CreationID) ||
+		(older.Incarnation != "" && older.Incarnation != newer.Incarnation) {
+		newer.CreationConversation = older.CreationConversation
+	}
 	newer.CreationID = firstNonEmpty(newer.CreationID, older.CreationID)
+	newer.TodoCreationID = firstNonEmpty(newer.TodoCreationID, older.TodoCreationID)
 	newer.Incarnation = firstNonEmpty(newer.Incarnation, older.Incarnation)
 	newer.LaunchTranscript = firstNonEmpty(newer.LaunchTranscript, older.LaunchTranscript)
 	newer.ParentSessionID = firstNonEmpty(newer.ParentSessionID, older.ParentSessionID)

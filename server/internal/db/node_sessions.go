@@ -35,22 +35,24 @@ func normalizeSegmentInputs(ids []string) []string {
 // rows without a launcher or directory; newer nodes ignore those rows when loading
 // and write no rows for sessions they did not start (#5510).
 type NodeSession struct {
-	CodexGoalPause   json.RawMessage `json:"codex_goal_pause,omitempty"`
-	ModelSource      json.RawMessage `json:"model_source,omitempty"`
-	CreationID       string          `json:"creation_id,omitempty"`
-	Incarnation      string          `json:"incarnation,omitempty"`
-	Model            string          `json:"model,omitempty"`
-	ModelFingerprint string          `json:"model_fingerprint,omitempty"`
-	ModelEffort      string          `json:"model_effort,omitempty"`
-	Origin           string          `json:"origin,omitempty"`       // manager-recorded conversation source, for model-call authorization
-	OriginKnown      bool            `json:"origin_known,omitempty"` // explicit manager decision; false on pre-upgrade records
-	ConfigDir        string          `json:"config_dir,omitempty"`   // the assistant's explicit Claude profile
-	Pane             string          `json:"pane,omitempty"`
-	OrcaTerminal     json.RawMessage `json:"orca_terminal,omitempty"`
-	Launcher         string          `json:"launcher"`
-	Cwd              string          `json:"cwd"`
-	StartedAt        time.Time       `json:"started_at"`
-	ExternalResume   bool            `json:"external_resume,omitempty"`
+	CodexGoalPause       json.RawMessage `json:"codex_goal_pause,omitempty"`
+	ModelSource          json.RawMessage `json:"model_source,omitempty"`
+	CreationID           string          `json:"creation_id,omitempty"`
+	TodoCreationID       string          `json:"todo_creation_id,omitempty"`
+	Incarnation          string          `json:"incarnation,omitempty"`
+	CreationConversation string          `json:"creation_conversation,omitempty"`
+	Model                string          `json:"model,omitempty"`
+	ModelFingerprint     string          `json:"model_fingerprint,omitempty"`
+	ModelEffort          string          `json:"model_effort,omitempty"`
+	Origin               string          `json:"origin,omitempty"`       // manager-recorded conversation source, for model-call authorization
+	OriginKnown          bool            `json:"origin_known,omitempty"` // explicit manager decision; false on pre-upgrade records
+	ConfigDir            string          `json:"config_dir,omitempty"`   // the assistant's explicit Claude profile
+	Pane                 string          `json:"pane,omitempty"`
+	OrcaTerminal         json.RawMessage `json:"orca_terminal,omitempty"`
+	Launcher             string          `json:"launcher"`
+	Cwd                  string          `json:"cwd"`
+	StartedAt            time.Time       `json:"started_at"`
+	ExternalResume       bool            `json:"external_resume,omitempty"`
 	// startUnknownOverride is private to the state writer: MergeNodeSession sets it so PutNodeSession can keep
 	// started_at_unknown for a coalesced legacy observation whose newer complete state no longer carries the
 	// UltracodeProcess that normally signals an unknown start. It is never read from JSON.
@@ -169,15 +171,32 @@ func (d *DB) PutNodeSession(ctx context.Context, machine, id string, s NodeSessi
 		}
 	}
 	_, err = d.pool.Exec(ctx, `WITH saved AS (
-		INSERT INTO node_sessions (machine_id, session_id, pane, launcher, cwd, started_at, tasks, updated_at, creation_id, incarnation)
-		VALUES ($1, $2, $3, $4, $5, COALESCE($6::timestamptz, now()), $7, now(), $15, $16)
+		INSERT INTO node_sessions (machine_id, session_id, pane, launcher, cwd, started_at, tasks, updated_at, creation_id, incarnation, creation_conversation)
+		VALUES ($1, $2, $3, $4, $5, COALESCE($6::timestamptz, now()), $7, now(), $15, $16, NULLIF($58,'')::uuid)
 		ON CONFLICT (machine_id, session_id) DO UPDATE SET pane = EXCLUDED.pane,
 		launcher = COALESCE(NULLIF(EXCLUDED.launcher, ''), node_sessions.launcher),
 		cwd = COALESCE(NULLIF(EXCLUDED.cwd, ''), node_sessions.cwd),
 		started_at = COALESCE($6::timestamptz, node_sessions.started_at), tasks = EXCLUDED.tasks, updated_at = now(),
 		creation_id = CASE WHEN node_sessions.creation_id = '' THEN EXCLUDED.creation_id ELSE node_sessions.creation_id END,
+		creation_conversation = CASE WHEN node_sessions.creation_conversation IS NULL
+			AND EXCLUDED.creation_id <> '' AND EXCLUDED.incarnation <> ''
+			AND (node_sessions.creation_id = '' OR node_sessions.creation_id = EXCLUDED.creation_id)
+			AND (node_sessions.incarnation = '' OR node_sessions.incarnation = EXCLUDED.incarnation)
+			THEN EXCLUDED.creation_conversation ELSE node_sessions.creation_conversation END,
 		incarnation = CASE WHEN node_sessions.incarnation = '' THEN EXCLUDED.incarnation ELSE node_sessions.incarnation END
-		RETURNING machine_id, session_id
+		RETURNING machine_id, session_id, creation_id, incarnation, creation_conversation
+	), resolved AS (
+		UPDATE session_creation_receipts r SET agy_conversation=s.creation_conversation FROM saved s
+		WHERE s.creation_conversation IS NOT NULL AND r.agy_conversation IS NULL
+			AND (r.machine_id,r.session_id,r.creation_id,r.incarnation)=(s.machine_id,s.session_id,s.creation_id,s.incarnation)
+		RETURNING r.machine_id,r.session_id,r.creation_id,r.incarnation,r.agy_conversation
+	), pinned AS (
+		UPDATE session_share_ownership o SET agy_conversation=r.agy_conversation FROM resolved r
+		WHERE o.agy_conversation IS NULL
+			AND (o.machine_id,o.session_id,o.creation_id,o.incarnation)=(r.machine_id,r.session_id,r.creation_id,r.incarnation)
+			AND NOT EXISTS (SELECT 1 FROM session_share_ownership other WHERE other.machine_id=r.machine_id
+				AND other.session_id<>r.session_id AND other.session_id LIKE 'agy-%'
+				AND COALESCE('agy-' || other.agy_conversation::text, other.session_id)='agy-' || r.agy_conversation::text)
 	) INSERT INTO settings (key, value, updated_at)
 		SELECT 'node_model.' || machine_id || '.' || session_id,
 		jsonb_build_object('model', $8::text, 'model_fingerprint', $9::text, 'model_effort', $10::text,
@@ -200,7 +219,8 @@ func (d *DB) PutNodeSession(ctx context.Context, machine, id string, s NodeSessi
 				THEN '' ELSE $51::text END,
 			'revoked_guest_room_id', CASE WHEN jsonb_typeof($17::jsonb) = 'array' AND jsonb_array_length($17::jsonb) = 0
 				THEN COALESCE(NULLIF($55::text, ''), NULLIF($51::text, ''), '') ELSE $55::text END,
-			'assistant_start_id', $52::text, 'codex_goal_pause', $53::jsonb, 'segment_operation', $54::text, 'automatic_compacts', $56::jsonb), now() FROM saved
+			'assistant_start_id', $52::text, 'codex_goal_pause', $53::jsonb, 'segment_operation', $54::text, 'automatic_compacts', $56::jsonb,
+			'todo_creation_id', $57::text), now() FROM saved
 		ON CONFLICT (key) DO UPDATE SET value = (CASE
 			WHEN COALESCE((settings.value->>'stop_cause_at')::bigint, 0) > $26
 				OR (COALESCE((settings.value->>'stop_cause_at')::bigint, 0) = $26
@@ -246,7 +266,8 @@ func (d *DB) PutNodeSession(ctx context.Context, machine, id string, s NodeSessi
 				'subagent_origin', COALESCE(NULLIF(settings.value->>'subagent_origin', ''), $50::text),
 				'codex_goal_pause', COALESCE($53::jsonb, settings.value->'codex_goal_pause'),
 				'segment_operation', COALESCE(NULLIF(settings.value->>'segment_operation', ''), $54::text),
-				'automatic_compacts', COALESCE($56::jsonb, settings.value->'automatic_compacts'))
+				'automatic_compacts', COALESCE($56::jsonb, settings.value->'automatic_compacts'),
+				'todo_creation_id', COALESCE(NULLIF(settings.value->>'todo_creation_id', ''), $57::text))
 			-- start_op_id is immutable once recorded: any later update keeps the original op id.
 			|| CASE WHEN COALESCE(settings.value->>'start_op_id', '') <> ''
 				THEN jsonb_build_object('start_op_id', settings.value->'start_op_id')
@@ -285,7 +306,7 @@ func (d *DB) PutNodeSession(ctx context.Context, machine, id string, s NodeSessi
 		modelRecovery, s.FollowsSetting, string(s.StopCause), s.StopCauseAt, s.AwaitingFirstMessage, jsonOrNil(s.IdleCompaction), s.Origin, s.OriginKnown,
 		s.EngineRuntime, jsonOrNil(s.ModelSource), s.DesktopPendingModel, s.DesktopPendingEffort, s.AppModeExplicit, s.RanAt, s.StartOpID, s.RemoteAgent,
 		jsonOrNil(segmentInputs), jsonOrNil(s.OrcaTerminal), s.RuntimeAssistant, jsonOrNil(s.AgyIdleUncompactable), s.ExternalResume, s.LaunchTranscript, s.AppModeAt,
-		jsonOrNil(s.AgyIdleCompacted), s.IsSubagent, s.ParentSessionID, s.ParentMachineID, s.SubagentOrigin, s.GuestRoomID, s.AssistantStartID, jsonOrNil(s.CodexGoalPause), s.SegmentOperation, s.RevokedGuestRoomID, s.AutomaticCompacts)
+		jsonOrNil(s.AgyIdleCompacted), s.IsSubagent, s.ParentSessionID, s.ParentMachineID, s.SubagentOrigin, s.GuestRoomID, s.AssistantStartID, jsonOrNil(s.CodexGoalPause), s.SegmentOperation, s.RevokedGuestRoomID, s.AutomaticCompacts, s.TodoCreationID, s.CreationConversation)
 	return err
 }
 
@@ -294,7 +315,7 @@ func (d *DB) PutNodeSession(ctx context.Context, machine, id string, s NodeSessi
 // settings holds a node_model row for every session ever started, so the row is fetched per session through
 // settings_pkey: a join on the computed key lets the planner hash all of settings instead. The jsonb comes back
 // whole because extracting its fields in an outer SELECT repeats the subquery once per field.
-const nodeSessionsSQL = `SELECT n.session_id, n.pane, n.launcher, n.cwd, n.started_at, n.tasks, n.creation_id, n.incarnation,
+const nodeSessionsSQL = `SELECT n.session_id, n.pane, n.launcher, n.cwd, n.started_at, n.tasks, n.creation_id, n.incarnation, COALESCE(n.creation_conversation::text,''),
 		COALESCE((SELECT s.value FROM settings s WHERE s.key = 'node_model.' || n.machine_id || '.' || n.session_id), '{}')
 		FROM node_sessions n
 		WHERE n.machine_id = $1 AND (n.started_at > now() - interval '60 days' OR n.creation_id <> '')`
@@ -303,6 +324,7 @@ const nodeSessionsSQL = `SELECT n.session_id, n.pane, n.launcher, n.cwd, n.start
 type nodeModel struct {
 	CodexGoalPause       json.RawMessage `json:"codex_goal_pause"`
 	Model                string          `json:"model"`
+	TodoCreationID       string          `json:"todo_creation_id"`
 	ModelFingerprint     string          `json:"model_fingerprint"`
 	ModelEffort          string          `json:"model_effort"`
 	Origin               string          `json:"origin"`
@@ -376,7 +398,7 @@ func (d *DB) NodeSessions(ctx context.Context, machine string) (map[string]NodeS
 		var id string
 		var s NodeSession
 		var m nodeModel
-		if err := rows.Scan(&id, &s.Pane, &s.Launcher, &s.Cwd, &s.StartedAt, &s.Tasks, &s.CreationID, &s.Incarnation, &m); err != nil {
+		if err := rows.Scan(&id, &s.Pane, &s.Launcher, &s.Cwd, &s.StartedAt, &s.Tasks, &s.CreationID, &s.Incarnation, &s.CreationConversation, &m); err != nil {
 			return nil, err
 		}
 		s.Model, s.ModelFingerprint, s.ModelEffort, s.AppMode, s.AppEffort = m.Model, m.ModelFingerprint, m.ModelEffort, m.AppMode, m.AppEffort
@@ -396,6 +418,7 @@ func (d *DB) NodeSessions(ctx context.Context, machine string) (map[string]NodeS
 		s.IdleCompaction = jsonOrNil(m.IdleCompaction)
 		s.CodexGoalPause = jsonOrNil(m.CodexGoalPause)
 		s.AutomaticCompacts = jsonOrNil(m.AutomaticCompacts)
+		s.TodoCreationID = m.TodoCreationID
 		s.AgyIdleUncompactable = jsonOrNil(m.AgyIdleUncompactable)
 		s.AgyIdleCompacted = jsonOrNil(m.AgyIdleCompacted)
 		s.IsSubagent = m.IsSubagent

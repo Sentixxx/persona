@@ -875,7 +875,7 @@ func (n *Node) decorateState(s *proto.Session, managesModel bool) (sessionState,
 			s.SetAliases(append(s.Aliases(), previous))
 		}
 		s.Launcher = st.Launcher
-		s.SetCreationID(st.CreationID)
+		s.SetCreationID(cmp.Or(st.TodoCreationID, legacyTodoCreationID(st.CreationID)))
 		s.OffLauncher = n.offLauncher(s.SessionID) // its claude not started by Persona's command (offlauncher.go)
 		if st.TaskExecution {
 			classifyTaskTurnFailure(s)
@@ -904,6 +904,13 @@ func (n *Node) decorateState(s *proto.Session, managesModel bool) (sessionState,
 		}
 	}
 	return st, ok
+}
+
+func legacyTodoCreationID(id string) string {
+	if strings.HasPrefix(id, "todo_") {
+		return id
+	}
+	return ""
 }
 
 func (n *Node) restoreSessionCwd(s *proto.Session, st sessionState) {

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -137,9 +138,10 @@ type Placement struct {
 
 // DeviceCall is device.call's params. Device is a machine id, or DeviceAll for DeviceDevicesList and fleet-wide DeviceInteractionsList.
 type DeviceCall struct {
-	Device string          `json:"device"`
-	Method string          `json:"method"`
-	Params json.RawMessage `json:"params,omitempty"`
+	Device          string                             `json:"device"`
+	Method          string                             `json:"method"`
+	Params          json.RawMessage                    `json:"params,omitempty"`
+	ShareDelegation *devicewire.ShareDelegationRequest `json:"share_delegation,omitempty"`
 }
 
 // The machine methods the assistant calls. The node's own methods go to the machine's node as they are; the hub
@@ -197,6 +199,7 @@ type Device struct {
 	ExternalInventory bool `json:"external_inventory,omitempty"`
 	// TaskInstructions: this node preserves delegated instructions separately, including fallback/resume.
 	TaskInstructions bool `json:"task_instructions,omitempty"`
+	TodoCreationID   bool `json:"todo_creation_id,omitempty"`
 	// ScratchWorkspace: this node supports managed isolated scratch directories (workspace.scratch.prepare).
 	SessionTreeLifecycle bool `json:"session_tree_lifecycle,omitempty"`
 	ScratchWorkspace     bool `json:"scratch_workspace,omitempty"`
