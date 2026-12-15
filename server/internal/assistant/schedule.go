@@ -203,20 +203,35 @@ func (t *Task) resetEmpty() {
 	schedulebackoff.ResetEmpty(&t.EmptyAnswerFails, &t.EmptyAnswerUntil, &t.EmptyAnswerInput)
 }
 
-func (t Task) emptyInput() string {
-	return schedulebackoff.Fingerprint(t.Prompt, t.PromptSelections, t.Launcher, t.Model, t.ModelRevision, t.Effort,
-		t.PermissionMode, t.MachineID, t.SessionID, t.ExecutionMachineID, t.Cwd, t.Space, t.Facts, t.Report, t.RunIf)
+func (t Task) emptyInput(own ModelBinding) string {
+	fields := []any{t.Prompt, t.PromptSelections, t.Launcher, t.Model, t.ModelRevision, t.Effort,
+		t.PermissionMode, t.MachineID, t.SessionID, t.ExecutionMachineID, t.Cwd, t.Space, t.Facts, t.Report, t.RunIf}
+	if own != (ModelBinding{}) {
+		fields = append(fields, own)
+	}
+	return schedulebackoff.Fingerprint(fields...)
 }
 
-func (t Task) emptyHold(now time.Time) (bool, bool) {
+func (s *Service) emptyInputOf(ctx context.Context, task Task) string {
+	record, err := s.modelRecord(ctx, "task."+task.ID)
+	if err != nil {
+		if task.EmptyAnswerInput != "" {
+			return task.EmptyAnswerInput
+		}
+		return task.emptyInput(ModelBinding{})
+	}
+	return task.emptyInput(record.Binding)
+}
+
+func (s *Service) emptyHoldOf(ctx context.Context, t Task, now time.Time) (bool, bool) {
 	if t.EmptyAnswerFails == 0 {
 		return false, false
 	}
-	return schedulebackoff.EmptyHold(t.EmptyAnswerFails, t.EmptyAnswerUntil, t.EmptyAnswerInput, t.emptyInput(), now)
+	return schedulebackoff.EmptyHold(t.EmptyAnswerFails, t.EmptyAnswerUntil, t.EmptyAnswerInput, s.emptyInputOf(ctx, t), now)
 }
 
-func (t Task) nextAfterEmptyHold(next, now time.Time) time.Time {
-	capped, backoff := t.emptyHold(now)
+func (s *Service) nextAfterEmptyHold(ctx context.Context, t Task, next, now time.Time) time.Time {
+	capped, backoff := s.emptyHoldOf(ctx, t, now)
 	return schedulebackoff.Next(t.Enabled, next, t.EmptyAnswerUntil, now, capped, backoff)
 }
 
@@ -2098,7 +2113,7 @@ func (s *Service) nextDue(ctx context.Context, now time.Time) time.Time {
 	defer sc.mu.Unlock()
 	var next time.Time
 	for _, t := range sc.tasks {
-		n := t.nextAfterEmptyHold(t.next(now, loc), now)
+		n := s.nextAfterEmptyHold(ctx, t, t.next(now, loc), now)
 		if until, ok := sc.held[t.ID]; ok && until.After(now) {
 			n = until // held for the owner (runDue): looked at again when the hold ends
 		}
@@ -2189,7 +2204,7 @@ func (s *Service) runDue(ctx context.Context, now time.Time) {
 			held[t.ID] = now.Add(10 * time.Second)
 			continue
 		}
-		if capped, backoff := t.emptyHold(now); capped || backoff {
+		if capped, backoff := s.emptyHoldOf(ctx, *t, now); capped || backoff {
 			continue
 		}
 		switch t.Repeat {
@@ -2431,7 +2446,7 @@ func (s *Service) updateRunResultMissing(r ScheduleRun, status, errText string, 
 		case status == runOK:
 			task.resetEmpty()
 		case status == runFailed && r.emptyAnswer && wasOK:
-			if schedulebackoff.FailEmpty(&task.EmptyAnswerFails, &task.EmptyAnswerUntil, &task.EmptyAnswerInput, task.emptyInput(), time.Now()) {
+			if schedulebackoff.FailEmpty(&task.EmptyAnswerFails, &task.EmptyAnswerUntil, &task.EmptyAnswerInput, s.emptyInputOf(context.Background(), *task), time.Now()) {
 				errText = i18n.T(s.lang(context.Background()), "assistant-schedule.empty_answer_paused", i18n.Args{"n": task.EmptyAnswerFails})
 				sc.runs[i].Error = errText
 			}
@@ -3285,7 +3300,7 @@ func (s *Service) watchScheduledRun(run ScheduleRun, t Task, m Device) {
 		if sc, err := s.lockedSchedule(ctx); err == nil {
 			if index := sc.indexLocked(t.ID); index >= 0 {
 				current := sc.tasks[index]
-				emptyCapped, _ = current.emptyHold(time.Now())
+				emptyCapped, _ = s.emptyHoldOf(ctx, current, time.Now())
 				if emptyCapped && !current.LastRun.After(run.of) {
 					text = current.LastError
 				}
@@ -3504,7 +3519,7 @@ func (s *Service) retryStillDueChecked(ctx context.Context, id string, failed Sc
 		s.logf("task %s: %s since its run failed; not retried", id, why)
 		return Task{}, false, nil
 	}
-	if capped, _ := cur.emptyHold(now); capped {
+	if capped, _ := s.emptyHoldOf(ctx, cur, now); capped {
 		return Task{}, false, nil
 	}
 	return cur, true, nil
@@ -3890,7 +3905,7 @@ func (s *Service) tasksView(ctx context.Context, keep func(Task) bool) []Task {
 			continue
 		}
 		t.Tags = append([]string{}, t.Tags...)
-		t.NextRun = t.nextAfterEmptyHold(t.next(now, loc), now)
+		t.NextRun = s.nextAfterEmptyHold(ctx, t, t.next(now, loc), now)
 		if !t.skipMatches(loc) {
 			t.clearSkip()
 		}

@@ -422,6 +422,7 @@ func taskEditConfig(t Task) Task {
 	t.LastRun, t.StatusRun = time.Time{}, time.Time{}
 	t.LastSessionID, t.LastStatus, t.LastError = "", "", ""
 	t.TodoProgress, t.StateNote, t.SignalMarks = nil, nil, nil
+	t.resetEmpty()
 	t.clearSkip() // a skip can be armed or consumed while a configuration edit is being validated
 	if t.Repeat == repeatInterval {
 		t.At = time.Time{} // due runs advance At; ArmedAt records a deliberate retime

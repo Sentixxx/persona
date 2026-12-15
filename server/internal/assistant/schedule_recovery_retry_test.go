@@ -111,7 +111,7 @@ func TestEmptyAnswersBackOffThenStopAutomaticRuns(t *testing.T) {
 		later := time.Now().Add(48 * time.Hour)
 		service.runDue(t.Context(), later)
 		synctest.Wait()
-		if hub.sent() != 1 || !service.nextDue(t.Context(), later).IsZero() || !got.nextAfterEmptyHold(got.next(later, time.UTC), later).IsZero() {
+		if hub.sent() != 1 || !service.nextDue(t.Context(), later).IsZero() || !service.nextAfterEmptyHold(t.Context(), got, got.next(later, time.UTC), later).IsZero() {
 			t.Fatal("a capped task ran again or still has a next run")
 		}
 		got.Prompt += " and say why"
@@ -140,7 +140,7 @@ func TestEmptyAnswerCapStopsAConsumedOneOffRetry(t *testing.T) {
 		now := time.Now().UTC()
 		task := emptyTestTask(now)
 		task.Repeat, task.EveryMinutes, task.At, task.Enabled = repeatOnce, 0, now, false
-		task.EmptyAnswerFails, task.EmptyAnswerUntil, task.EmptyAnswerInput = schedulebackoff.EmptyAnswerCap-1, now, task.emptyInput()
+		task.EmptyAnswerFails, task.EmptyAnswerUntil, task.EmptyAnswerInput = schedulebackoff.EmptyAnswerCap-1, now, task.emptyInput(ModelBinding{})
 		service, hub := newEmptyAnswerHarness(task, &memStore{})
 		got := watchEmptyRun(t, service, hub, task, "")
 		if hub.sent() != 0 || got.EmptyAnswerFails != schedulebackoff.EmptyAnswerCap {
@@ -157,7 +157,7 @@ func TestEmptyAnswerStreakSurvivesReload(t *testing.T) {
 		now := time.Now().UTC()
 		task := emptyTestTask(now)
 		task.At = now.Add(-time.Minute)
-		task.EmptyAnswerFails, task.EmptyAnswerUntil, task.EmptyAnswerInput = schedulebackoff.EmptyAnswerCap, now.Add(-time.Hour), task.emptyInput()
+		task.EmptyAnswerFails, task.EmptyAnswerUntil, task.EmptyAnswerInput = schedulebackoff.EmptyAnswerCap, now.Add(-time.Hour), task.emptyInput(ModelBinding{})
 		store := &memStore{}
 		service, hub := newEmptyAnswerHarness(task, store)
 		service.sched.mu.Lock()
@@ -190,12 +190,13 @@ func TestEmptyAnswerStreakSurvivesReload(t *testing.T) {
 func TestEmptyAnswerStreakClearsOnlyOnOwnerAction(t *testing.T) {
 	now := time.Now().UTC()
 	task := emptyTestTask(now)
-	task.EmptyAnswerFails, task.EmptyAnswerUntil, task.EmptyAnswerInput = schedulebackoff.EmptyAnswerCap, now, task.emptyInput()
+	task.EmptyAnswerFails, task.EmptyAnswerUntil, task.EmptyAnswerInput = schedulebackoff.EmptyAnswerCap, now, task.emptyInput(ModelBinding{})
+	service, _ := newEmptyAnswerHarness(task, &memStore{})
 	ticked := task
 	ticked.started(now.Add(time.Hour))
 	ticked.ended(runSkipped, "x", now.Add(time.Hour))
 	ticked.RunSessionID, ticked.At, ticked.Title = "chat-2", now.Add(2*time.Hour), "Renamed"
-	if held, _ := ticked.emptyHold(now.Add(time.Hour)); !held {
+	if held, _ := service.emptyHoldOf(t.Context(), ticked, now.Add(time.Hour)); !held {
 		t.Fatal("run bookkeeping or a rename released the capped task")
 	}
 	for name, edit := range map[string]func(*Task){
@@ -205,7 +206,7 @@ func TestEmptyAnswerStreakClearsOnlyOnOwnerAction(t *testing.T) {
 	} {
 		changed := task
 		edit(&changed)
-		if held, backoff := changed.emptyHold(now); held || backoff {
+		if held, backoff := service.emptyHoldOf(t.Context(), changed, now); held || backoff {
 			t.Fatalf("a %s change did not release the capped task", name)
 		}
 	}
@@ -221,7 +222,7 @@ func TestRunNowClearsTheEmptyAnswerStreak(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		now := time.Now().UTC()
 		task := emptyTestTask(now)
-		task.EmptyAnswerFails, task.EmptyAnswerUntil, task.EmptyAnswerInput = schedulebackoff.EmptyAnswerCap, now, task.emptyInput()
+		task.EmptyAnswerFails, task.EmptyAnswerUntil, task.EmptyAnswerInput = schedulebackoff.EmptyAnswerCap, now, task.emptyInput(ModelBinding{})
 		service, hub := newEmptyAnswerHarness(task, &memStore{})
 		if _, err := service.runTaskNow(t.Context(), task.ID, now); err != nil {
 			t.Fatal(err)
@@ -231,6 +232,98 @@ func TestRunNowClearsTheEmptyAnswerStreak(t *testing.T) {
 		}
 		finishEmptyAnswerDispatch(hub)
 	})
+}
+
+func TestEmptyAnswerCapReleasedByTheTaskOwnModel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		now := time.Now().UTC()
+		task := emptyTestTask(now)
+		task.At = now.Add(-time.Minute)
+		service, hub := newEmptyAnswerHarness(task, &memStore{})
+		saveOwn := func(binding ModelBinding) {
+			t.Helper()
+			record, err := service.modelRecord(ctx, "task."+task.ID)
+			if err == nil {
+				err = service.saveModelRecord(ctx, "task."+task.ID, record.Revision, binding)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		own := ModelBinding{Effort: "low"}
+		saveOwn(own)
+		task.EmptyAnswerFails, task.EmptyAnswerUntil, task.EmptyAnswerInput = schedulebackoff.EmptyAnswerCap, now, service.emptyInputOf(ctx, task)
+		setTasks(service, task)
+		service.runDue(ctx, now)
+		synctest.Wait()
+		if hub.sent() != 0 {
+			t.Fatal("a capped task was dispatched")
+		}
+		if err := service.saveModelRecord(ctx, purposeMain, 0, ModelBinding{Provider: "launcher.claude", Model: "main-model"}); err != nil {
+			t.Fatal(err)
+		}
+		service.runDue(ctx, now)
+		synctest.Wait()
+		if hub.sent() != 0 || !service.nextDue(ctx, now).IsZero() {
+			t.Fatal("a main chat model change released the capped task")
+		}
+		for name, change := range map[string]ModelBinding{
+			"launcher": {Provider: "launcher.codex", Effort: "low"},
+			"model":    {Model: "other-model", Effort: "low"},
+			"effort":   {Effort: "high"},
+		} {
+			saveOwn(change)
+			if capped, backoff := service.emptyHoldOf(ctx, task, now); capped || backoff {
+				t.Fatalf("the task's own %s change did not release it", name)
+			}
+			saveOwn(own)
+			if capped, _ := service.emptyHoldOf(ctx, task, now); !capped {
+				t.Fatalf("restoring the task's own %s left it released", name)
+			}
+		}
+		saveOwn(ModelBinding{Effort: "high"})
+		after, _ := taskByID(service, task.ID)
+		if after.emptyInput(ModelBinding{}) != task.emptyInput(ModelBinding{}) || service.nextDue(ctx, now).IsZero() {
+			t.Fatal("expected a new due time without changing stored task inputs")
+		}
+		service.runDue(ctx, now)
+		finishEmptyAnswerDispatch(hub)
+		if hub.sent() != 1 {
+			t.Fatalf("expected one dispatch after effort change, got %d", hub.sent())
+		}
+	})
+}
+
+func TestTaskEditKeepsEmptyAnswerRecordedDuringValidation(t *testing.T) {
+	now := time.Now().UTC()
+	task := emptyTestTask(now)
+	service, _ := newEmptyAnswerHarness(task, &memStore{})
+	run := ScheduleRun{ID: "run_1", Kind: "routine", RefID: task.ID, Title: task.Title, Due: now, At: now, of: now,
+		Status: runOK, MachineID: "server", SessionID: "s1"}
+	service.recordRun(run)
+	old, _ := taskByID(service, task.ID)
+	edited := old
+	edited.EveryMinutes = 30
+	edit, err := service.prepareTaskExecutionEdit(t.Context(), old, &edited, map[string]json.RawMessage{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.emptyAnswer = true
+	if _, err := service.updateRunResult(run, runFailed, "model.run: empty answer"); err != nil {
+		t.Fatal(err)
+	}
+	recorded, _ := taskByID(service, task.ID)
+	if recorded.EmptyAnswerFails != 1 {
+		t.Fatalf("the run recorded a streak of %d, want 1", recorded.EmptyAnswerFails)
+	}
+	if err := service.commitTaskExecutionEdit(t.Context(), &old, edited, edit); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := taskByID(service, task.ID)
+	if got.EveryMinutes != 30 || got.LastStatus != runFailed || got.EmptyAnswerFails != 1 || !got.EmptyAnswerUntil.Equal(recorded.EmptyAnswerUntil) || got.EmptyAnswerInput != recorded.EmptyAnswerInput {
+		t.Fatalf("edit lost the validated change, status or streak: %+v", got)
+	}
 }
 
 // TestScheduledProviderFailureRetriesAtAdvertisedRecoveryTime verifies that terminal provider failures carrying a
