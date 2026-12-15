@@ -518,6 +518,7 @@ func TestExternalInboxDirectionReusesTheSupervisorConversation(t *testing.T) {
 	target := externalTarget{Kind: "direction", ID: "dir_source"}
 	f.bind(t, externalPushRef(), target, externalRealtime())
 	f.hub.mu.Lock()
+	f.hub.hello.Locale = "zh-Hans"
 	f.hub.sessions["server"] = []proto.Session{{SessionID: "dir_source", Assistant: true, Status: proto.StatusWorking}}
 	f.hub.mu.Unlock()
 	now := f.collect(t, w.InboxSource{ID: "push", Things: []connector.InboxThing{
@@ -525,7 +526,7 @@ func TestExternalInboxDirectionReusesTheSupervisorConversation(t *testing.T) {
 	}})
 	f.sweep(t, now)
 	queued, ok := f.queuedRelays()
-	if !ok || len(queued["dir_source"]) != 1 || len(f.sent()) != 0 || len(f.feed(t, target)) != 1 {
+	if !ok || len(queued["dir_source"]) != 1 || queued["dir_source"][0] != "收件箱更新的通知" || len(f.sent()) != 0 || len(f.feed(t, target)) != 1 { // i18n-ignore: expected localized notice
 		t.Fatalf("direction update did not append once to its supervisor: %+v", queued)
 	}
 }

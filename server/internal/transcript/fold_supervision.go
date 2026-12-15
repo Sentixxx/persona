@@ -2,6 +2,7 @@ package transcript
 
 import (
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"slices"
 	"strings"
 
@@ -79,9 +80,9 @@ func CompletedSilentSupervisionRound(items []proto.Item) bool {
 		if it.Kind != proto.KindToolResult || it.IsError || it.ToolUseID == "" {
 			continue
 		}
-		use, ok := uses[it.ToolUseID]
-		if ok && silentSupervisionFinish(use.ToolName, it) {
-			silent = true
+		if use, ok := uses[it.ToolUseID]; ok {
+			name, _ := supervisionToolCall(use)
+			silent = silent || silentSupervisionFinish(name, it)
 		}
 	}
 	return silent
@@ -106,10 +107,26 @@ func promotedSupervisionRound(items []proto.Item, uses map[string]proto.Item) bo
 	return false
 }
 
-var supervisionTools = []string{"notify_user", "ask_user", "supervision_finish", "task_review"}
+var supervisionTools = []string{"notify_user", "ask_user", "supervision_finish", "task_review", "ask_escalate"}
 
-func IsSupervisionToolName(name string) bool {
-	return slices.Contains(supervisionTools, supervisionToolName(name))
+// ToolUseMayAffectSupervision reports whether a call can affect a supervision
+// round's visibility, including a dispatcher call with an incomplete stored item.
+func ToolUseMayAffectSupervision(use proto.Item) bool {
+	if use.Stored != nil && !use.Stored.Complete && compat.IsFoldMetaTool(use.ToolName) {
+		return true
+	}
+	name, _ := supervisionToolCall(use)
+	return slices.Contains(supervisionTools, name)
+}
+
+func supervisionToolCall(use proto.Item) (string, json.RawMessage) {
+	if name, input, ok := compat.FoldInnerCall(use.ToolName, use.ToolInput); ok {
+		if slices.Contains(supervisionTools, name) {
+			return name, input
+		}
+		return "", nil
+	}
+	return supervisionToolName(use.ToolName), use.ToolInput
 }
 
 func supervisionToolName(name string) string {
@@ -135,8 +152,25 @@ func supervisionFinishVisibility(result proto.Item) string {
 }
 
 func silentSupervisionFinish(toolName string, result proto.Item) bool {
-	return !result.IsError && supervisionToolName(toolName) == "supervision_finish" &&
+	return !result.IsError && toolName == "supervision_finish" &&
 		supervisionFinishVisibility(result) == "silent"
+}
+
+var internalEscalation = lazyre.New(`^Escalated (?:card \S+ to \S+ for review, with your reason and recommendation\. Wait for their decision or follow-up\.|[1-9]\d* card\(s\) of task \S+ to \S+ for review, with your reason and recommendation\.)$`)
+
+func internalAskEscalateResult(result proto.Item) bool {
+	text := StripToolResultTimestampHeaders(result.Text)
+	if internalEscalation.MatchString(text) {
+		return true
+	}
+	var receipt struct {
+		Background bool            `json:"background"`
+		Message    json.RawMessage `json:"message"`
+	}
+	if jsonv2.Unmarshal([]byte(text), &receipt, jsonv2.RejectUnknownMembers(true)) != nil || !receipt.Background {
+		return false
+	}
+	return len(receipt.Message) == 0 || receipt.Message[0] == '"'
 }
 
 // supervisionUserAction keeps successful explicit user actions visible even when
@@ -150,29 +184,34 @@ func supervisionUserAction(run []proto.Item, uses map[string]proto.Item) bool {
 		if !ok {
 			continue
 		}
-		switch supervisionToolName(use.ToolName) {
+		name, input := supervisionToolCall(use)
+		switch name {
 		case "notify_user", "ask_user":
 			return true
+		case "ask_escalate":
+			if !internalAskEscalateResult(result) {
+				return true
+			}
 		case "supervision_finish":
 			if supervisionFinishVisibility(result) == "user" {
 				return true
 			}
 		case "task_review":
-			var input struct {
+			var review struct {
 				Verdict   string `json:"verdict"`
 				UserCheck bool   `json:"user_check"`
 			}
-			if json.Unmarshal(use.ToolInput, &input) != nil {
+			if json.Unmarshal(input, &review) != nil {
 				continue
 			}
 			internalAccepted := false
-			if input.Verdict == "accepted" && !input.UserCheck {
+			if review.Verdict == "accepted" && !review.UserCheck {
 				var disposition struct {
 					Background bool `json:"background"`
 				}
 				internalAccepted = json.Unmarshal([]byte(StripToolResultTimestampHeaders(result.Text)), &disposition) == nil && disposition.Background
 			}
-			if (input.Verdict == "accepted" || input.Verdict == "needs_user") && !internalAccepted {
+			if (review.Verdict == "accepted" || review.Verdict == "needs_user") && !internalAccepted {
 				return true
 			}
 		}

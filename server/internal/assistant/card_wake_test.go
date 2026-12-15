@@ -132,6 +132,24 @@ func TestCardWakeOnlyUsesItsOwnTurnAndSkipsPossibleActions(t *testing.T) {
 	}
 }
 
+func TestCardWakeFoldedSupervisionFinish(t *testing.T) {
+	for _, test := range []struct {
+		name, input string
+		attempted   bool
+	}{
+		{"persona_tool_call", `{"name":"supervision_finish","arguments":{}}`, false},
+		{"mcp__persona__persona_call", `{"name":"supervision_finish","arguments":{"visibility":"silent"}}`, false},
+		{"persona_call", `{"name":"notify_user","arguments":{}}`, true},
+		{"persona_call", `{"name":"supervision_finish","arguments":[]}`, true},
+		{"mcp__other__persona_call", `{"name":"supervision_finish","arguments":{}}`, true},
+	} {
+		use := proto.Item{Kind: proto.KindToolUse, ToolName: test.name, ToolInput: []byte(test.input)}
+		if got := cardAnswerAttempted([]proto.Item{use}); got != test.attempted {
+			t.Errorf("cardAnswerAttempted(%q, %q) = %v, want %v", test.name, test.input, got, test.attempted)
+		}
+	}
+}
+
 func TestCardWakeSupervisionDigestEscalatesToNextRung(t *testing.T) {
 	e := newRouteEnv(t, nil, true)
 	ctx := context.Background()

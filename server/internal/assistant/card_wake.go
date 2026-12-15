@@ -211,6 +211,9 @@ func cardAnswerAttempted(items []proto.Item) bool {
 			continue
 		}
 		name := item.ToolName
+		if inner, _, ok := compat.FoldInnerCall(name, item.ToolInput); ok && inner == "supervision_finish" {
+			continue
+		}
 		if persona, ok := compat.PersonaMCPTool(name); ok {
 			name = persona
 		}

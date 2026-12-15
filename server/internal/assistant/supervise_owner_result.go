@@ -314,12 +314,12 @@ func ownerResultPageUsable(page historyPage, checkSupervisionTools bool) bool {
 		case proto.KindToolResult:
 			if checkSupervisionTools && item.ToolUseID != "" {
 				use, ok := uses[item.ToolUseID]
-				if !ok || transcript.IsSupervisionToolName(use.ToolName) {
+				if !ok || transcript.ToolUseMayAffectSupervision(use) {
 					return false
 				}
 			}
 		case proto.KindToolUse:
-			if checkSupervisionTools && transcript.IsSupervisionToolName(item.ToolName) {
+			if checkSupervisionTools && transcript.ToolUseMayAffectSupervision(item) {
 				return false
 			}
 		case proto.KindThinking:

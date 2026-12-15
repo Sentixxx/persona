@@ -1,6 +1,7 @@
 package transcript
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -57,6 +58,37 @@ func projectedSupervisionFixture(t *testing.T) (conv string, turn proto.TaskResu
 		},
 	}
 	return conv, turn, items, items[0], items[1], items[2], items[3]
+}
+
+func TestToolUseMayAffectSupervision(t *testing.T) {
+	for _, tc := range []struct {
+		name, input      string
+		incomplete, want bool
+	}{
+		{name: "mcp__persona__task_review", want: true},
+		{name: "mcp__persona__supervision_finish", want: true},
+		{name: "mcp__persona__notify_user", want: true},
+		{name: "mcp__persona__ask_user", want: true},
+		{name: "task_review", want: true},
+		{name: "supervision_finish", want: true},
+		{name: "Bash"},
+		{name: "Read"},
+		{name: "mcp__other__task_review"},
+		{name: "persona_call", input: `{"name":"task_review","arguments":{"verdict":"needs_user"}}`, want: true},
+		{name: "persona_tool_call", input: `{"name":"todo_create","arguments":{}}`},
+		{name: "mcp__persona__persona_tool_call", input: `{"name":"task_review","arguments":[] }`},
+		{name: "mcp__persona__persona_tool_call", incomplete: true, want: true},
+		{name: "mcp__other__persona_tool_call", incomplete: true},
+		{name: ""},
+	} {
+		use := proto.Item{ToolName: tc.name, ToolInput: json.RawMessage(tc.input)}
+		if tc.incomplete {
+			use.Stored = &proto.StoredItem{Complete: false}
+		}
+		if got := ToolUseMayAffectSupervision(use); got != tc.want {
+			t.Errorf("ToolUseMayAffectSupervision(%q, %q, incomplete=%t) = %v, want %v", tc.name, tc.input, tc.incomplete, got, tc.want)
+		}
+	}
 }
 
 // The canonical closure path: a visible final reply in the original

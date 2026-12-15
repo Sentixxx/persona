@@ -913,17 +913,12 @@ func TestInboxTodoForwardDeliveryStatesAndFallbacks(t *testing.T) {
 		}
 		turnInboxTodoForwardOn(t, s)
 		todo := supervisedTodo(t, s, "No agent PR task")
+		const url = "https://github.com/example/repo/pull/405"
 		s.todos.mu.Lock()
-		s.todos.todos[todo.ID].PRURL = "https://github.com/example/repo/pull/405"
+		s.todos.todos[todo.ID].PRURL = url
 		s.todos.mu.Unlock()
-		it := &InboxItem{
-			ID: "github:pr405", Source: "github", Kind: KindMention, Title: "PR #405", Sender: "reviewer",
-			Preview: "Needs changes", Last: "c1", UpdatedAt: time.Now(),
-			Connector: &InboxConnector{URL: "https://github.com/example/repo/pull/405"},
-		}
-		s.inbox.mu.Lock()
-		s.inbox.items[it.ID] = it
-		s.inbox.mu.Unlock()
+		it := artifactInboxItem(s, "github:pr405", url)
+		f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusWorking})
 		s.forwardInboxToTodos(ctx)
 		if it.TodoForward == nil || it.TodoForward.Status != TodoForwardFallback || !strings.Contains(it.TodoForward.Reason, "no bound agent") {
 			t.Fatalf("expected no-agent fallback, got %+v", it.TodoForward)
@@ -931,8 +926,9 @@ func TestInboxTodoForwardDeliveryStatesAndFallbacks(t *testing.T) {
 		if !it.open() {
 			t.Fatal("no-agent fallback must keep Inbox item open")
 		}
-		if !hasFallbackDelivery(s, f, "conv1", it.ID) {
-			t.Fatal("expected supervisor fallback delivery for no bound agent")
+		if q := queuedRelays(s, "conv1"); len(q) != 1 || q[0].Tool != noticeTool ||
+			q[0].FromTitle != "任务「No agent PR task」" || !strings.Contains(q[0].Text, it.ID) { // i18n-ignore: expected localized title
+			t.Fatalf("expected a localized fallback notice in the supervisor's queue, got %+v", q)
 		}
 	})
 }
@@ -1174,6 +1170,7 @@ func TestInboxTodoForwardMandatoryFallbackWorksWithoutInboxSignalsAndHandlesUnac
 
 	t.Run("default config (inbox_signals=false) and owner-waiting task still deliver fallback", func(t *testing.T) {
 		f := newFakeHub().withMachine()
+		f.hello.Locale = "en"
 		s := newServiceOn(t, f, &memStore{})
 		if _, err := s.updateSettings(ctx, func(v *Settings) error { v.Main = "conv1"; return nil }); err != nil {
 			t.Fatal(err)

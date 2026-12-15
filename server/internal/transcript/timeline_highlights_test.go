@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -184,6 +185,49 @@ func TestInputPreviewsWithHighlightsSupportsNonUserTurns(t *testing.T) {
 	want := []proto.UserInputPosition{{ID: "sup#0", Seq: 3, Preview: "Release review", Answer: "Release accepted with PR #99."}}
 	if !reflect.DeepEqual(hi, want) {
 		t.Fatalf("highlighted previews:\ngot:  %+v\nwant: %+v", hi, want)
+	}
+}
+
+func TestWrappedSupervisionTimelineHighlights(t *testing.T) {
+	for _, tc := range []struct {
+		name, tool, input, result string
+		marks                     []string
+	}{
+		{"owner answer", "mcp__persona__persona_tool_call", `{"name":"ask_user","arguments":{}}`, "The user answered:\n- Scope → Phase 1", []string{proto.MarkStarred, proto.MarkDecision}},
+		{"review needs owner", "persona_call", `{"name":"task_review","arguments":{"verdict":"needs_user"}}`, "Decision card sent.", []string{proto.MarkStarred, proto.MarkDecision}},
+		{"notification", "persona.persona_call", `{"name":"notify_user","arguments":{}}`, "Notification sent.", []string{proto.MarkStarred, proto.MarkDelivered}},
+		{"silent finish", "persona_tool_call", `{"name":"supervision_finish","arguments":{"visibility":"silent"}}`, `{"visibility":"silent"}`, nil},
+		{"malformed call", "persona_tool_call", `{"name":"ask_user","arguments":[]}`, "The user answered:\n- Scope → Phase 1", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			items := []proto.Item{
+				{ID: "wake", Seq: 1, Role: "user", Kind: proto.KindText, Text: "Check the work.", Source: &proto.MessageSource{Kind: proto.SourceSupervision}},
+				{Seq: 2, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "call", ToolName: tc.tool, ToolInput: json.RawMessage(tc.input)},
+				{Seq: 3, Role: "user", Kind: proto.KindToolResult, ToolUseID: "call", Text: tc.result},
+			}
+			if tc.name != "silent finish" {
+				items = append(items,
+					proto.Item{Seq: 4, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "finish", ToolName: "supervision_finish"},
+					proto.Item{Seq: 5, Role: "user", Kind: proto.KindToolResult, ToolUseID: "finish", Text: `{"visibility":"silent"}`},
+				)
+			}
+			got := UserInputPositionsWithHighlights(items, true, nil, []string{"wake"})
+			compact := NewCompactHighlightIndex(nil, []string{"wake"})
+			compact.Add(items[:2])
+			compact.Add(items[2:])
+			if indexed := compact.Index("history").Inputs; !slices.EqualFunc(indexed, got, proto.UserInputPosition.Equal) {
+				t.Fatalf("streaming highlights = %+v, want %+v", indexed, got)
+			}
+			if tc.marks == nil {
+				if len(got) != 0 {
+					t.Fatalf("silent round is highlighted: %+v", got)
+				}
+				return
+			}
+			if len(got) != 1 || !reflect.DeepEqual(got[0].Marks, tc.marks) {
+				t.Fatalf("highlights = %+v, want one turn with %v", got, tc.marks)
+			}
+		})
 	}
 }
 

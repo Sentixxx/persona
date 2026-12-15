@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -1517,13 +1518,14 @@ func (s *Service) fallbackInboxForwardToSupervisor(ctx context.Context, it *Inbo
 	}
 	msg := relayMsg{
 		From:      t.ID,
-		FromTitle: "Task " + clip(oneLine(t.Title), 60),
+		FromTitle: i18n.T(s.lang(ctx), "assistant-conversations.task_notice_source", i18n.Args{"title": clip(oneLine(t.Title), 60)}),
 		Tool:      noticeTool,
 		Text:      formatInboxTodoForwardFallbackNotice(it, t, canonicalURL, reason, envelope),
 		OnceID:    namedClientID("inbox-todo-forward-fallback\n" + it.ID + "\n" + t.ID + "\n" + it.Last),
 		At:        time.Now().UTC(),
 	}
-	if accepted, failReason := s.deliverFallbackRelay(ctx, machineID, convID, msg); accepted {
+	accepted, failReason := s.deliverFallbackRelay(ctx, machineID, convID, msg)
+	if accepted {
 		return todoForwardDelivery{
 			status:       TodoForwardFallback,
 			machineID:    machineID,
@@ -1531,13 +1533,8 @@ func (s *Service) fallbackInboxForwardToSupervisor(ctx context.Context, it *Inbo
 			reason:       reason,
 			commitLedger: true,
 		}
-	} else {
-		return todoForwardDelivery{
-			status:       TodoForwardFailed,
-			reason:       reason + " (" + failReason + ")",
-			commitLedger: false,
-		}
 	}
+	return todoForwardDelivery{status: TodoForwardFailed, reason: reason + " (" + failReason + ")"}
 }
 
 func (s *Service) recordTodoForwardAudit(ctx context.Context, it *InboxItem, t Todo, canonicalURL, status, machineID, sessionID, reason string) {

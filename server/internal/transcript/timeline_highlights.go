@@ -395,8 +395,9 @@ func extractHighlightEvent(it proto.Item) highlightEvent {
 func extractToolUseHighlight(ev *highlightEvent, it proto.Item) {
 	canon := compat.CanonicalMCPToolName(it.ToolName)
 	base := bareToolName(canon)
-	ev.supervisionTool = supervisionToolName(it.ToolName)
-	if highlightDecisionTools[canon] || (isPersonaMCPTool(canon) && highlightDecisionTools[base]) {
+	name, args := supervisionToolCall(it)
+	ev.supervisionTool = name
+	if name == "ask_user" || highlightDecisionTools[canon] || (isPersonaMCPTool(canon) && highlightDecisionTools[base]) {
 		ev.isDecisionTool = true
 	}
 	if highlightSendFileTools[canon] || (isPersonaMCPTool(canon) && highlightSendFileTools[base]) {
@@ -418,7 +419,7 @@ func extractToolUseHighlight(ev *highlightEvent, it proto.Item) {
 			Verdict   string `json:"verdict"`
 			UserCheck bool   `json:"user_check"`
 		}
-		if json.Unmarshal(it.ToolInput, &input) == nil {
+		if json.Unmarshal(args, &input) == nil {
 			ev.taskReviewVerdict = input.Verdict
 			ev.taskReviewUserCheck = input.UserCheck
 		}
