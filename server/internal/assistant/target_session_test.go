@@ -88,7 +88,7 @@ func TestResolveTargetSessionForEveryDelivery(t *testing.T) {
 func TestDeliveryPathsUseTargetSessionResolver(t *testing.T) {
 	boundaries := map[string][]string{
 		"inbox_handoff.go":       {"sendHandoff"},
-		"ask_route.go":           {"askLadder"},
+		"ask_route.go":           {"askLadderFor"},
 		"internal_card.go":       {"internalReviewer"},
 		"card_nonowner_route.go": {"nonOwnerCardTarget", "scheduleFailureTarget"},
 		"projects_wire.go":       {"ResolveReportTarget"},
