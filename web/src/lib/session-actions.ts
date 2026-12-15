@@ -2,7 +2,7 @@
 // (docs/protocol/protocol.md `/mutes`, `/modes`, `/rename`; iOS Pins.togglingMute, SessionModes).
 import { t } from "../i18n";
 import type { AgentMutes } from "./agent-groups";
-import { herdrTabName, sessionCan } from "./format";
+import { sessionCan, sessionCanRename } from "./format";
 import type { Session } from "./types";
 
 export interface ModeOption {
@@ -174,19 +174,19 @@ export function toggleMute(s: Pick<Session, "machine_id" | "session_id" | "space
   return { spaces: m.spaces, sessions: spaceMuted ? sessions : [...sessions, k], allowed };
 }
 
-/** The rename request (iOS RenameSessionAlert): only what changed; the herdr tab only for an agent in a herdr pane.
- * Returns null when nothing changed. */
-export function renameBody(s: Session, tab: string, title: string, unified = false): { tab_name?: string; title?: string } | null {
-  const t = tab.trim(), n = title.trim();
-  if (unified) {
-    if (!t) return null;
-    const cli = s.agent ?? "claude";
-    const syncTitle = cli === "claude" || cli === "codex";
-    if (t === herdrTabName(s) && (!syncTitle || t === s.title)) return null;
-    return syncTitle ? { tab_name: t, title: t } : { tab_name: t };
-  }
+export function renameTargets(session: Session) {
+  const allowed = sessionCanRename(session);
+  const hasTab = allowed && !session.assistant && Boolean(session.slot_id || session.tab_id);
+  const hasTitle = allowed && (session.assistant || session.source_kind === "runtime" || !session.agent || session.agent === "claude" || session.agent === "codex");
+  return { hasTab, hasTitle };
+}
+
+export function renameUnifiedBody(session: Session, name: string): { tab_name?: string; title?: string } | null {
+  const value = name.trim();
+  if (!value) return null;
+  const { hasTab, hasTitle } = renameTargets(session);
   const body: { tab_name?: string; title?: string } = {};
-  if (!s.assistant && s.slot_id && t && t !== (s.slot_name ?? "")) body.tab_name = t;
-  if (n && n !== s.title) body.title = n;
+  if (hasTab && value !== session.slot_name) body.tab_name = value;
+  if (hasTitle && value !== session.title) body.title = value;
   return Object.keys(body).length ? body : null;
 }

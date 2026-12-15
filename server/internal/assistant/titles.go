@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistant/titleguard"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -390,7 +391,7 @@ func (s *Service) makeTitle(ctx context.Context, started time.Time, first, reply
 		if topic == "" {
 			topic = "新对话"
 		}
-		return day + " | " + titleFallback + " | " + topic, final
+		return titleguard.Compose(day, titleFallback, topic, titleguard.LeadingTag(first)), final
 	}
 	if strings.TrimSpace(first) == "" {
 		return fallback(false)
@@ -433,11 +434,11 @@ func (s *Service) makeTitle(ctx context.Context, started time.Time, first, reply
 		leaked := titleReplyIsThinkingLeak(cleaned)
 		kind, topic, ok := parseTitleMax(cleaned, max)
 		if ok && !leaked {
-			return day + " | " + kind + " | " + topic, true
+			return titleguard.Compose(day, kind, topic, titleguard.LeadingTag(first)), true
 		}
 		if misformed {
 			if kind != "" && !leaked { // a known kind and a topic that is still too long: cut it
-				return day + " | " + kind + " | " + cutRunes(topic, max), true
+				return titleguard.Compose(day, kind, cutRunes(topic, max), titleguard.LeadingTag(first)), true
 			}
 			return fallback(true)
 		}

@@ -7,7 +7,7 @@ import { api, enc, errorText, sessionPath } from "../../lib/api";
 import { herdrTabName, sessionCan, sessionTitle } from "../../lib/format";
 import { sessionEngineName } from "../../lib/engine-names";
 import { useHerdrTabName } from "../../lib/agents-display";
-import { renameBody } from "../../lib/session-actions";
+import { renameTargets, renameUnifiedBody } from "../../lib/session-actions";
 import { href, navigate } from "../../lib/router";
 import { askOnTheSide, SIDE_TEXT_MAX, sideParentOf } from "../../lib/side-chat";
 import { showSide } from "../../lib/side-panel";
@@ -18,24 +18,23 @@ import { homeSession } from "../../lib/space-name";
 import { currentLanguage, t } from "../../i18n";
 import { cleanupReady, KEEP, runCleanup, useAgentWorktree, WorktreeCleanup, type Cleanup } from "./SessionWorktreeCleanup";
 
-// "Rename": the terminal tab and the session's name (Claude's /rename), each only when changed (iOS RenameSessionAlert).
 export function RenameDialog({ session, open, onClose }: { session: Session; open: boolean; onClose: () => void }) {
-  const [tab, setTab] = useState("");
   const [title, setTitle] = useState("");
   const [busy, setBusy] = useState(false);
   const preferTab = useHerdrTabName();
+  const { hasTab, hasTitle } = renameTargets(session);
   useEffect(() => {
     if (!open) return;
-    setTab(session.slot_name ?? "");
-    setTitle(session.title ?? "");
+    const preferred = hasTab && (preferTab || !hasTitle) ? herdrTabName(session) : "";
+    setTitle(preferred || session.title?.trim() || session.slot_name?.trim() || "");
     // only when it opens: a push while typing must not overwrite the field
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
-  const hasTab = !session.assistant && Boolean(session.slot_id);
-  const unified = preferTab && Boolean(herdrTabName(session));
-  // the tab is in the session's own engine: Orca's, Tern's, herdr's (#17053)
-  const engine = sessionEngineName(session);
-  const body = renameBody(session, tab, title, unified);
+  const body = renameUnifiedBody(session, title);
+  const hint = session.assistant ? t("chat-sessiondialogs.rename_hint_assistant")
+    : !sessionCan(session, "terminal") ? ""
+    : hasTab ? t(hasTitle ? "chat-sessiondialogs.rename_hint_unified" : "chat-sessiondialogs.rename_hint_tab_only")
+    : t(session.agent === "codex" ? "chat-sessiondialogs.rename_hint_codex" : "chat-sessiondialogs.rename_hint_agent");
   const save = async () => {
     // the form submits on Enter while the field stays editable: a second Enter would rename (type /rename) twice
     if (busy) return;
@@ -57,7 +56,7 @@ export function RenameDialog({ session, open, onClose }: { session: Session; ope
   };
   return (
     <Dialog
-      open={open}
+      open={open && (hasTab || hasTitle)}
       onClose={onClose}
       title={t("chat-sessiondialogs.rename")}
       footer={
@@ -78,12 +77,8 @@ export function RenameDialog({ session, open, onClose }: { session: Session; ope
           void save();
         }}
       >
-        {unified ? <Field label={t("chat-sessiondialogs.name")} value={tab} onChange={setTab} autoFocus /> : <>
-          {hasTab && <Field label={t("chat-sessiondialogs.tab_name", { engine })} value={tab} onChange={setTab} autoFocus />}
-          <Field label={t("chat-sessiondialogs.session_name")} value={title} onChange={setTitle} autoFocus={!hasTab} />
-        </>}
-        {/* the agent's hint is about herdr's tab and Claude's /rename: a session without a terminal (a runtime's) has neither */}
-        {(session.assistant || sessionCan(session, "terminal")) && <p className="text-label leading-relaxed text-ink-3">{unified ? t("chat-sessiondialogs.rename_hint_unified", { engine }) : session.assistant ? t("chat-sessiondialogs.rename_hint_assistant") : t("chat-sessiondialogs.rename_hint_agent", { engine })}</p>}
+        <Field label={t("chat-sessiondialogs.name")} value={title} onChange={setTitle} autoFocus />
+        {hint && <p className="text-label leading-relaxed text-ink-3">{hint}</p>}
         <button type="submit" hidden />
       </form>
     </Dialog>

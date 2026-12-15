@@ -13,15 +13,15 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"golang.org/x/sync/singleflight"
-
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistant/titlelang"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodegraph"
 	"github.com/nwverse/persona/server/internal/nodegraphwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"golang.org/x/sync/singleflight"
 )
 
 const agentNamingKey = "agent.naming.v1"
@@ -151,7 +151,7 @@ func badAgentName(title, cwd string) bool {
 }
 
 func ValidAgentName(title string) bool {
-	if title == "" || utf8.RuneCountInString(title) > agentNamingTitleRunes || badAgentName(title, "") {
+	if title == "" || utf8.RuneCountInString(title) > agentNamingTitleRunes || badAgentName(title, "") || titlelang.IsSlugTitle(title) {
 		return false
 	}
 	if strings.ContainsAny(title, "\r\n<>`#") {
@@ -554,7 +554,7 @@ func (s *Service) agentNameFromModel(ctx context.Context, machine, id string) (t
 	}
 	if err == nil {
 		reason = "model_call_failed"
-		reply, err = s.namingModel().Chat(ctx, ai.Request{System: prompts.RenderAgentSessionName(), Messages: []ai.Message{{Role: ai.RoleUser, Content: prompts.RenderAgentSessionNameInput(prompts.AgentSessionNameInput{First: first, Recent: recent})}}, MaxTokens: 256, BoundOutput: true})
+		reply, err = s.namingModel().Chat(ctx, ai.Request{System: prompts.RenderAgentSessionName(), Messages: []ai.Message{{Role: ai.RoleUser, Content: prompts.RenderAgentSessionNameInput(prompts.AgentSessionNameInput{First: first, Recent: recent, Language: titlelang.Hint(titlelang.Source(first, recent))})}}, MaxTokens: 256, BoundOutput: true})
 		if ai.IsNotConfigured(err) {
 			reason = "model_not_configured"
 		}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canSwitchToBypass, efforts, effortOptions, effortTitle, hasEffortOnly, hasModes, isMuted, listedModesOf, modeTitle, renameBody, switchableModes, toggleMute } from "./session-actions";
+import { canSwitchToBypass, efforts, effortOptions, effortTitle, hasEffortOnly, hasModes, isMuted, listedModesOf, modeTitle, renameUnifiedBody, switchableModes, toggleMute } from "./session-actions";
 import type { Session } from "./types";
 
 const s = (over: Partial<Session> = {}): Session => ({ machine_id: "mac", session_id: "s1", title: "修登录", cwd: "/home/me/app", status: "idle", space_name: "app", slot_id: "p1", slot_name: "login", ...over });
@@ -126,18 +126,20 @@ describe("modes", () => {
 
 describe("rename", () => {
   it("sends only what changed", () => {
-    expect(renameBody(s(), "login", "修登录")).toBeNull();
-    expect(renameBody(s(), "auth", "修登录")).toEqual({ tab_name: "auth" });
-    expect(renameBody(s(), "login", "修登录页")).toEqual({ title: "修登录页" });
-    expect(renameBody(s(), " auth ", " 新名 ")).toEqual({ tab_name: "auth", title: "新名" });
+    expect(renameUnifiedBody(s({ title: "login" }), "login")).toBeNull();
+    expect(renameUnifiedBody(s(), "修登录")).toEqual({ tab_name: "修登录" });
+    expect(renameUnifiedBody(s(), "login")).toEqual({ title: "login" });
+    expect(renameUnifiedBody(s(), " auth ")).toEqual({ tab_name: "auth", title: "auth" });
+    expect(renameUnifiedBody(s({ agent: "gemini" }), "auth")).toEqual({ tab_name: "auth" });
+    expect(renameUnifiedBody(s({ capabilities: { rename: false } }), "auth")).toBeNull();
   });
 
   it("never renames a tab the agent has not got", () => {
-    expect(renameBody(s({ slot_id: undefined }), "auth", "x")).toEqual({ title: "x" });
-    expect(renameBody(s({ assistant: true }), "auth", "x")).toEqual({ title: "x" });
+    expect(renameUnifiedBody(s({ slot_id: undefined }), "x")).toEqual({ title: "x" });
+    expect(renameUnifiedBody(s({ assistant: true }), "x")).toEqual({ title: "x" });
   });
 
   it("ignores empty names", () => {
-    expect(renameBody(s(), "", "")).toBeNull();
+    expect(renameUnifiedBody(s(), "")).toBeNull();
   });
 });
