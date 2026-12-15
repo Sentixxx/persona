@@ -846,6 +846,7 @@ func (n *Node) handleHook(ctx context.Context, req sockRequest) (any, error) {
 
 	case in.HookEventName == "PermissionRequest":
 		ix.Kind, ix.Summary = proto.IxPermission, toolSummary(in.ToolName, in.ToolInput)
+		ix.ContextText = approvalContextText(in.LastAssistantMessage)
 		// Assistant grants live at the hub so revocation applies to the next request. File grants cover
 		// only the file's directory; terminal Agents retain Claude's own whole-tool session rules.
 		if err := n.awaitStateLoaded(ctx); err != nil {

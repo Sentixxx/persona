@@ -972,7 +972,25 @@ func (n *Node) recordStartSubagent(s *proto.Session, parentSID, parentMID, origi
 }
 
 func snippet(s string) string {
-	const most = 200
+	return snippetLimit(s, 200)
+}
+
+// approvalContextText is the assistant's explanation attached to a permission card as its background. It keeps
+// more of the message than the one-line preview (the card folds the rest), but stays bounded for the wire and store.
+func approvalContextText(last string) string {
+	text := snippetLimit(last, approvalContextMaxRunes)
+	const marker = "<persona-"
+	for index := range text {
+		if text[index] == '<' && len(text)-index >= len(marker) && strings.EqualFold(text[index:index+len(marker)], marker) {
+			return strings.TrimSpace(text[:index])
+		}
+	}
+	return text
+}
+
+const approvalContextMaxRunes = 1200
+
+func snippetLimit(s string, most int) string {
 	s = wire.AssistantCardText(s)
 	// One pass instead of strings.Fields, Join and []rune over the whole reply: runs of white space become one space,
 	// leading and trailing space go, and the walk stops once there is more than most runes to show.

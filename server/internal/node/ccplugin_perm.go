@@ -664,6 +664,7 @@ func (n *Node) askCCPluginPermission(ctx context.Context, claude claudeProc, in 
 
 	default:
 		ix.Kind, ix.Summary = proto.IxPermission, toolSummary(in.ToolName, in.ToolInput)
+		ix.ContextText = approvalContextText(in.LastAssistantMessage)
 		ctx, answered, stop := n.decided.watch(ctx, permissionKey(in))
 		defer stop()
 		if n.decided.grace(ctx, answered) {
