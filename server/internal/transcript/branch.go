@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"strings"
 	"time"
 	"unicode"
@@ -308,6 +309,22 @@ func (t *branchTree) prepend(older []treeRec) []string {
 
 // kept is a new tree with what survives a rebuild: the roots the node set, and the lines that were under them then.
 func (t *branchTree) kept() branchTree { return branchTree{manual: t.manual, marked: t.marked} }
+
+// keptCopy gives a tree built outside the lock its own maps.
+func (t *branchTree) keptCopy() branchTree {
+	if t == nil {
+		return branchTree{}
+	}
+	return branchTree{manual: maps.Clone(t.manual), marked: maps.Clone(t.marked)}
+}
+
+// sameKept checks for changes to roots and marked lines since the scan started.
+func (t *branchTree) sameKept(k branchTree) bool {
+	if t == nil {
+		return len(k.manual) == 0 && len(k.marked) == 0
+	}
+	return maps.Equal(t.manual, k.manual) && maps.Equal(t.marked, k.marked)
+}
 
 // subtree is a line and everything that grew from it, abandoned or not.
 func (t *branchTree) subtree(uuid string) []string {

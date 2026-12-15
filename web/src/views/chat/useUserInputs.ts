@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import { api, sessionHistoryNotFound, sessionPath } from "../../lib/api";
+import { api, ApiError, HubTimeoutError, sessionHistoryNotFound, sessionPath } from "../../lib/api";
 import { validUserInputIndex, type UserInputIndex } from "../../lib/user-input-index";
-import { endPull, pullKey, pullWait, startPull } from "../../lib/pull-gate";
+import { endPull, pullKey, pullStopped, pullWait, resumePull, startPull } from "../../lib/pull-gate";
 
 /** Separate lightweight metadata from transcript loading; never fetch older bodies for a hover or a scroll frame. */
 export function useUserInputs(mid: string, sid: string, history: string | undefined, newestInput: string | undefined, enabled: boolean, reload?: () => void, replaceEpoch?: number) {
@@ -16,6 +16,7 @@ export function useUserInputs(mid: string, sid: string, history: string | undefi
     reloadNow.current?.();
   }, []);
   const [state, setState] = useState<{ scope: string; index: UserInputIndex } | null>(null);
+  useEffect(() => resumePull(pullKey("inputs", mid, sid)), [mid, sid]);
   useEffect(() => {
     if (!enabled) return;
     let alive = true;
@@ -25,13 +26,13 @@ export function useUserInputs(mid: string, sid: string, history: string | undefi
     // longer, up to five minutes (lib/pull-gate.ts, #13677): it reads the whole transcript on the computer.
     const key = pullKey("inputs", mid, sid);
     let holding = false; // this view's read is out: it ends the gate's turn, at the latest when the view goes away
-    const finish = (outcome: "ok" | "failed" | "aborted") => {
+    const finish = (outcome: "ok" | "failed" | "timeout" | "aborted") => {
       if (!holding) return;
       holding = false;
       endPull(key, outcome, Date.now());
     };
     const load = () => {
-      if (!alive) return;
+      if (!alive || pullStopped(key)) return;
       const wait = startPull(key, Date.now());
       if (wait > 0) {
         timer = window.setTimeout(load, wait);
@@ -59,8 +60,9 @@ export function useUserInputs(mid: string, sid: string, history: string | undefi
         }
         // Keep the loaded-only compatibility rail while an older/offline node catches up; failures remain retryable,
         // after the gate's wait.
-        finish("failed");
-        timer = window.setTimeout(load, pullWait(key, Date.now()));
+        const timeout = e instanceof HubTimeoutError || (e instanceof ApiError && (e.code === "timeout" || e.status === 504 || e.status === 408));
+        finish(timeout ? "timeout" : "failed");
+        if (!pullStopped(key)) timer = window.setTimeout(load, pullWait(key, Date.now()));
       });
     };
     load();
