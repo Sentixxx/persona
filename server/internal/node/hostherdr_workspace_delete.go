@@ -192,6 +192,8 @@ func (n *Node) herdrWorktreeDelete(ctx context.Context, id string, in workspaceD
 	if in.CloseOnly {
 		err = target.route.c.WorkspaceClose(ctx, target.route.id)
 	} else {
+		n.harvestWorktreeTargetCache(ctx, target.workspace.Cwd)
+		prepareSeededWorktreeRemoval(target.workspace.Cwd)
 		err = target.route.c.WorktreeRemove(ctx, target.route.id, in.Force)
 	}
 	result := n.reconcileHerdrDeletion(ctx, prior)

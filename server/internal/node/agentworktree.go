@@ -300,6 +300,8 @@ func (n *Node) worktreeRemove(ctx context.Context, kind, path string, deleteBran
 			}
 		}
 	}
+	n.harvestWorktreeTargetCache(ctx, st.Path)
+	prepareSeededWorktreeRemoval(st.Path)
 	args := []string{"worktree", "remove"}
 	if force {
 		args = append(args, "--force")

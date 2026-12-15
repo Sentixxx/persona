@@ -36,6 +36,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		ExpectedIntegrationsV2     *bool                            `json:"expected_integrations_v2"`
 		ExpectedAgentsHighlights   *bool                            `json:"expected_agents_highlights"`
 		ExpectedTimelineHighlights *bool                            `json:"expected_timeline_highlights"`
+		ExpectedWorktreeBuildCache *bool                            `json:"expected_worktree_build_cache"`
 		WorkspaceRulesPatch        json.RawMessage                  `json:"workspace_rules"`
 		WorkspaceCleanupRetention  assistantwire.WorkspaceRetention `json:"workspace_cleanup_retention"`
 		Permission                 json.RawMessage                  `json:"default_permission_mode"`
@@ -86,7 +87,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		in.TodosV2CanWaitSLAHours != nil || in.TodosV2FoldChildren != nil ||
 		in.TodosV2QuietHoursPatch != nil || in.TodosV2DigestWindowMinutes != nil ||
 		in.IntegrationsV2 != nil || in.AgentsHighlights != nil || in.TimelineHighlights != nil || in.MemoryExtensionStandingBytes != nil ||
-		in.MemoryDreaming != nil) && !s.explicitSettingsTarget(w, r) {
+		in.WorktreeBuildCache != nil || in.MemoryDreaming != nil) && !s.explicitSettingsTarget(w, r) {
 		return
 	}
 	if in.Readonly != nil {
@@ -365,6 +366,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 	errIntegrationsV2Changed := errors.New("integrations_v2 setting changed")
 	errAgentsHighlightsChanged := errors.New("agents_highlights setting changed")
 	errTimelineHighlightsChanged := errors.New("timeline_highlights setting changed")
+	errBuildCacheChanged := errors.New("worktree_build_cache setting changed")
 	var labsSeenChanged bool
 	var beforeTodoSettings Settings
 	var save func(context.Context, Store, Settings) error
@@ -393,6 +395,9 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if in.TimelineHighlights != nil && in.ExpectedTimelineHighlights != nil && *in.ExpectedTimelineHighlights != v.timelineHighlightsOn() {
 			return errTimelineHighlightsChanged
+		}
+		if in.WorktreeBuildCache != nil && in.ExpectedWorktreeBuildCache != nil && *in.ExpectedWorktreeBuildCache != v.worktreeBuildCacheOn() {
+			return errBuildCacheChanged
 		}
 		if len(in.WorkspaceRulesPatch) > 0 {
 			rules, err := workspacenaming.Patch(v.WorkspaceRules, in.WorkspaceRulesPatch)
@@ -555,6 +560,9 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		if in.TimelineHighlights != nil {
 			v.TimelineHighlights = in.TimelineHighlights
 		}
+		if in.WorktreeBuildCache != nil {
+			v.WorktreeBuildCache = in.WorktreeBuildCache
+		}
 		if in.MemoryExtensionStandingBytes != nil {
 			v.MemoryExtensionStandingBytes = in.MemoryExtensionStandingBytes
 		}
@@ -695,7 +703,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		return nil
 	}, save)
 	if err != nil {
-		if errors.Is(err, errGuideChanged) || errors.Is(err, errTodosV2Changed) || errors.Is(err, errIntegrationsV2Changed) || errors.Is(err, errAgentsHighlightsChanged) || errors.Is(err, errTimelineHighlightsChanged) {
+		if errors.Is(err, errGuideChanged) || errors.Is(err, errTodosV2Changed) || errors.Is(err, errIntegrationsV2Changed) || errors.Is(err, errAgentsHighlightsChanged) || errors.Is(err, errTimelineHighlightsChanged) || errors.Is(err, errBuildCacheChanged) {
 			apierr.WriteCode(w, http.StatusConflict, "configuration_conflict", err)
 			return
 		}
@@ -725,6 +733,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		saved.tasksKernelOn() != beforeTodoSettings.tasksKernelOn() ||
 		saved.agentsHighlightsOn() != beforeTodoSettings.agentsHighlightsOn() ||
 		saved.timelineHighlightsOn() != beforeTodoSettings.timelineHighlightsOn() ||
+		saved.worktreeBuildCacheOn() != beforeTodoSettings.worktreeBuildCacheOn() ||
 		saved.supervisedTasksQuietUnreadOn() != beforeTodoSettings.supervisedTasksQuietUnreadOn() {
 		s.broadcastEvent(context.WithoutCancel(ctx), assistantwire.SettingsChangedEvent{
 			Type: assistantwire.SettingsChangedEventType, Manager: assistantwire.ManagerID(s.managerIdentity()),

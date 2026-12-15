@@ -176,6 +176,8 @@ func (n *Node) worktreeDelete(ctx context.Context, kind, id string, raw json.Raw
 		}
 		result.Removed, result.BranchDeleted = removed.Removed, removed.BranchDeleted
 	} else {
+		n.harvestWorktreeTargetCache(ctx, w.Path)
+		prepareSeededWorktreeRemoval(w.Path)
 		err = o.c.Call(ctx, 2*time.Minute, "worktree.rm", map[string]any{"worktree": "id:" + id, "hostId": "local",
 			"deleteBranch": in.DeleteBranch, "force": in.Force, "runHooks": true, "waitForBackgroundRemoval": true}, &result)
 	}

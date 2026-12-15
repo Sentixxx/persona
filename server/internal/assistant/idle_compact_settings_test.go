@@ -6,12 +6,100 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+func TestWorktreeBuildCacheSettingsAndNodeSync(t *testing.T) {
+	ctx := t.Context()
+	store := &memStore{}
+	hub := newFakeHub().withMachine()
+	newManager := func() *Service {
+		service := New(Options{Hub: hub, Store: func() Store { return store }})
+		service.id = "example-manager"
+		return service
+	}
+	service := newManager()
+	devices := newFleetDevs()
+	devices.add("server", "Computer")
+	service.devs = devices
+	read := func(manager *Service, want bool) {
+		t.Helper()
+		response, view := permissionSettingsRequest(t, manager, http.MethodGet, "/api/v1/assistant", manager.id, "full", "")
+		if response.Code != http.StatusOK || view.WorktreeBuildCache != want {
+			t.Fatalf("worktree_build_cache: code=%d on=%t want=%t body=%s", response.Code, view.WorktreeBuildCache, want, response.Body.String())
+		}
+	}
+	configured := func(raw json.RawMessage, want bool) bool {
+		var payload struct {
+			Enabled *bool `json:"worktree_build_cache"`
+		}
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			t.Fatal(err)
+		}
+		return payload.Enabled != nil && *payload.Enabled == want
+	}
+	checkConnect := func(want bool) {
+		t.Helper()
+		if call, ok := service.agyNodeConfigureCall(ctx, "server"); !ok || !configured(call.Params, want) {
+			t.Fatalf("connect node.configure did not include worktree_build_cache=%t", want)
+		}
+	}
+	checkPush := func(want bool) {
+		t.Helper()
+		waitFor(t, "worktree_build_cache node.configure push", func() bool {
+			calls := devices.callsTo("server", "node.configure")
+			return len(calls) > 0 && configured(calls[len(calls)-1], want)
+		})
+	}
+	read(service, false)
+	checkConnect(false)
+	service.syncAgyIdleCompactionToNodes(ctx)
+	checkPush(false)
+	put := func(role, manager, body string, status int) {
+		t.Helper()
+		response, view := permissionSettingsRequest(t, service, http.MethodPut, "/api/v1/assistant", manager, role, body)
+		if response.Code != status {
+			t.Fatalf("PUT worktree_build_cache: got %d, want %d: %s", response.Code, status, response.Body.String())
+		}
+		if status == http.StatusConflict {
+			var conflict struct {
+				Code string `json:"code"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &conflict); err != nil || conflict.Code != "configuration_conflict" {
+				t.Fatalf("unexpected conflict body: %s", response.Body.String())
+			}
+		}
+		if status == http.StatusOK && view.WorktreeBuildCache != strings.Contains(body, `"worktree_build_cache":true`) {
+			t.Fatalf("unexpected saved state: %s", response.Body.String())
+		}
+	}
+	put("answer", service.id, `{"worktree_build_cache":true}`, http.StatusForbidden)
+	put("full", service.id, `{"worktree_build_cache":true,"expected_worktree_build_cache":true}`, http.StatusConflict)
+	read(service, false)
+	hub.mu.Lock()
+	before := len(hub.events)
+	hub.mu.Unlock()
+	put("full", service.id, `{"worktree_build_cache":true,"expected_worktree_build_cache":false}`, http.StatusOK)
+	hub.mu.Lock()
+	emitted := slices.Clone(hub.events[before:])
+	hub.mu.Unlock()
+	if !slices.Contains(emitted, string(assistantwire.SettingsChangedEventType)) {
+		t.Fatalf("settings broadcast missing after enabling cache: %v", emitted)
+	}
+	checkPush(true)
+	checkConnect(true)
+	read(newManager(), true)
+	put("full", service.id, `{"worktree_build_cache":false,"expected_worktree_build_cache":true}`, http.StatusOK)
+	checkPush(false)
+	checkConnect(false)
+	read(newManager(), false)
+}
 
 func TestIdleCompactSettingsDefaultsAndView(t *testing.T) {
 	s := newTestService(t, newFakeHub().withMachine())

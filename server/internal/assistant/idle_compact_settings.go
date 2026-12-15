@@ -227,6 +227,7 @@ func (s *Service) agyNodeConfigureCall(ctx context.Context, machine string) (dev
 	raw, err := json.Marshal(map[string]any{
 		"agy_idle_compaction":          json.RawMessage(encoded),
 		"pending_interaction_sessions": pending,
+		"worktree_build_cache":         cfg.worktreeBuildCacheOn(),
 	})
 	if err != nil {
 		return devicewire.NodeCall{}, false
@@ -266,11 +267,14 @@ func (s *Service) syncAgyIdleCompactionToNodes(ctx context.Context) {
 		if err != nil {
 			continue
 		}
-		raw, err := json.Marshal(map[string]json.RawMessage{"agy_idle_compaction": encoded})
+		raw, err := json.Marshal(map[string]any{
+			"agy_idle_compaction":  json.RawMessage(encoded),
+			"worktree_build_cache": cfg.worktreeBuildCacheOn(),
+		})
 		if err != nil {
 			continue
 		}
-		key := string(encoded)
+		key := string(raw)
 		if !s.agyNodePush.rememberPolicy(m.ID, key) {
 			continue
 		}

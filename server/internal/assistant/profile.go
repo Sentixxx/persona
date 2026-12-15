@@ -191,6 +191,7 @@ type Settings struct {
 	AgentsHighlights *bool `json:"agents_highlights,omitempty"`
 	// TimelineHighlights enables experimental important-turn markers on the chat timeline (#18813). nil is off (the default).
 	TimelineHighlights *bool `json:"timeline_highlights,omitempty"`
+	WorktreeBuildCache *bool `json:"worktree_build_cache,omitempty"`
 	// MemoryExtensionStandingBytes is how many bytes of the memory extension's standing (always-in-context) entries a
 	// standing channel carries when the extension states no budget, and the most it may state above 8192
 	// (memoryExtensionBatch.standingBudget, docs/assistant/health.md "Budgets"): 4096 (4 KB, the default when nil),
@@ -542,6 +543,9 @@ func (v Settings) agentsHighlightsOn() bool {
 }
 func (v Settings) timelineHighlightsOn() bool {
 	return v.TimelineHighlights != nil && *v.TimelineHighlights
+}
+func (v Settings) worktreeBuildCacheOn() bool {
+	return v.WorktreeBuildCache != nil && *v.WorktreeBuildCache
 }
 
 // tasksKernelSetting keeps an omitted patch separate from an explicit opt-out.
@@ -1154,6 +1158,7 @@ type assistantView struct {
 	IntegrationsV2               bool     `json:"integrations_v2"`
 	AgentsHighlights             bool     `json:"agents_highlights"`
 	TimelineHighlights           bool     `json:"timeline_highlights"`
+	WorktreeBuildCache           bool     `json:"worktree_build_cache"`
 	LabsSeen                     []string `json:"labs_seen"`
 	// MemoryExtensionStandingBytes is in effect: 4096, 8192 or 16384.
 	MemoryExtensionStandingBytes int `json:"memory_extension_standing_bytes"`
@@ -1266,6 +1271,7 @@ func (s *Service) viewWithSettings(ctx context.Context, v Settings, withArchived
 		IntegrationsV2:               v.integrationsV2On(),
 		AgentsHighlights:             v.agentsHighlightsOn(),
 		TimelineHighlights:           v.timelineHighlightsOn(),
+		WorktreeBuildCache:           v.worktreeBuildCacheOn(),
 		MemoryExtensionStandingBytes: v.memoryExtensionStandingBytes(),
 		LabsSeen:                     append([]string{}, v.LabsSeen...),
 		RecentTaskChats:              v.RecentTaskChats != nil && *v.RecentTaskChats,
