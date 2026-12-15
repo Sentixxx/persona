@@ -5,12 +5,41 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
+
+func TestDecisionEvidenceChunkRequiresRealWorkspace(t *testing.T) {
+	root := t.TempDir()
+	node := &Node{home: root}
+	inside := filepath.Join(root, "image.png")
+	outside := filepath.Join(t.TempDir(), "other.png")
+	for _, path := range []string{inside, outside} {
+		if err := os.WriteFile(path, []byte("example"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	head, err := node.readFileChunk(proto.FileChunkRequest{Path: inside, EvidenceRoot: root})
+	if err != nil || !head.RootChecked || head.Path != "" || head.Name != "" {
+		t.Fatalf("invalid evidence header %+v, %v", head, err)
+	}
+	if err := os.Remove(inside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, inside); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{inside, outside} {
+		chunk, err := node.readFileChunk(proto.FileChunkRequest{Path: path, EvidenceRoot: root, Revision: head.Revision, Length: 1})
+		if err == nil || chunk != nil || strings.Contains(err.Error(), root) || strings.Contains(err.Error(), outside) {
+			t.Fatalf("unsafe workspace response %+v, %v", chunk, err)
+		}
+	}
+}
 
 func TestDownloadFileChunks(t *testing.T) {
 	dir := t.TempDir()

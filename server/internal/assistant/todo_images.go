@@ -217,6 +217,20 @@ func (s *Service) readVisualScreenshotBytes(ctx context.Context, task Todo, shot
 		_, data, code, err := localimage.ReadContext(ctx, root, path)
 		return data, code, err
 	}
+	machine, roots, bound := visualevidence.ResolveRemoteTarget(shot.MachineID, len(task.Agents), func(index int) (string, string) {
+		agent := task.Agents[index]
+		if !agent.active() || agent.SessionID == "" {
+			return "", ""
+		}
+		return agent.MachineID, agent.Cwd
+	}, s.sameMachine)
+	if bound {
+		for _, workspace := range roots {
+			if visualevidence.StrictlyUnderAny(path, []string{workspace}) {
+				return visualevidence.ReadTaskImage(ctx, machine, workspace, path, s.call)
+			}
+		}
+	}
 	return nil, visualevidence.CodeInvalidPath, errors.New("image outside allowed roots")
 }
 

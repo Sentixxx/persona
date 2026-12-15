@@ -89,8 +89,13 @@ func RemoteReadCode(ctx context.Context, err error) string {
 		return "timeout"
 	}
 	var wireErr *rpc.Error
-	if errors.As(err, &wireErr) && wireErr.Code == proto.CodeNotFound {
-		return CodeNotFound
+	if errors.As(err, &wireErr) {
+		switch wireErr.Code {
+		case proto.CodeNotFound:
+			return CodeNotFound
+		case "machine_offline", "node_offline":
+			return CodeRemoteUnavailable
+		}
 	}
-	return CodeRemoteUnavailable
+	return CodeInvalidPath
 }

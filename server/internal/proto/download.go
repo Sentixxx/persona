@@ -5,22 +5,24 @@ import "time"
 const FileDownloadChunkBytes = 1 << 20
 
 type FileChunkRequest struct {
-	Path     string `json:"path"`
-	Cwd      string `json:"cwd"`
-	Offset   int64  `json:"offset"`
-	Length   int    `json:"length"`
-	Revision string `json:"revision,omitempty"`
+	Path         string `json:"path"`
+	Cwd          string `json:"cwd"`
+	Offset       int64  `json:"offset"`
+	Length       int    `json:"length"`
+	Revision     string `json:"revision,omitempty"`
+	EvidenceRoot string `json:"evidence_root,omitempty"`
 }
 
 type FileChunk struct {
-	Path     string    `json:"path"`
-	Name     string    `json:"name"`
-	Size     int64     `json:"size"`
-	Mime     string    `json:"mime"`
-	Modified time.Time `json:"modified"`
-	Revision string    `json:"revision"`
-	Offset   int64     `json:"offset"`
-	Data     []byte    `json:"data,omitempty"`
+	Path        string    `json:"path"`
+	Name        string    `json:"name"`
+	Size        int64     `json:"size"`
+	Mime        string    `json:"mime"`
+	Modified    time.Time `json:"modified"`
+	Revision    string    `json:"revision"`
+	Offset      int64     `json:"offset"`
+	Data        []byte    `json:"data,omitempty"`
+	RootChecked bool      `json:"root_checked,omitempty"`
 }
 
 // BrowserDownloadInfo is a named file in the browser machine's Downloads directory and the hash of its bytes.

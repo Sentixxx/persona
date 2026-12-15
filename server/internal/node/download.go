@@ -18,8 +18,11 @@ func (n *Node) readFileChunk(p proto.FileChunkRequest) (*proto.FileChunk, error)
 	if p.Offset < 0 || p.Length < 0 || p.Length > proto.FileDownloadChunkBytes {
 		return nil, fmt.Errorf("invalid file chunk range")
 	}
-	path, f, st, err := n.openRegular(p.Path, p.Cwd)
+	path, f, st, err := n.openDownload(p.Path, p.Cwd, p.EvidenceRoot)
 	if err != nil {
+		if p.EvidenceRoot != "" {
+			return nil, &rpc.Error{Code: proto.CodeNotFound, Message: "image unavailable"}
+		}
 		return nil, err
 	}
 	defer f.Close()
@@ -32,6 +35,9 @@ func (n *Node) readFileChunk(p proto.FileChunkRequest) (*proto.FileChunk, error)
 	}
 	out := &proto.FileChunk{Path: path, Name: filepath.Base(path), Size: st.Size(),
 		Modified: st.ModTime(), Revision: revision, Offset: p.Offset}
+	if p.EvidenceRoot != "" {
+		out.RootChecked, out.Path, out.Name = true, "", ""
+	}
 	if p.Length == 0 { // the first call, for what the hub sends as Content-Type: sniff when the name says nothing
 		out.Mime = fileMime(path, readHead(f))
 		return out, nil
@@ -59,6 +65,10 @@ func (n *Node) readFileChunk(p proto.FileChunkRequest) (*proto.FileChunk, error)
 // not there is not_found (readMissing) here, not in its callers: a thumbnail's or a conversion's own tools may fail
 // with fs.ErrNotExist about something else.
 func (n *Node) openRegular(asked, cwd string) (path string, f *os.File, st os.FileInfo, err error) {
+	return n.openDownload(asked, cwd, "")
+}
+
+func (n *Node) openDownload(asked, cwd, evidenceRoot string) (path string, f *os.File, st os.FileInfo, err error) {
 	path = n.resolvePath(asked, cwd)
 	if path == "" {
 		return "", nil, nil, fmt.Errorf("path cannot be resolved")
@@ -74,14 +84,32 @@ func (n *Node) openRegular(asked, cwd string) (path string, f *os.File, st os.Fi
 	if !before.Mode().IsRegular() {
 		return "", nil, nil, fmt.Errorf("only regular files can be downloaded")
 	}
-	if f, err = os.Open(resolved); err != nil {
+	if evidenceRoot != "" {
+		root, err := n.realPath(evidenceRoot)
+		if err != nil || filepath.Dir(root) == root {
+			return "", nil, nil, fmt.Errorf("invalid workspace")
+		}
+		rel, err := filepath.Rel(root, resolved)
+		if err != nil || !filepath.IsLocal(rel) || rel == "." {
+			return "", nil, nil, fmt.Errorf("image outside workspace")
+		}
+		dir, err := os.OpenRoot(root)
+		if err != nil {
+			return "", nil, nil, err
+		}
+		defer dir.Close()
+		f, err = openKnowledgeFile(dir, rel)
+		if err != nil {
+			return "", nil, nil, err
+		}
+	} else if f, err = os.Open(resolved); err != nil {
 		return "", nil, nil, readMissing(explainDenied(path, n.home, err))
 	}
 	if st, err = f.Stat(); err != nil {
 		f.Close()
 		return "", nil, nil, err
 	}
-	if !st.Mode().IsRegular() {
+	if !st.Mode().IsRegular() || evidenceRoot != "" && !os.SameFile(before, st) {
 		f.Close()
 		return "", nil, nil, fmt.Errorf("only regular files can be downloaded")
 	}
