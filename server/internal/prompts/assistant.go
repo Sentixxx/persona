@@ -569,6 +569,8 @@ type TaskRun struct {
 	State string // formatted scheduled-task state and update instructions
 	// PageHeader: for a routine bound to a dashboard page (#13020), the rendered page_routine_run header.
 	PageHeader string
+	// Wake: for a one-off that waited for a reply in a chat, the rendered task_wake block (RenderTaskWake).
+	Wake string
 }
 
 func RenderTaskRun(t TaskRun) string { return render("assistant/task_run", t) }

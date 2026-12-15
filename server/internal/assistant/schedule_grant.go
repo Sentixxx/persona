@@ -82,7 +82,7 @@ func (t Task) grantBasis(binding ...ModelBinding) string {
 // comes from outside (the briefing's facts list Inbox matters, the report's lines, a state note an earlier run
 // wrote), they run in a conversation of their own, outside the health space.
 func (t Task) grantEligible() bool {
-	return !t.PromptSelections && !t.Facts && !t.Report && t.SessionID == "" && t.Space == "" && (t.StateNote == nil || strings.TrimSpace(t.StateNote.Text) == "")
+	return t.WakeOn == nil && !t.PromptSelections && !t.Facts && !t.Report && t.SessionID == "" && t.Space == "" && (t.StateNote == nil || strings.TrimSpace(t.StateNote.Text) == "")
 }
 
 // liveGrant is t's grant while it still applies: given under t as it is now, with a kind in it.
