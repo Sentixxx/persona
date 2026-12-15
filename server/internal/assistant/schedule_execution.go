@@ -462,6 +462,9 @@ func mergeTaskEditRuntime(task *Task, before, current Task) error {
 	task.LastRun, task.StatusRun = current.LastRun, current.StatusRun
 	task.LastSessionID, task.LastStatus, task.LastError = current.LastSessionID, current.LastStatus, current.LastError
 	task.TodoProgress = current.TodoProgress
+	if task.EmptyAnswerFails == before.EmptyAnswerFails && task.EmptyAnswerUntil.Equal(before.EmptyAnswerUntil) {
+		task.EmptyAnswerFails, task.EmptyAnswerUntil, task.EmptyAnswerInput = current.EmptyAnswerFails, current.EmptyAnswerUntil, current.EmptyAnswerInput
+	}
 	task.SignalMarks = task.keepSignalMarks(current.SignalMarks)
 	if before.Repeat == repeatInterval && task.Repeat == repeatInterval && task.EveryMinutes == before.EveryMinutes &&
 		task.ArmedAt.Equal(before.ArmedAt) && task.Enabled == before.Enabled && !current.At.Equal(before.At) {

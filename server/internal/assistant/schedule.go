@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/mcpdedup"
 	"github.com/nwverse/persona/server/internal/assistant/routinesignal"
+	"github.com/nwverse/persona/server/internal/assistant/schedulebackoff"
 	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
 	"github.com/nwverse/persona/server/internal/assistant/startops"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -192,7 +193,31 @@ type Task struct {
 	NextRuns []time.Time `json:"next_runs,omitempty"`
 	// ArmedAt records the owner's schedule changes. A daily or cron run due before it was never missed (#3816).
 	// For interval tasks it distinguishes an explicit start edit from the scheduler advancing At.
-	ArmedAt time.Time `json:"armed_at,omitempty"`
+	ArmedAt          time.Time `json:"armed_at,omitempty"`
+	EmptyAnswerFails int       `json:"empty_answer_fails,omitempty"`
+	EmptyAnswerUntil time.Time `json:"empty_answer_until,omitzero"`
+	EmptyAnswerInput string    `json:"empty_answer_input,omitempty"`
+}
+
+func (t *Task) resetEmpty() {
+	schedulebackoff.ResetEmpty(&t.EmptyAnswerFails, &t.EmptyAnswerUntil, &t.EmptyAnswerInput)
+}
+
+func (t Task) emptyInput() string {
+	return schedulebackoff.Fingerprint(t.Prompt, t.PromptSelections, t.Launcher, t.Model, t.ModelRevision, t.Effort,
+		t.PermissionMode, t.MachineID, t.SessionID, t.ExecutionMachineID, t.Cwd, t.Space, t.Facts, t.Report, t.RunIf)
+}
+
+func (t Task) emptyHold(now time.Time) (bool, bool) {
+	if t.EmptyAnswerFails == 0 {
+		return false, false
+	}
+	return schedulebackoff.EmptyHold(t.EmptyAnswerFails, t.EmptyAnswerUntil, t.EmptyAnswerInput, t.emptyInput(), now)
+}
+
+func (t Task) nextAfterEmptyHold(next, now time.Time) time.Time {
+	capped, backoff := t.emptyHold(now)
+	return schedulebackoff.Next(t.Enabled, next, t.EmptyAnswerUntil, now, capped, backoff)
 }
 
 // disabledTransition keeps the actual off/on transition. A zero old ID is a newly created routine; the POST route's
@@ -200,6 +225,9 @@ type Task struct {
 func disabledTransition(old Task, t *Task, now time.Time) {
 	if t.Enabled {
 		t.DisabledAt = time.Time{}
+		if !old.Enabled {
+			t.resetEmpty()
+		}
 		return
 	}
 	created := old.ID == "" || (!old.CreatedAt.IsZero() && old.CreatedAt.Equal(now) && old.LastRun.IsZero())
@@ -380,7 +408,8 @@ type ScheduleRun struct {
 	Ended bool `json:"ended,omitempty"`
 	// of is when the scheduler started this run (the task's LastRun then; "Run now"'s tap): a run that finishes after a
 	// newer one started is history only, it does not overwrite the newer one's status (recordRun).
-	of time.Time
+	of          time.Time
+	emptyAnswer bool
 	// noticeOrigin is the task's source conversation before runTask changes the task's destination.
 	noticeOrigin    failureNoticeOrigin
 	noticeOriginSet bool
@@ -2069,7 +2098,7 @@ func (s *Service) nextDue(ctx context.Context, now time.Time) time.Time {
 	defer sc.mu.Unlock()
 	var next time.Time
 	for _, t := range sc.tasks {
-		n := t.next(now, loc)
+		n := t.nextAfterEmptyHold(t.next(now, loc), now)
 		if until, ok := sc.held[t.ID]; ok && until.After(now) {
 			n = until // held for the owner (runDue): looked at again when the hold ends
 		}
@@ -2158,6 +2187,9 @@ func (s *Service) runDue(ctx context.Context, now time.Time) {
 		}
 		if waiter, ok := sc.busyWaiters[t.ID]; ok && waiter.started.Equal(t.LastRun) {
 			held[t.ID] = now.Add(10 * time.Second)
+			continue
+		}
+		if capped, backoff := t.emptyHold(now); capped || backoff {
 			continue
 		}
 		switch t.Repeat {
@@ -2394,7 +2426,17 @@ func (s *Service) updateRunResultMissing(r ScheduleRun, status, errText string, 
 	wasOK := sc.runs[i].Status == runOK
 	sc.runs[i].Status, sc.runs[i].Error = status, errText
 	if j := sc.indexLocked(r.RefID); j >= 0 && (r.of.IsZero() || !sc.tasks[j].LastRun.After(r.of)) {
-		sc.tasks[j].ended(status, errText, r.of)
+		task := &sc.tasks[j]
+		switch {
+		case status == runOK:
+			task.resetEmpty()
+		case status == runFailed && r.emptyAnswer && wasOK:
+			if schedulebackoff.FailEmpty(&task.EmptyAnswerFails, &task.EmptyAnswerUntil, &task.EmptyAnswerInput, task.emptyInput(), time.Now()) {
+				errText = i18n.T(s.lang(context.Background()), "assistant-schedule.empty_answer_paused", i18n.Args{"n": task.EmptyAnswerFails})
+				sc.runs[i].Error = errText
+			}
+		}
+		task.ended(status, errText, r.of)
 	}
 	streakTask, streakN, streak := streakToldLocked(sc, i, wasOK) // a turn that ends in an error is a failed run too (schedule_streak.go)
 	streakRun := sc.runs[i]
@@ -3179,11 +3221,13 @@ func (s *Service) watchScheduledRun(run ScheduleRun, t Task, m Device) {
 	if text == "" && hasSession {
 		text = failedSession.TurnError
 	}
+	run.emptyAnswer = schedulebackoff.EmptyAnswer(hasSession && failedSession.TurnErrorKind == proto.TurnErrorNoOutput, text)
 	if text == "" {
 		// The model service answered 200 with nothing in it: no reply, no tool call, no error. The run stayed "ok"
 		// and the push said "done" over an empty morning briefing; it fails and is retried like an error (#3752, as tasks: #2349).
 		if items, read := s.lastTurnItems(ctx, m.ID, run.SessionID); read && silentRun(items, t, ran) && s.stillEnded(ctx, m.ID, run.SessionID, items) {
 			text = silentTurnErrorIn(s.lang(ctx))
+			run.emptyAnswer = true
 			// Its failure is pushed below. noteAsked holds back the conversation's finished pushes for the next three
 			// minutes (notifyFinished), so the turn's own "Morning briefing · done" does not go out next to it.
 			s.noteAsked(run.SessionID)
@@ -3204,6 +3248,9 @@ func (s *Service) watchScheduledRun(run ScheduleRun, t Task, m Device) {
 			s.logWatchSettlement(run, t.stateRunKey, settlement)
 		} else {
 			s.logWatchSettlement(run, t.stateRunKey, watchSettlement{exitReason: "turn_ended"})
+		}
+		if settled && t.EmptyAnswerFails > 0 {
+			s.updateRun(run, runOK, "", true)
 		}
 		s.endRound(m.ID, run.SessionID, t.ID)
 		s.finishScheduledTodo(ctx, t, run)
@@ -3233,6 +3280,19 @@ func (s *Service) watchScheduledRun(run ScheduleRun, t Task, m Device) {
 	s.logf("task %s run %s failed: %s", t.ID, run.ID, text)
 	briefing := (t.Facts || t.Report) && s.briefingOn()
 	streak := s.updateRun(run, runFailed, text, briefing || t.PageID != "")
+	emptyCapped := false
+	if run.emptyAnswer {
+		if sc, err := s.lockedSchedule(ctx); err == nil {
+			if index := sc.indexLocked(t.ID); index >= 0 {
+				current := sc.tasks[index]
+				emptyCapped, _ = current.emptyHold(time.Now())
+				if emptyCapped && !current.LastRun.After(run.of) {
+					text = current.LastError
+				}
+			}
+			sc.mu.Unlock()
+		}
+	}
 	run.Status, run.Error = runFailed, text
 	s.finishScheduledTodo(ctx, t, run)
 	switch {
@@ -3246,7 +3306,7 @@ func (s *Service) watchScheduledRun(run ScheduleRun, t Task, m Device) {
 	case !streak: // the streak notice already said it failed, with this reason
 		s.notifyScheduleFailed(ctx, t, run, &m, text)
 	}
-	if run.Retried || modelretry.LocalNetworkFailure(cmp.Or(failedSession.TurnError, full)) {
+	if run.Retried || emptyCapped || modelretry.LocalNetworkFailure(cmp.Or(failedSession.TurnError, full)) {
 		return
 	}
 	if s.hasPendingTransientWake(m.ID, run.SessionID) {
@@ -3442,6 +3502,9 @@ func (s *Service) retryStillDueChecked(ctx context.Context, id string, failed Sc
 	}
 	if why := retryCancelled(cur, i >= 0, failed, runs, now); why != "" {
 		s.logf("task %s: %s since its run failed; not retried", id, why)
+		return Task{}, false, nil
+	}
+	if capped, _ := cur.emptyHold(now); capped {
 		return Task{}, false, nil
 	}
 	return cur, true, nil
@@ -3827,7 +3890,7 @@ func (s *Service) tasksView(ctx context.Context, keep func(Task) bool) []Task {
 			continue
 		}
 		t.Tags = append([]string{}, t.Tags...)
-		t.NextRun = t.next(now, loc)
+		t.NextRun = t.nextAfterEmptyHold(t.next(now, loc), now)
 		if !t.skipMatches(loc) {
 			t.clearSkip()
 		}
@@ -4393,6 +4456,7 @@ func (s *Service) runTaskNow(ctx context.Context, id string, now time.Time) (pro
 	if i >= 0 {
 		t = sc.tasks[i]
 		tasks := slices.Clone(sc.tasks)
+		tasks[i].resetEmpty()
 		// A manual run is admitted durably too, including repeating tasks: its result must own the latest
 		// status, and a storage outage must not dispatch work from an unpersisted run marker.
 		tasks[i].started(now)

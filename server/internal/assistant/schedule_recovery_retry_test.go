@@ -12,10 +12,226 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/schedulebackoff"
 	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+func emptyTestTask(now time.Time) Task {
+	return Task{ID: "job", Title: "Routine", Prompt: "Check status", Repeat: repeatInterval, EveryMinutes: 60,
+		Enabled: true, MachineID: "server", SessionID: "s1", LastRun: now, At: now.Add(time.Hour)}
+}
+
+func newEmptyAnswerHarness(task Task, store *memStore) (*Service, *fakeHub) {
+	hub := readyHub()
+	hub.known["s1"] = true
+	hub.setItems(proto.Item{ID: "before", Role: "assistant", Kind: "turn_duration"})
+	service := New(Options{Hub: hub, Store: func() Store { return store }})
+	service.turnPoll = time.Second
+	setTasks(service, task)
+	hub.setSessions("server", proto.Session{MachineID: "server", SessionID: "s1", Assistant: true,
+		Status: proto.StatusDone, State: proto.StateIdle, UpdatedAt: time.Now().UTC()})
+	return service, hub
+}
+
+func finishEmptyAnswerDispatch(hub *fakeHub) {
+	synctest.Wait()
+	hub.setItems(proto.Item{ID: "result", Role: "assistant", Kind: proto.KindText, Text: "All good"},
+		proto.Item{ID: "finished", Role: "assistant", Kind: "turn_duration"})
+	time.Sleep(5 * time.Second)
+	synctest.Wait()
+}
+
+func watchEmptyRun(t *testing.T, service *Service, hub *fakeHub, task Task, replayReply string) Task {
+	t.Helper()
+	now := time.Now().UTC()
+	task.LastRun = now
+	setTasks(service, task)
+	run := ScheduleRun{Kind: "routine", RefID: task.ID, Title: task.Title, Due: now, At: now, of: now,
+		Status: runOK, MachineID: "server", SessionID: "s1"}
+	run.ID = service.recordRun(run)
+	session := proto.Session{MachineID: "server", SessionID: "s1", Assistant: true, UpdatedAt: now}
+	start := func() {
+		session.Status, session.State = proto.StatusWorking, proto.StateWorking
+		hub.setSessions("server", session)
+	}
+	end := func(prompt, reply, suffix string) {
+		synctest.Wait()
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		hub.setItems(proto.Item{ID: "ask" + suffix, Kind: proto.KindText, Role: "user", Text: prompt},
+			proto.Item{ID: "reply" + suffix, Role: "assistant", Kind: proto.KindText, Text: reply},
+			proto.Item{ID: "end" + suffix, Role: "assistant", Kind: "turn_duration"})
+		session.Status, session.State, session.UpdatedAt = proto.StatusDone, proto.StateIdle, time.Now().UTC()
+		hub.setSessions("server", session)
+	}
+	before := hub.sent()
+	start()
+	go service.watchScheduledRun(run, task, Device{ID: "server", Name: "server", Online: true})
+	end(task.Prompt, "", run.ID)
+	time.Sleep(runRetryDelay + 10*time.Second)
+	synctest.Wait()
+	if hub.sent() > before {
+		start()
+		end(hub.lastSend(t)["text"].(string), replayReply, run.ID+"-retry")
+	}
+	time.Sleep(6 * time.Minute)
+	synctest.Wait()
+	got, _ := taskByID(service, task.ID)
+	return got
+}
+
+func TestEmptyAnswersBackOffThenStopAutomaticRuns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		task := emptyTestTask(time.Now().UTC())
+		service, hub := newEmptyAnswerHarness(task, &memStore{})
+		got := watchEmptyRun(t, service, hub, task, "")
+		if hub.sent() != 1 || got.EmptyAnswerFails != 2 || !got.EmptyAnswerUntil.After(time.Now()) {
+			t.Fatalf("expected one replay and a two-answer hold, got %d sends, %d failures, until %v", hub.sent(), got.EmptyAnswerFails, got.EmptyAnswerUntil)
+		}
+		got.At = time.Now().Add(-time.Minute)
+		setTasks(service, got)
+		service.runDue(t.Context(), time.Now())
+		synctest.Wait()
+		current, _ := taskByID(service, task.ID)
+		if hub.sent() != 1 || current.EmptyAnswerFails != 2 || !service.nextDue(t.Context(), time.Now()).Equal(got.EmptyAnswerUntil) {
+			t.Fatal("the tick did not preserve the backoff and its deadline")
+		}
+		before := len(hub.pushList())
+		got = watchEmptyRun(t, service, hub, current, "")
+		paused := i18n.T(service.lang(t.Context()), "assistant-schedule.empty_answer_paused", i18n.Args{"n": schedulebackoff.EmptyAnswerCap})
+		if got.EmptyAnswerFails != schedulebackoff.EmptyAnswerCap || got.LastError != paused || hub.sent() != 1 {
+			t.Fatalf("at cap got %d failures, %q, %d sends, want %q without another replay", got.EmptyAnswerFails, got.LastError, hub.sent(), paused)
+		}
+		if pushes := hub.pushList()[before:]; len(pushes) != 1 || !strings.Contains(pushes[0].Body, paused) {
+			t.Fatalf("expected one pause notice, got %+v", pushes)
+		}
+		later := time.Now().Add(48 * time.Hour)
+		service.runDue(t.Context(), later)
+		synctest.Wait()
+		if hub.sent() != 1 || !service.nextDue(t.Context(), later).IsZero() || !got.nextAfterEmptyHold(got.next(later, time.UTC), later).IsZero() {
+			t.Fatal("a capped task ran again or still has a next run")
+		}
+		got.Prompt += " and say why"
+		setTasks(service, got)
+		service.runDue(t.Context(), later)
+		finishEmptyAnswerDispatch(hub)
+		if hub.sent() != 2 {
+			t.Fatalf("prompt edit did not dispatch the task, got %d sends", hub.sent())
+		}
+	})
+}
+
+func TestEmptyAnswerThenSuccessClearsTheStreak(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		task := emptyTestTask(time.Now().UTC())
+		service, hub := newEmptyAnswerHarness(task, &memStore{})
+		got := watchEmptyRun(t, service, hub, task, "All good")
+		if hub.sent() != 1 || got.EmptyAnswerFails != 0 || !got.EmptyAnswerUntil.IsZero() || got.LastStatus != runOK {
+			t.Fatalf("after successful retry: %d sends, fails %d, until %v, status %q", hub.sent(), got.EmptyAnswerFails, got.EmptyAnswerUntil, got.LastStatus)
+		}
+	})
+}
+
+func TestEmptyAnswerCapStopsAConsumedOneOffRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now().UTC()
+		task := emptyTestTask(now)
+		task.Repeat, task.EveryMinutes, task.At, task.Enabled = repeatOnce, 0, now, false
+		task.EmptyAnswerFails, task.EmptyAnswerUntil, task.EmptyAnswerInput = schedulebackoff.EmptyAnswerCap-1, now, task.emptyInput()
+		service, hub := newEmptyAnswerHarness(task, &memStore{})
+		got := watchEmptyRun(t, service, hub, task, "")
+		if hub.sent() != 0 || got.EmptyAnswerFails != schedulebackoff.EmptyAnswerCap {
+			t.Fatalf("consumed one-off: %d sends, %d failures", hub.sent(), got.EmptyAnswerFails)
+		}
+		if _, ok := service.retryStillDue(t.Context(), task.ID, ScheduleRun{RefID: task.ID, At: now.Add(-time.Hour), Status: runFailed}); ok {
+			t.Fatal("a capped, consumed one-off's retry is still due")
+		}
+	})
+}
+
+func TestEmptyAnswerStreakSurvivesReload(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now().UTC()
+		task := emptyTestTask(now)
+		task.At = now.Add(-time.Minute)
+		task.EmptyAnswerFails, task.EmptyAnswerUntil, task.EmptyAnswerInput = schedulebackoff.EmptyAnswerCap, now.Add(-time.Hour), task.emptyInput()
+		store := &memStore{}
+		service, hub := newEmptyAnswerHarness(task, store)
+		service.sched.mu.Lock()
+		err := service.saveLocked(&service.sched, []Task{task})
+		service.sched.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		again := New(Options{Hub: hub, Store: func() Store { return store }})
+		again.turnPoll = time.Second
+		got, ok := taskByID(again, task.ID)
+		if !ok || len(again.sched.tasks) != 1 || got.EmptyAnswerFails != task.EmptyAnswerFails || !got.EmptyAnswerUntil.Equal(task.EmptyAnswerUntil) || got.EmptyAnswerInput != task.EmptyAnswerInput {
+			t.Fatalf("streak changed after reload: %+v", got)
+		}
+		again.runDue(t.Context(), now)
+		synctest.Wait()
+		if hub.sent() != 0 {
+			t.Fatal("the reloaded capped task was dispatched")
+		}
+		got.Prompt += " and say why"
+		setTasks(again, got)
+		again.runDue(t.Context(), now)
+		finishEmptyAnswerDispatch(hub)
+		if hub.sent() != 1 {
+			t.Fatalf("expected one dispatch after edit, got %d", hub.sent())
+		}
+	})
+}
+
+func TestEmptyAnswerStreakClearsOnlyOnOwnerAction(t *testing.T) {
+	now := time.Now().UTC()
+	task := emptyTestTask(now)
+	task.EmptyAnswerFails, task.EmptyAnswerUntil, task.EmptyAnswerInput = schedulebackoff.EmptyAnswerCap, now, task.emptyInput()
+	ticked := task
+	ticked.started(now.Add(time.Hour))
+	ticked.ended(runSkipped, "x", now.Add(time.Hour))
+	ticked.RunSessionID, ticked.At, ticked.Title = "chat-2", now.Add(2*time.Hour), "Renamed"
+	if held, _ := ticked.emptyHold(now.Add(time.Hour)); !held {
+		t.Fatal("run bookkeeping or a rename released the capped task")
+	}
+	for name, edit := range map[string]func(*Task){
+		"prompt":  func(task *Task) { task.Prompt += " and say why" },
+		"model":   func(task *Task) { task.Model, task.ModelRevision = "other", 2 },
+		"machine": func(task *Task) { task.ExecutionMachineID = "mini" },
+	} {
+		changed := task
+		edit(&changed)
+		if held, backoff := changed.emptyHold(now); held || backoff {
+			t.Fatalf("a %s change did not release the capped task", name)
+		}
+	}
+	off := task
+	off.Enabled = false
+	disabledTransition(off, &task, now)
+	if task.EmptyAnswerFails != 0 || !task.EmptyAnswerUntil.IsZero() {
+		t.Fatal("re-enabling a task kept the streak")
+	}
+}
+
+func TestRunNowClearsTheEmptyAnswerStreak(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now().UTC()
+		task := emptyTestTask(now)
+		task.EmptyAnswerFails, task.EmptyAnswerUntil, task.EmptyAnswerInput = schedulebackoff.EmptyAnswerCap, now, task.emptyInput()
+		service, hub := newEmptyAnswerHarness(task, &memStore{})
+		if _, err := service.runTaskNow(t.Context(), task.ID, now); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := taskByID(service, task.ID); got.EmptyAnswerFails != 0 || !got.EmptyAnswerUntil.IsZero() || got.EmptyAnswerInput != "" {
+			t.Fatal("Run now kept the streak")
+		}
+		finishEmptyAnswerDispatch(hub)
+	})
+}
 
 // TestScheduledProviderFailureRetriesAtAdvertisedRecoveryTime verifies that terminal provider failures carrying a
 // trustworthy future recovery time defer the single retry until that recovery window (with the existing safety margin)
