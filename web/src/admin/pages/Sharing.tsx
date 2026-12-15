@@ -342,10 +342,15 @@ function ManagerBindingRow({
                 : t("admin-pages-sharing.owner_status_owned_unknown")
               : t("admin-pages-sharing.owner_status_unbound")}
           </Tag>
+          {bound && manager.auto_bound && (
+            <Tag tone="gray">{t("admin-pages-sharing.manager_auto_bound")}</Tag>
+          )}
         </div>
         {bound && manager.bound_at && (
           <div className="mt-0.5 text-submeta text-ink-3">
-            {t("admin-pages-sharing.manager_bound_at", { time: dateTime(manager.bound_at) })}
+            {t(manager.auto_bound ? "admin-pages-sharing.manager_bound_auto_at" : "admin-pages-sharing.manager_bound_at", {
+              time: dateTime(manager.bound_at),
+            })}
           </div>
         )}
       </div>

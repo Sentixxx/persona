@@ -70,7 +70,7 @@
   "owner_status_owned": "所有者：{owner}",
   "owner_status_owned_unknown": "帰属済み",
   "section_managers": "アシスタントの帰属",
-  "managers_footer": "各アシスタントを共有所有者に一度紐付けると、その所有者の登録済みデバイスからアシスタント会話を共有できます。管理者に共有本文やリンクトークンは表示されません。",
+  "managers_footer": "アシスタントの共有が有効で、所有者が1名、アシスタントが未登録の内蔵アシスタントのみの場合、所有者の登録済み端末から初めて共有すると自動で紐付けられます。解除後などはここで紐付けてください。管理者には共有本文やリンクトークンは表示されません。",
   "manager_update_needed": "更新が必要",
   "manager_bound_at": "{time}に紐付け",
   "bind_manager": "所有者を紐付け",
@@ -96,5 +96,7 @@
   "revoke_reason_placeholder": "このリンクを失効する理由を入力してください",
   "revoke_reason_hint": "管理者監査ログに記録され、リンク所有者への通知にも含まれます。",
   "revoke_confirm_submit": "リンクを失効",
-  "share_revoked_toast": "「{title}」の共有リンクを失効しました"
+  "share_revoked_toast": "「{title}」の共有リンクを失効しました",
+  "manager_auto_bound": "自動紐付け",
+  "manager_bound_auto_at": "{time}に自動紐付け"
 }

@@ -216,6 +216,7 @@ export interface AdminOwnerManager {
   owner_label?: string;
   binding_revision: number;
   bound_at?: string;
+  auto_bound?: boolean;
 }
 
 export interface ManagerOwnerBinding {

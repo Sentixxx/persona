@@ -70,7 +70,7 @@
   "owner_status_owned": "归属：{owner}",
   "owner_status_owned_unknown": "已归属",
   "section_managers": "助手归属",
-  "managers_footer": "将每个助手一次性绑定到分享所有者后，该所有者名下已登记的设备即可分享助手对话。管理员始终看不到分享正文或链接密钥。",
+  "managers_footer": "开启助手分享后，如果只有一位所有者、只有内置助手且从未绑定，所有者用已登记的设备首次分享时会自动绑定。曾经解绑或有多位所有者、多个助手时，请在这里绑定。管理员看不到分享正文或链接密钥。",
   "manager_update_needed": "需要更新",
   "manager_bound_at": "绑定于 {time}",
   "bind_manager": "绑定所有者",
@@ -96,5 +96,7 @@
   "revoke_reason_placeholder": "请填写撤销该链接的原因",
   "revoke_reason_hint": "该原因会记入管理员审计日志，并随通知发送给链接主人。",
   "revoke_confirm_submit": "撤销链接",
-  "share_revoked_toast": "已撤销「{title}」的分享链接"
+  "share_revoked_toast": "已撤销「{title}」的分享链接",
+  "manager_auto_bound": "自动绑定",
+  "manager_bound_auto_at": "自动绑定于 {time}"
 }

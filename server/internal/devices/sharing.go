@@ -332,6 +332,16 @@ func classifyShareProjectionCallErr(m *Machine, err error) error {
 	}
 }
 
+func (d *Devices) isAgyShareSession(machine, session string) bool {
+	if strings.HasPrefix(session, "agy-") || strings.HasPrefix(session, "desktop-agy-") {
+		return true
+	}
+	if s, ok := d.Session(machine, session); ok && strings.EqualFold(s.Agent, "agy") {
+		return true
+	}
+	return false
+}
+
 func (d *Devices) projectShare(ctx context.Context, o db.SessionShareOwnership, previous *devicewire.ShareFrontier) (devicewire.ShareProjection, error) {
 	return d.projectShareWithReceipt(ctx, o, previous, "")
 }
@@ -379,6 +389,7 @@ func (d *Devices) projectShareWithReceipt(ctx context.Context, o db.SessionShare
 	if !m.reachable() && m.firstDone() {
 		return devicewire.ShareProjection{}, shareFault{http.StatusServiceUnavailable, devicewire.CodeMachineOffline}
 	}
+	agySession := d.isAgyShareSession(o.Machine, o.SessionID)
 	m.mu.Lock()
 	peer := m.peer
 	info := m.info
@@ -390,6 +401,9 @@ func (d *Devices) projectShareWithReceipt(ctx context.Context, o db.SessionShare
 			return devicewire.ShareProjection{}, shareFail(proto.CodeNodeOutdated)
 		}
 		if !slices.Contains(info.Capabilities, devicewire.ProjectionCapability) {
+			return devicewire.ShareProjection{}, shareFail(proto.CodeNodeOutdated)
+		}
+		if agySession && !slices.Contains(info.Capabilities, devicewire.AgyProjectionCapability) {
 			return devicewire.ShareProjection{}, shareFail(proto.CodeNodeOutdated)
 		}
 	}
@@ -411,6 +425,14 @@ func (d *Devices) projectShareWithReceipt(ctx context.Context, o db.SessionShare
 		return p, classifyShareProjectionCallErr(m, err)
 	}
 	if !p.Complete {
+		if agySession && p.Reason == "source_unsupported" {
+			m.mu.Lock()
+			hasAgy := slices.Contains(m.info.Capabilities, devicewire.AgyProjectionCapability)
+			m.mu.Unlock()
+			if !hasAgy {
+				return p, shareFail(proto.CodeNodeOutdated)
+			}
+		}
 		return p, classifyShareProjectionReason(p.Reason)
 	}
 	if !matchesShareConversation(o, p, creationID != "" || bindPane) || (creationID != "" && (!p.ReceiptVerified || p.Frontier.Incarnation != o.Incarnation)) {

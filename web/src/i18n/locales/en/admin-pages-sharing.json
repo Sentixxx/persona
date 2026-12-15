@@ -71,7 +71,7 @@
   "owner_status_owned": "Owned by {owner}",
   "owner_status_owned_unknown": "Owned",
   "section_managers": "Assistants",
-  "managers_footer": "Bind each assistant to a sharing owner once so its owner's enrolled devices can share assistant conversations. Administrators never see shared bodies or link tokens.",
+  "managers_footer": "When assistant sharing is enabled, the sole owner’s enrolled device can automatically bind the built-in assistant if it’s the only assistant and has never been bound. Otherwise, bind it here. Administrators never see shared messages or link tokens.",
   "manager_update_needed": "Update needed",
   "manager_bound_at": "Bound {time}",
   "bind_manager": "Bind owner",
@@ -97,5 +97,7 @@
   "revoke_reason_placeholder": "Explain why this link is being revoked",
   "revoke_reason_hint": "Recorded in the administrator audit log and included in the notification sent to the link's owner.",
   "revoke_confirm_submit": "Revoke link",
-  "share_revoked_toast": "Revoked sharing link for \"{title}\""
+  "share_revoked_toast": "Revoked sharing link for \"{title}\"",
+  "manager_auto_bound": "Automatic",
+  "manager_bound_auto_at": "Bound automatically {time}"
 }
