@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/workspacenaming"
@@ -13,12 +14,33 @@ func TestBackendWorkspaceCapabilityFieldsAreAdditive(t *testing.T) {
 	legacy := []byte(`{"capability":"task_workspace_v1","start":true}`)
 	var caps Capabilities
 	if err := json.Unmarshal(legacy, &caps); err != nil || caps.Capability != Capability || !caps.Start ||
-		caps.EmptyRepositories || caps.LocalGit {
+		caps.EmptyRepositories || caps.LocalGit || caps.MirrorCacheOnly {
 		t.Fatal(caps, err)
 	}
 	encoded, err := json.Marshal(caps)
 	if err != nil || string(encoded) != string(legacy) {
 		t.Fatalf("legacy capability shape: %s, %v", encoded, err)
+	}
+}
+
+func TestWorkspaceMirrorBudgetUsesOnlyNegotiatedRemoteHints(t *testing.T) {
+	var request Request
+	request.Plan.Source.Repositories.Repositories = []repositorywire.PreparationRepository{
+		{RepoID: "web"}, {RepoID: "api"}, {RepoID: "local", Local: &repositorywire.LocalCheckout{}},
+	}
+	request.MirrorRepos = []string{"web"}
+	request.MirrorCacheOnlyRepos = []string{"api"}
+	base := PrepareTimeout(2)
+	if got := request.PrepareTimeout(); got != base {
+		t.Fatalf("legacy timeout = %v, want %v", got, base)
+	}
+	request.InlineMirrorRefresh = true
+	for count := 1; count <= 3; count++ {
+		want := base + time.Duration(min(count, 2))*repositorywire.MirrorEnsureTimeout
+		if got := request.PrepareTimeout(); got != want {
+			t.Fatalf("%d hints: timeout = %v, want %v", count, got, want)
+		}
+		request.MirrorRepos = append(request.MirrorRepos, "extra")
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 
 const Capability = nodeproto.TaskWorkspace
 const MethodPrefix = "task.workspace."
+const MirrorSyncRequired = "mirror_sync_required"
 
 // The preparation budgets are the node contract's (nodeproto), which the hub links too.
 const (
@@ -153,21 +154,22 @@ type Launch struct {
 }
 type Record struct {
 	// IdleChecked acknowledges the strict inspection request on this reply only.
-	IdleChecked         bool                 `json:"idle_checked,omitempty"`
-	Launch              *Launch              `json:"launch,omitempty"`
-	SchemaVersion       int                  `json:"schema_version"`
-	WorkspaceID         string               `json:"workspace_id"`
-	OperationID         string               `json:"operation_id"`
-	NodeOperationID     string               `json:"node_operation_id,omitempty"`
-	PreviousOperationID string               `json:"previous_operation_id,omitempty"`
-	Plan                workspacenaming.Plan `json:"plan"`
-	InputDigest         string               `json:"input_digest"`
-	State               string               `json:"state"`
-	Repositories        []Instance           `json:"repositories"`
-	Revision            int64                `json:"revision"`
-	Error               *Problem             `json:"error,omitempty"`
-	Cleanup             *CleanupResult       `json:"cleanup,omitempty"`
-	Uses                []string             `json:"uses"`
+	IdleChecked         bool                    `json:"idle_checked,omitempty"`
+	Launch              *Launch                 `json:"launch,omitempty"`
+	SchemaVersion       int                     `json:"schema_version"`
+	WorkspaceID         string                  `json:"workspace_id"`
+	OperationID         string                  `json:"operation_id"`
+	NodeOperationID     string                  `json:"node_operation_id,omitempty"`
+	PreviousOperationID string                  `json:"previous_operation_id,omitempty"`
+	Plan                workspacenaming.Plan    `json:"plan"`
+	InputDigest         string                  `json:"input_digest"`
+	State               string                  `json:"state"`
+	Repositories        []Instance              `json:"repositories"`
+	Revision            int64                   `json:"revision"`
+	Error               *Problem                `json:"error,omitempty"`
+	Cleanup             *CleanupResult          `json:"cleanup,omitempty"`
+	Uses                []string                `json:"uses"`
+	MirrorSyncResults   []repository.MirrorInfo `json:"mirror_sync_results,omitempty"`
 }
 type Request struct {
 	// CheckIdle requests a fresh ownership check on inspect. Older nodes omit IdleChecked.
@@ -184,8 +186,24 @@ type Request struct {
 	TaskDispatch bool `json:"task_dispatch,omitempty"`
 	// MirrorRepos names repo IDs in Plan that have an opt-in managed bare mirror enabled on this Node.
 	// Transient per-call hint only; excluded from InputKey and backward-compatible with older Nodes.
-	MirrorRepos      []string `json:"mirror_repos,omitempty"`
-	MirrorTTLSeconds int      `json:"mirror_ttl_seconds,omitempty"`
+	MirrorRepos          []string `json:"mirror_repos,omitempty"`
+	MirrorTTLSeconds     int      `json:"mirror_ttl_seconds,omitempty"`
+	InlineMirrorRefresh  bool     `json:"inline_mirror_refresh,omitempty"`
+	MirrorCacheOnlyRepos []string `json:"mirror_cache_only_repos,omitempty"`
+}
+
+func (r Request) PrepareTimeout() time.Duration {
+	remote := 0
+	for _, source := range r.Plan.Source.Repositories.Repositories {
+		if source.Local == nil {
+			remote++
+		}
+	}
+	timeout := PrepareTimeout(remote)
+	if r.InlineMirrorRefresh {
+		timeout += time.Duration(min(remote, len(r.MirrorRepos))) * repository.MirrorEnsureTimeout
+	}
+	return timeout
 }
 
 func (r Record) Request() Request {
