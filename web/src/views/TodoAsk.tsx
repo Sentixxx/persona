@@ -18,6 +18,7 @@ import { Icon, type IconName } from "../ui/icons";
 const LazyDecisionRow = lazy(() =>
   import("./assistant/DecisionRow").then((m) => ({ default: m.DecisionRow })),
 );
+const LazyExpiredQuestion = lazy(() => import("./assistant/ExpiredQuestion").then((module) => ({ default: module.ExpiredQuestion })));
 
 /** Where answering one round stands: not yet, sent, the hub took it, or that round was already answered (409). */
 export type AskTaking = "idle" | "busy" | "taken" | "recorded" | "handled";
@@ -192,6 +193,11 @@ function AskLine({ todo, ask, className, ...controls }: TodoAskLineProps & { ask
 export function TodoAskPanel({ todo, todosV2, hideBriefingMark, ...controls }: TodoAskPanelProps) {
   const ask = openAsk(todo);
   if (!ask) return null;
+  if (ask.questions?.length && !controls.onAccept && !controls.onOpenConversation) {
+    return <Suspense fallback={null}>
+      <LazyExpiredQuestion key={`${todo.id}/${ask.asked_at}`} todo={todo} ask={ask} detail onAnswered={controls.onAnswered} />
+    </Suspense>;
+  }
   const useDecisionRow = Boolean(
     todosV2 && ask.outcome === "decide" && !controls.onAccept && !controls.onOpenConversation && (askOptions(ask).length > 0 || !askTake(ask)),
   );

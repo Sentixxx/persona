@@ -206,6 +206,9 @@ func (s *Service) expectedDecisionRound(ctx context.Context, todo, askID, askedA
 // answerDecision answers a decision ask (a decision, or a conclusion that says the work cannot be done) with in,
 // filling out's outcome, delivery and receipt. errAskStale when its round no longer waits.
 func (s *Service) answerDecision(ctx context.Context, ask ownAsk, in assistantwire.TodoAskAnswer, out *assistantwire.TodoAskAnswered) error {
+	if isAskTodo(ask.todo) {
+		return s.answerExpiredQuestionAsk(ctx, ask, in, out)
+	}
 	a, err := s.openOwnAsk(ctx, ask.todo, ask.round)
 	if err != nil {
 		return err
@@ -243,6 +246,10 @@ func (s *Service) answerDecision(ctx context.Context, ask ownAsk, in assistantwi
 	default:
 		result, err = s.acceptTryFromApp(ctx, ask.todo, ask.round)
 	}
+	return finishDecisionAnswer(result, err, out)
+}
+
+func finishDecisionAnswer(result acceptResult, err error, out *assistantwire.TodoAskAnswered) error {
 	if errors.Is(err, db.ErrTodoCompleted) && writeDelivered(err) == "none" {
 		return errAskStale // the send's guard: the to-do closed, or the round ended, before anything went out
 	}

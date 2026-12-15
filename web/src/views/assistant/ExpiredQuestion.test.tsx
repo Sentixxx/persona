@@ -8,6 +8,7 @@ import { getState, reset } from "../../lib/store";
 import type { Todo } from "../../lib/todos";
 import * as atoms from "../../ui/atoms";
 import { QuestionCard } from "../chat/Interactions";
+import { TodoAskPanel } from "../TodoAsk";
 import { TaskDecision } from "./TaskDecision";
 
 vi.hoisted(() => {
@@ -69,6 +70,20 @@ afterEach(() => {
 });
 
 describe("expired ask_user questions", () => {
+  it("answers a detail question through its own round even without flattened options", async () => {
+    todo.ask!.options = [];
+    const answered = vi.fn();
+    await act(async () => root.render(<TodoAskPanel todo={todo} todosV2 onAnswered={answered} />));
+    await flush();
+    expect(host.textContent).toContain("Write the guide");
+    act(() => choice("Tests").click());
+    await flush();
+    expect(posts).toHaveLength(1);
+    expect(decodeURIComponent(posts[0].path)).toContain(`/todos/${todo.id}/asks/todo:decision@${at}/answer`);
+    expect(posts[0].body).toEqual({ option: "Tests" });
+    expect(answered).toHaveBeenCalledWith(at);
+  });
+
   it("puts an origin-less question in Needs you once, not In progress", () => {
     const entries = assistantEntries({
       conversation: "main", main: "main", todos: [todo], sessions: [], interactions: [], plans: {}, feed: [],

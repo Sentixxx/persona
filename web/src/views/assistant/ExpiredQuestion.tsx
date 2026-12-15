@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { t } from "../../i18n";
-import { errorText } from "../../lib/api";
+import { api, ApiError, enc, errorText } from "../../lib/api";
+import { stampedHeaders } from "../../lib/manager-choice";
 import { decisionLaterKey } from "../../lib/assistant-entries";
 import { acceptBrief, later } from "../../lib/feed";
 import { openTask } from "../../lib/handoff";
@@ -11,7 +12,7 @@ import { Button, toast } from "../../ui/atoms";
 import { QuestionCard } from "../chat/Interactions";
 
 /** Reuse the original question form, but return answers through the to-do's late-decision path. */
-export function ExpiredQuestion({ todo, ask, rowKey }: { todo: Todo; ask: TodoAsk; rowKey?: string }) {
+export function ExpiredQuestion({ todo, ask, rowKey, detail, onAnswered }: { todo: Todo; ask: TodoAsk; rowKey?: string; detail?: boolean; onAnswered?: (askedAt: string) => void }) {
   const [busy, setBusy] = useState(false);
   const [recorded, setRecorded] = useState(false);
   const ix: Interaction = {
@@ -19,15 +20,33 @@ export function ExpiredQuestion({ todo, ask, rowKey }: { todo: Todo; ask: TodoAs
     kind: "question", tool_name: "ask_user", questions: ask.questions,
     created_at: ask.asked_at,
   };
+  const submit = async (answers: Record<string, string>) => {
+    const question = ask.questions?.[0];
+    if (!detail || !question || ask.questions?.length !== 1 || question.multi_select) {
+      return acceptBrief(todo.id, ask.asked_at, { answers }, todo.manager);
+    }
+    const value = answers[question.question];
+    const option = question.options?.some((entry) => entry.label === value);
+    try {
+      await api(`/todos/${enc(todo.id)}/asks/${enc(`todo:decision@${ask.asked_at}`)}/answer`, {
+        method: "POST", headers: stampedHeaders(todo.manager), json: option ? { option: value } : { text: value },
+      });
+      return "accepted";
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409 && error.code === "ask_stale") return "handled";
+      throw error;
+    }
+  };
   const answer = async (answers: Record<string, string>) => {
     setBusy(true);
     try {
-      const result = await acceptBrief(todo.id, ask.asked_at, { answers });
+      const result = await submit(answers);
       void refreshTodos();
       if (result === "handled") {
         toast(t("assistant-brief.handled"));
         return false;
       }
+      onAnswered?.(ask.asked_at);
       setRecorded(true);
       return true;
     } catch (error) {
@@ -43,7 +62,7 @@ export function ExpiredQuestion({ todo, ask, rowKey }: { todo: Todo; ask: TodoAs
       : <QuestionCard ix={ix} canApprove onAnswer={answer} />}
     <div className="flex items-center gap-2">
       <Button disabled={busy} onClick={() => later(decisionLaterKey(todo))}>{t("assistant-task-actions.later")}</Button>
-      <Button disabled={busy} onClick={() => openTask(todo.id)}>{t("assistant-decisionrow.another")}</Button>
+      {!detail && <Button disabled={busy} onClick={() => openTask(todo.id)}>{t("assistant-decisionrow.another")}</Button>}
     </div>
   </div>;
 }
