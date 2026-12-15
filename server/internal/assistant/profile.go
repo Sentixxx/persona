@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistant/logicalkeep"
 	"github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
@@ -1086,6 +1087,7 @@ func stateDirOn(home, dataDir, name string) string {
 }
 
 type assistantView struct {
+	Sidebar *assistantwire.Sidebar `json:"sidebar,omitempty"`
 	assistantwire.TodoReadMetadata
 	MachineHandoffs         bool                   `json:"machine_handoffs,omitempty"`
 	WorkspaceNamingVersion  string                 `json:"workspace_naming_version"`
@@ -1289,39 +1291,57 @@ func (s *Service) viewWithSettings(ctx context.Context, v Settings, withArchived
 		AutoSupervisionMode:          supervisionModeOf(v),
 		SupervisionTriage:            v.supervisionTriageOn(),
 		NextSuggestions:              v.NextSuggestions != nil && *v.NextSuggestions}
+	rowSpace := func(row proto.Session) (string, bool) { return s.conversationRowSpace(ctx, row) }
 	if d, ok := s.device(ctx, v.MachineID); ok {
 		out.Cwd = s.spaceCwd(ctx, d, sp)
-		var list []proto.Session
-		if s.fleetOn() {
-			// Select the headless conversations before copying, decorating or serializing the inventory: coding
-			// sessions can outnumber them by thousands.
-			if m, found := s.fleetMachine(d.ID); found {
-				list = s.decorateInventory(m.ID, s.assistantSessions(ctx, m), false)
-			}
-		} else {
-			list, _ = s.sessions(ctx, d.ID)
-		}
-		for _, c := range list {
-			if !c.Assistant || c.IsDeleted() || !(withArchived || !c.Archived) {
-				continue
-			}
-			rowSpace, known := s.conversationRowSpace(ctx, c)
-			if !known || rowSpace != sp {
-				continue
-			}
-			c.Space = rowSpace
-			out.Conversations = append(out.Conversations, c)
+		if !s.fleetOn() {
+			list, _ := s.sessions(ctx, d.ID)
+			out.Conversations = fleetinventory.AppendConversations(out.Conversations, list, d.ID, sp, true, rowSpace)
 		}
 	}
-	if sp == "" && v.MainMachineID != "" && v.MainMachineID != v.MachineID {
+	if s.fleetOn() {
+		out.Conversations = s.fleetConversations(ctx, v, sp)
+	} else if sp == "" && v.MainMachineID != "" && v.MainMachineID != v.MachineID {
 		if c, ok := s.session(ctx, v.MainMachineID, v.Main); ok && c.Assistant {
-			if rowSpace, known := s.conversationRowSpace(ctx, c); known && rowSpace == "" {
-				c.Space = rowSpace
-				out.Conversations = append(out.Conversations, c)
-			}
+			out.Conversations = fleetinventory.AppendConversations(out.Conversations, []proto.Session{c}, v.MainMachineID, sp, true, rowSpace)
+			out.Conversations = fleetinventory.UniqueConversations(out.Conversations, s.managerIdentity(), v.Main, v.MainMachineID)
 		}
+	}
+	if sp == "" {
+		out.Sidebar = fleetinventory.SidebarCountPtr(out.Conversations, s.managerIdentity())
+		if !s.fleetOn() {
+			s.fleet.sidebar.Observe(*out.Sidebar)
+		}
+	}
+	if !withArchived {
+		out.Conversations = slices.DeleteFunc(out.Conversations, func(row proto.Session) bool { return row.Archived })
 	}
 	return out
+}
+
+func (s *Service) fleetConversations(ctx context.Context, cfg Settings, space string) []proto.Session {
+	rows := []proto.Session{}
+	appendMachine := func(machine fleetMachine) {
+		list := s.assistantSessions(ctx, machine)
+		if len(list) == 0 {
+			return
+		}
+		list = s.decorateRows(machine.ID, list, false, s.lang(ctx), nil)
+		rows = fleetinventory.AppendConversations(rows, list, machine.ID, space, true, func(row proto.Session) (string, bool) { return s.conversationRowSpace(ctx, row) })
+	}
+	primary, ok := s.fleetMachine(cfg.MachineID)
+	if ok {
+		appendMachine(primary)
+	}
+	if space != "" {
+		return rows
+	}
+	for _, machine := range s.fleetMachines() {
+		if machine.ID != primary.ID {
+			appendMachine(machine)
+		}
+	}
+	return fleetinventory.UniqueConversations(rows, s.managerIdentity(), cfg.Main, s.canonical(cfg.mainRouteMachine()))
 }
 
 func (s *Service) profileRoutes() {
@@ -1347,6 +1367,7 @@ func (s *Service) profileRoutes() {
 			out.Conversations = slices.DeleteFunc(out.Conversations, func(c proto.Session) bool { return !hasTag(c, tag) })
 		}
 		if r.Header.Get(RoleHeader) == roleExtension {
+			out.Sidebar = nil
 			out.StartDefaults = nil // read with its own scope (GET /api/v1/assistant/start-defaults), not assistant.ask
 			out.Conversations = s.extensionViewConversations(r.Context(), out.Conversations)
 		}

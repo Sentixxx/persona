@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistant/spaceorder/spaceorderadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -435,6 +436,12 @@ func (s *Service) publishListAtArchiveMark(machine string, fixed ...uint64) []pr
 	// told as null either way.
 	s.hub.Tell(assistantwire.EventFleetSessions, rpc.Marshaled(b))
 	s.liveChanged(false)
+	s.fleet.sidebar.Publish(s.managerIdentity(), func() []proto.Session {
+		ctx := context.Background()
+		return s.fleetConversations(ctx, s.settings(ctx), "")
+	}, func(event assistantwire.SidebarEvent) {
+		s.broadcastEvent(context.Background(), assistantwire.SidebarEvent{Type: "assistant_settings", Manager: event.Manager, Sidebar: event.Sidebar})
+	})
 	s.todoRunsChanged(machine) // a card, a seen turn: a to-do's view may file it elsewhere (todo_view_push.go)
 	return list
 }
@@ -585,6 +592,17 @@ func (s *Service) addHeldRows(machine string, list []proto.Session, held map[str
 // decorateInventory owns list. A subset gets the same live fields as the full
 // inventory, but must not forget state marks belonging to rows it did not read.
 func (s *Service) decorateInventory(machine string, list []proto.Session, complete bool) []proto.Session {
+	lang := s.lang(context.Background())
+	// The owner's messages to Agents held while their computer is away (internal/devices held.go, #10661): once for
+	// the whole list, worded as the rows are.
+	var held map[string][]proto.UndeliveredMessage
+	if s.devs != nil {
+		held = s.devs.HeldMessages(machine, lang)
+	}
+	return s.decorateRows(machine, list, complete, lang, held)
+}
+
+func (s *Service) decorateRows(machine string, list []proto.Session, complete bool, lang i18n.Lang, held map[string][]proto.UndeliveredMessage) []proto.Session {
 	m, _ := s.fleetMachine(machine)
 	r := &s.fleet.rep
 	r.mu.RLock()
@@ -620,13 +638,6 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 		}
 	}
 	s.fleet.mu.Unlock()
-	lang := s.lang(context.Background())
-	// The owner's messages to Agents held while their computer is away (internal/devices held.go, #10661): once for
-	// the whole list, worded as the rows are.
-	var held map[string][]proto.UndeliveredMessage
-	if s.devs != nil {
-		held = s.devs.HeldMessages(machine, lang)
-	}
 	if complete {
 		list = s.addHeldRows(machine, list, held)
 	}

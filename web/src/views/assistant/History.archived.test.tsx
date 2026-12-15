@@ -103,6 +103,15 @@ afterEach(() => {
   host.remove();
 });
 
+describe("All Chats' authoritative total", () => {
+  it.each([undefined, null, { unarchived_chat_count: 42 }, { unarchived_chat_count: 0 }])("renders the hub total or the older-hub fallback: %j", async (sidebar) => {
+    hub.state.assistant = { machine_id: "server", main: "main", conversations: hub.fetched, sidebar };
+    await push([conv("main"), conv("back", { archived: true }), conv("keep")]);
+    const count = sidebar?.unarchived_chat_count ?? 2;
+    expect(host.querySelector("h1")?.parentElement?.querySelector("[aria-hidden]")?.textContent).toBe(String(count));
+  });
+});
+
 describe("全部对话's 已归档", () => {
   it("lets go of a conversation brought back elsewhere", async () => {
     expect(archivedHeading()).toContain("已归档（1）");

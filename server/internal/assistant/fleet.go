@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/cardburst"
 	"github.com/nwverse/persona/server/internal/assistant/fleetcount/fleetcountadapt"
+	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
 	"github.com/nwverse/persona/server/internal/assistant/mcpdedup"
 	"github.com/nwverse/persona/server/internal/assistant/spaceorder/spaceorderadapt"
@@ -113,9 +114,10 @@ type fleetBook struct {
 	// sent: what is kept of each machine's last session list told the hub (fleet.sessions): its length and digest, not
 	// its bytes. sentMu is held while a list is decorated, encoded into enc and told (publishList), so the lists reach
 	// the hub in the order they were made; enc is the one buffer every list is encoded into, reused.
-	sentMu sync.Mutex
-	sent   map[string]sentList
-	enc    bytes.Buffer
+	sentMu  sync.Mutex
+	sent    map[string]sentList
+	enc     bytes.Buffer
+	sidebar fleetinventory.SidebarPublisher
 	// archived is what was told of each machine's archived rows (fleet.archived, tellArchived), under sentMu.
 	archived map[string]archivedSent
 	// views and archViews: the arrays the views of each list and of its archived rows told apart are decided in

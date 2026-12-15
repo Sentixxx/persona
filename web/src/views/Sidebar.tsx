@@ -340,7 +340,7 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
     () => sidebarConversations(assistant?.conversations ?? NO_CONVERSATIONS, liveChats, manager),
     [assistant?.conversations, liveChats, manager],
   );
-  const unarchived = allConversations.length;
+  const unarchived = assistant?.sidebar?.unarchived_chat_count ?? (allConversations.length || undefined);
   const { phase, online, total, main: mainConversation, sections, more } = useNavPages();
   const mainWaiting = useMainWaiting(active ? mainConversation : undefined);
   // a phone's drawer has the pages as two rows of icons, so its first screen reaches the Agents (#1996)
@@ -566,7 +566,7 @@ export function Sidebar({ route, onSearch, onNewAgent, onNavigate, workspaceActi
               {assistant && (
                 <NavRow k="history" reg={reg} hover={hover} active={activeKey === "history"} to={{ name: "history" }} go={go} icon="list"
                   label={t("sidebar.all_chats")}
-                  hintCount={unarchived > 0 ? {
+                  hintCount={unarchived !== undefined ? {
                     n: unarchived,
                     label: t("sidebar.unarchived_chat_count", { count: unarchived }),
                   } : undefined} />

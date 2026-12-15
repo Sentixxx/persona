@@ -546,6 +546,7 @@ func (s *Service) FleetUp(ctx context.Context) {
 	s.fleetStart(ctx)
 	defer s.boardFleetUp() // the pending cards are read: the board may have changed while the assistant was away
 	s.fleet.sentMu.Lock()
+	s.fleet.sidebar.Reset()
 	s.fleet.sent, s.fleet.archived = nil, nil
 	s.fleet.sentMu.Unlock()
 	s.tellPendingInteractions(ctx)

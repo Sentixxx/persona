@@ -1,6 +1,3 @@
-// Package fleetinventory projects session lineage onto device inventory rows.
-//
-//persona:layer library
 package fleetinventory
 
 import (

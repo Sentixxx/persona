@@ -180,7 +180,7 @@ export function History({ origin, onToggleSidebar }: { origin?: string; onToggle
   const orderRows = useMemo(() => visible.filter((s) => !s.archived && s.session_id !== assistant?.main), [visible, assistant?.main]);
   const { saved: conversationOrder, arranging, start: startArranging, done: doneArranging, move, step, reset } = useConversationArrange(orderRows);
   const { main, days, archived } = useMemo(() => arrange(visible, assistant?.main, new Date(nowMs), conversationOrder), [visible, assistant?.main, nowMs, conversationOrder]);
-  const total = all.filter((s) => !s.archived).length;
+  const total = assistant?.sidebar?.unarchived_chat_count ?? (all.filter((s) => !s.archived).length || undefined);
   const searching = query.trim() !== "";
 
   const after = async () => {
@@ -261,7 +261,7 @@ export function History({ origin, onToggleSidebar }: { origin?: string; onToggle
         <IconButton icon="sidebar" label={t("assistant-history.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <h1 className="min-w-0 truncate text-[14px] font-semibold text-ink">{filter === "external" ? t("shellswitch.external") : t("sidebar.all_chats")}</h1>
-          {total > 0 && (
+          {total !== undefined && (
             <GroupCount n={total} label={t("sidebar.unarchived_chat_count", { count: total })} className="shrink-0" />
           )}
           <InfoTip name={t("sidebar.all_chats")} text={t("assistant-history.scope_help")} className="[@media(pointer:coarse)]:size-11" />

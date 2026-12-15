@@ -1333,7 +1333,12 @@ func (s *Service) publish(ctx context.Context) {
 	s.directionTreeSoon() // and so may the direction tree (direction_tree.go)
 }
 
-func (s *Service) Resync(ctx context.Context) { s.publish(ctx) }
+func (s *Service) Resync(ctx context.Context) {
+	s.publish(ctx)
+	s.fleet.sidebar.PublishObserved(s.managerIdentity(), func(event assistantwire.SidebarEvent) {
+		s.broadcastEvent(ctx, assistantwire.SidebarEvent{Type: "assistant_settings", Manager: event.Manager, Sidebar: event.Sidebar})
+	})
+}
 
 // snapshot is what the assistant shows now; parts that could not be read are left out and the snapshot is partial.
 func (s *Service) snapshot(ctx context.Context) Snapshot {

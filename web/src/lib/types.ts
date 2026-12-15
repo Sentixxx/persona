@@ -1360,6 +1360,8 @@ export interface TodosV2AttentionPrefs {
 }
 
 export interface AssistantInfo extends TodoReadMetadata {
+  /** Omitted by older hubs; zero is an authoritative empty list. */
+  sidebar?: { unarchived_chat_count: number } | null;
   /** The assistant can save and track an owner-confirmed move in its main chat. */
   machine_handoffs?: boolean;
   /** The manager that answered, including the default whose request carried no manager header. */

@@ -52,6 +52,7 @@ type LeaderFixture = {
 let named: { leaders: LeaderFixture[] } | undefined;
 let treeMissing = false;
 let assistantReads = 0;
+let sidebar: { unarchived_chat_count: number } | null | undefined;
 let posts: string[] = [];
 let projects: unknown[] | undefined;
 
@@ -72,6 +73,7 @@ beforeEach(() => {
   leaders = ["lead-a", "lead-b"];
   treeMissing = false;
   assistantReads = 0;
+  sidebar = undefined;
   assistantManager = undefined;
   posts = [];
   projects = undefined;
@@ -98,7 +100,7 @@ beforeEach(() => {
       // `running` only where a case gives it: without it the tree is an older hub's
       return Promise.resolve(new Response(JSON.stringify({ directions: [...list.map((l) => ({ id: l.id, name: l.name, external: l.external, machine_id: l.machine_id, session_id: l.session_id, counts: { stuck: 0, review: 0, ...(l.counts ?? {}) }, ...(l.running === undefined ? {} : { running: l.running }), tasks: l.tasks ?? [] })), { id: "main", name: "", secretary: true, counts: { working: 9, needs_you: 9, stuck: 0, review: 0 }, tasks: [] }] }), { headers: { "Content-Type": "application/json" } }));
     }
-    const body = path === "/api/v1/assistant" ? { manager: assistantManager, machine_id: "hub", main: "main", leaders, conversations } : path === "/api/v1/assistant/leaders" ? named : path === "/api/v1/machines" ? { machines: [{ id: "hub", name: "Hub", online: true }] } : {};
+    const body = path === "/api/v1/assistant" ? { manager: assistantManager, machine_id: "hub", main: "main", leaders, conversations, sidebar } : path === "/api/v1/assistant/leaders" ? named : path === "/api/v1/machines" ? { machines: [{ id: "hub", name: "Hub", online: true }] } : {};
     return Promise.resolve(new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } }));
   }));
   history.replaceState(null, "", "/overview");
@@ -135,6 +137,13 @@ class FakeSocket {
 const push = (msg: unknown) => act(() => FakeSocket.last!.onmessage?.({ data: JSON.stringify(msg) }));
 
 describe("the leader conversations in the sidebar", () => {
+  it.each([undefined, null, { unarchived_chat_count: 42 }, { unarchived_chat_count: 0 }])("uses the hub total with older-hub fallback: %j", async (value) => {
+    sidebar = value;
+    await renderSidebar();
+    const count = value?.unarchived_chat_count ?? conversations.length;
+    expect(host.querySelector('a[href="/history"]')?.querySelector(`[title="${t("sidebar.unarchived_chat_count", { count })}"]`)?.querySelector("[aria-hidden]")?.textContent).toBe(String(count));
+  });
+
   it("are 常驻, in the hub's order, under their names with what they have open; then 最近, then 全部对话", async () => {
     await renderSidebar();
     expect(rowIds()).toEqual(["lead-a", "lead-b", "newest", "mine"]);
