@@ -2,7 +2,9 @@
 // "Section bar", #9053), filters by source and kind, search, then the section chosen; under All every section stacked,
 // Needs you (agents waiting on you first), In progress, FYI, Collapsed and Done, each opening / closing from its title.
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { agentDraft, conversationRoute, interactionAsk, interactionTitle, inboxSourceKey, isDone, isLark, itemKey, itemRoute, muteItem, sameItem, matches, reloadInbox, sections, sendReply, setAllDone, setDone, shortTime, TIERS, useInbox, waitingAgents, type InboxItem, type InboxMute, type SectionKey, doneWithHistory, loadOlderDone, loadDoneDays, loadDoneGroup } from "../../lib/inbox";
+import { agentDraft, conversationRoute, interactionAsk, interactionTitle, isDone, isLark, itemKey, itemRoute, muteItem, sameItem, matches, reloadInbox, sections, sendReply, setAllDone, setDone, shortTime, TIERS, useInbox, waitingAgents, type InboxFilter, type InboxItem, type InboxMute, type SectionKey, doneWithHistory, loadOlderDone, loadDoneDays, loadDoneGroup } from "../../lib/inbox";
+import { hasFullDeviceAccess, useFullDeviceAccess } from "../../lib/full-device-access";
+import { shownManager } from "../../lib/manager-choice";
 import { lineSummary, markdownInSummary, withoutMarks } from "../../lib/inbox-markdown";
 import { agentWorking, connectorSources, KIND_FILTERS, labelIsUrgent, mailAccounts, repeatsSummary, interactionAgentTitle, listInboxMutes, muteLine, muteShortName, muteTitle, policyMenuTitle, unmuteInbox, BULK_CONFIRM_AT, bulkScope, bulkScopeName, mailShort } from "../../lib/inbox-page";
 import { nowText, rowMeta } from "../../lib/inbox-now";
@@ -14,7 +16,7 @@ import { machineWithHub } from "../../lib/mesh";
 import { href, navigate, onLinkClick } from "../../lib/router";
 import { openedInInbox, openedItemState } from "../../lib/inbox-nav";
 import { restoreListScroll, useInboxListScroll, useInboxView } from "../../lib/inbox-view-memory";
-import { useInboxSourceOptions, useInboxSources } from "../../lib/inbox-sources";
+import { inboxSourceKey, inboxSourceView, useInboxSourceOptions, useInboxSources } from "../../lib/inbox-sources";
 import { subscriptionsHref, useInboxSourcesShown, useSubscriptionsShown } from "../../lib/subscriptions";
 import { type Manager } from "../../lib/managers";
 import { scoped, useScope, useScoped } from "../../lib/current-assistant";
@@ -27,7 +29,7 @@ import { t } from "../../i18n";
 import { requestRoute } from "../../lib/card-focus";
 import { requestHome, requestHomeMachine } from "../../lib/child-sessions";
 import { Button, Collapse, cx, Dialog, IconButton, Loading, Menu, toast, useMenu, type MenuItem } from "../../ui/atoms";
-import { errorText } from "../../lib/api";
+import { credentialOwner, errorText } from "../../lib/api";
 import { contextMenuProps } from "../../ui/context-menu";
 import type { MenuAt } from "../../ui/menu-model";
 import { Icon, type IconName } from "../../ui/icons";
@@ -51,7 +53,7 @@ import { AgentWorking, DraftCard, Glyph, ItemAvatar, KindMark, Spark, StatusMenu
 import { useItemReadOnly } from "./item-write-gate";
 import { CheckMark } from "../settings/ProviderFields";
 import { InboxBar } from "./InboxBar";
-import { groupClear, type GroupClear } from "./group-clear";
+import { groupClear, isStaleAction, liveStaleActionItems, STALE_ACTION_DAYS, type GroupClear } from "./group-clear";
 import { OfflineState, useShownOffline } from "../ManagerParts";
 
 function useStored(key: string): [string, (v: string) => void] {
@@ -189,6 +191,10 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
   const [foldersOpen, setFoldersOpen] = useState(false);
   // Clean up all over many items asks first; the items are the ones shown when it was asked.
   const [confirm, setConfirm] = useState<{ items: InboxItem[]; scope: string } | null>(null);
+  // Needs you's "Mark {days}d+ as done" (explicit, scoped exception to group-clear.ts's no-batch-on-Needs-you rule;
+  // see lib/inbox.ts isStaleAction): unlike Clean up all, asks every time, however few items, since this is a
+  // standing button on an open-ended section rather than a one-off count the user just chose.
+  const [staleConfirm, setStaleConfirm] = useState<StaleSelection | null>(null);
 
   // The opened item stays in sight in the list (a link straight to it, a click in the detail), except while a returned
   // history entry's own scroll position is being put back.
@@ -197,7 +203,8 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
   const showSelected = () => listBox.current?.querySelector("[data-item-current]")?.scrollIntoView({ block: "nearest" });
   useInboxListScroll(listBox, view, selectedKey, loaded, storeLoaded, showSelected);
 
-  const s = useMemo(() => sections(items, { source, kind, query, folder }), [items, source, kind, query, folder]);
+  const sourceView = useMemo(() => inboxSourceView(items, { source, kind, query, folder }), [items, source, kind, query, folder]);
+  const s = useMemo(() => sections(sourceView.items, sourceView.filter), [sourceView]);
   const stacksByTier = useMemo(() => ({
     action: chatStacks(s.tiers.action),
     working: undefined,
@@ -212,7 +219,7 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
     onChatStack?.(activeChatStack);
   }, [activeChatStack, onChatStack]);
   // what the folder bar counts: the items the other filters leave
-  const inFilters = useMemo(() => (foldersShown ? items.filter((it) => matches(it, { source, kind, query })) : []), [foldersShown, items, source, kind, query]);
+  const inFilters = useMemo(() => (foldersShown ? sourceView.items.filter((it) => matches(it, { ...sourceView.filter, folder: undefined })) : []), [foldersShown, sourceView]);
   // several assistants: the list's one group is the current assistant's (its Done history and day counts are asked of
   // it by name); one: the group "" as before
   const byManager = useMemo(() => (mine.manager ? [{ manager: mine.manager, sec: s, ags: agents }] : null), [mine.manager, s, agents]);
@@ -285,6 +292,13 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
   // Selecting (#2059): the open items in sight can be picked (in the sections shown open; In progress is always open); the
   // agents waiting and the done items cannot. What is picked counts and is acted on only while the list shows it.
   const picking = picked !== null;
+  const canClearStale = useFullDeviceAccess(ready && !error && !away && s.tiers.action.length > 0);
+  const staleScope = JSON.stringify([mine.id, source, kind, query, folder, choice]);
+  const staleFilter = { source, kind, query, folder };
+  const showStale = canClearStale && !picking && staleConfirm?.scope === staleScope && staleConfirm.owner === credentialOwner();
+  useEffect(() => {
+    if (!showStale) setStaleConfirm(null);
+  }, [showStale]);
   // What each manager's sections show (#2059): their groups, titled when there are two or more (or agents above the
   // items), and Done with the hub's history, by when it was done.
   const now = useMemo(() => Date.now(), [items, history]);
@@ -334,7 +348,8 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
       const groups = grouped.map((g) => ({ ...g, rows: g.items, items: stacks?.size ? g.items.flatMap((it) => stacks.get(it)?.items ?? [it]) : g.items }));
       return { tier, list, waiting, groups, rows, stacks, titled: tier.key !== "working" && (groups.length > 1 || (waiting.length > 0 && list.length > 0)) };
     });
-    const done = doneWithHistory(sec.done, scoped(history, mine), { source, kind, query, folder });
+    const archive = inboxSourceView(scoped(history, mine), { source, kind, query, folder });
+    const done = doneWithHistory(sec.done, archive.items, archive.filter);
     const group = manager?.id ?? "";
     const { groups: dg, next } = doneGroupsOf(group, done);
     return { manager, group, sec, ags, tiers, done, doneGroups: dg, doneNext: next };
@@ -604,6 +619,7 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
         {foldersOpen && <FolderSettingsDialog onClose={() => setFoldersOpen(false)} />}
         {foldersShown && <FolderBar items={inFilters} folder={folder} onPick={setFolder} />}
         <BulkConfirm confirm={confirm} onClose={() => setConfirm(null)} />
+        {showStale && <StaleActionConfirm confirm={staleConfirm} filter={staleFilter} onClose={() => setStaleConfirm(null)} />}
 
         <TriageBanner triage={triage} />
         <UnreadNotice triage={triage} />
@@ -698,6 +714,18 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
               {ready && tiers.map(({ tier, list, waiting, groups, rows, stacks, titled }) => {
                 if (!sectionBar.shown.includes(tier.key)) return null;
                 const clear = tier.key === "fyi" ? t("inbox-inboxlist.clear_fyi") : tier.key === "noise" ? t("inbox-inboxlist.clear_noise") : undefined;
+                // Needs you's own "Mark {days}d+ as done" (explicit, scoped exception to group-clear.ts, which still
+                // withholds every other batch action from this tier): stale items only (lib/inbox.ts isStaleAction),
+                // always asked first (staleConfirm), never silent like Clean up all under BULK_CONFIRM_AT. Shown
+                // (disabled, not hidden) even with none stale, like Clean up all's own button elsewhere on this page.
+                const staleAction = tier.key === "action" && !picking && canClearStale ? {
+                  label: t("inbox-inboxlist.stale_action", { days: STALE_ACTION_DAYS }),
+                  disabled: !list.some((it) => it.version && isStaleAction(it, now)),
+                  run: () => {
+                    const items = liveStaleActionItems(list, Date.now(), staleFilter);
+                    if (items.length) setStaleConfirm({ items, manager: mine.id, owner: credentialOwner(), scope: staleScope });
+                  },
+                } : undefined;
                 const agentRows = waiting.map((ix) => <AgentRow key={ix.id} ix={ix} off={picking} />);
                 const keep = (it: InboxItem) => stacks?.get(it)?.items.some(isSelected) ?? isSelected(it);
                 const renderRow = (it: InboxItem) => row(it, false, stacks?.get(it));
@@ -705,7 +733,7 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
                 const folds = choice === "all" && tier.key !== "working";
                 return (
                   <Section key={tier.key} k={tier.key} title={tier.title} count={sectionCount(list.length, waiting.length)} open={sectionOpen(group, tier.key)} onToggle={folds ? () => toggle(group, tier.key) : undefined}
-                    action={clear && list.length && !picking ? { label: clear, run: () => setAllDone(list, true) } : undefined}>
+                    action={clear && list.length && !picking ? { label: clear, run: () => setAllDone(list, true) } : staleAction}>
                     {titled ? (
                       <>
                         {waiting.length > 0 && groupOf(tier.key, { key: "agents", title: t("lib-inbox-groups.group_agents"), items: [] }, agentRows, { count: waiting.length })}
@@ -803,7 +831,7 @@ function Rows({ items, row, keep, all }: { items: InboxItem[]; row: (it: InboxIt
 }
 
 /** A section of the list; without `onToggle` it is always open (In progress: what the AI is on never hides). */
-function Section({ k, title, count, open, onToggle, action, menu, children }: { k: SectionKey | "done"; title: string; count: { text: string; label: string }; open: boolean; onToggle?: () => void; action?: { label: string; run: () => void }; /** Done's "Jump to": its groups with their counts. */ menu?: MenuItem[]; children: React.ReactNode }) {
+function Section({ k, title, count, open, onToggle, action, menu, children }: { k: SectionKey | "done"; title: string; count: { text: string; label: string }; open: boolean; onToggle?: () => void; action?: { label: string; run: () => void; disabled?: boolean }; /** Done's "Jump to": its groups with their counts. */ menu?: MenuItem[]; children: React.ReactNode }) {
   const jump = useMenu();
   const head = (
     <>
@@ -823,7 +851,7 @@ function Section({ k, title, count, open, onToggle, action, menu, children }: { 
           <h3 className="flex min-w-0 flex-1 items-center gap-1.5">{head}</h3>
         )}
         {action && (
-          <button type="button" onClick={action.run} className="h-6 rounded-[6px] px-1.5 text-[11.5px] whitespace-nowrap text-ink-3 transition-colors hover:bg-hover hover:text-ink">
+          <button type="button" disabled={action.disabled} onClick={action.run} className="h-6 rounded-[6px] px-1.5 text-[11.5px] whitespace-nowrap text-ink-3 transition-colors hover:bg-hover hover:text-ink disabled:pointer-events-none disabled:opacity-45">
             {action.label}
           </button>
         )}
@@ -1348,6 +1376,66 @@ function BulkConfirm({ confirm, onClose }: { confirm: { items: InboxItem[]; scop
       }
     >
       <p className="text-meta leading-relaxed text-ink-2">{t("inbox-inboxlist.confirm_body", { count: n, scope: confirm?.scope ?? "" })}</p>
+    </Dialog>
+  );
+}
+
+/** Needs you's "Mark {days}d+ as done": a deliberate, narrow exception to group-clear.ts's rule against any batch
+ *  action on this tier (asked for by the user, not a reinterpretation of that rule), kept safe two ways: it only ever
+ *  reaches items `isStaleAction` already filtered to (nothing active in the last STALE_ACTION_DAYS), and unlike Clean
+ *  up all's BULK_CONFIRM_AT threshold, it always asks first, however few items, since the count is never the user's
+ *  own choice the way a Clean up all click is. `action: "done"` (not "dismiss"): these items were actually handled
+ *  (or aged out unanswered), the same meaning as a single item's Done, not "set aside without handling".
+ *
+ *  `liveStaleActionItems` re-checks `confirm.items` against the live list on every render (codex review): the dialog
+ *  can sit open for a while, and one of its items can turn fresh (a new message lands) or leave (done elsewhere)
+ *  before the user confirms. Showing and sending the re-checked set, not the snapshot from the click, keeps a
+ *  newly-active item from going through on its current version just because it was stale a few seconds earlier. */
+type StaleSelection = { items: InboxItem[]; manager: string; owner: string; scope: string };
+
+function StaleActionConfirm({ confirm, filter, onClose }: { confirm: StaleSelection; filter: InboxFilter; onClose: () => void }) {
+  const live = liveStaleActionItems(confirm.items, Date.now(), filter);
+  const n = live.length;
+  const pending = useRef<AbortController | null>(null);
+  const [checking, setChecking] = useState(false);
+  useLayoutEffect(() => () => pending.current?.abort(), []);
+  const submit = async () => {
+    if (pending.current || !live.length) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setChecking(true);
+    try {
+      const allowed = await hasFullDeviceAccess(confirm.manager, controller.signal);
+      if (!allowed || controller.signal.aborted || shownManager() !== confirm.manager || credentialOwner() !== confirm.owner) return;
+      const targets = liveStaleActionItems(live, Date.now(), filter);
+      if (targets.length) void setAllDone(targets, "done");
+    } catch (err) {
+      if (!controller.signal.aborted) toast(errorText(err), "error");
+    } finally {
+      if (!controller.signal.aborted) onClose();
+    }
+  };
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title={t("inbox-inboxlist.confirm_stale_title")}
+      width={380}
+      footer={
+        <>
+          <Button tone="quiet" onClick={onClose}>{t("common.cancel")}</Button>
+          <Button
+            tone="primary"
+            icon="check"
+            disabled={!n || checking}
+            onClick={() => void submit()}
+          >
+            {t("inbox-inboxlist.confirm_stale_action", { count: n })}
+          </Button>
+        </>
+      }
+    >
+      <p className="text-meta leading-relaxed text-ink-2">{t("inbox-inboxlist.confirm_stale_body", { count: n, days: STALE_ACTION_DAYS })}</p>
     </Dialog>
   );
 }

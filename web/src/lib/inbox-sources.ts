@@ -9,6 +9,18 @@ import { loadMailAccounts, useMailboxEnabled } from "./mail";
 import { ownedSub, stampedHeaders } from "./manager-choice";
 import { larkOn, onHubEvent, useStore } from "./store";
 import type { InboxSourceChoice } from "./inbox-sources-wire";
+import type { InboxFilter, InboxItem } from "./inbox";
+
+export function inboxSourceKey(source: string, label = ""): string {
+  return `source:${JSON.stringify([source, label])}`;
+}
+
+export function inboxSourceView(items: InboxItem[], filter: InboxFilter) {
+  const key = filter.source;
+  if (!key.startsWith("source:[")) return { items, filter };
+  const rows = items.filter((item) => key === inboxSourceKey(item.source) || key === inboxSourceKey(item.source, item.source_label));
+  return { items: rows, filter: { ...filter, source: "" } };
+}
 
 const noSourceOptions: InboxSourceChoice[] = [];
 

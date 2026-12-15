@@ -4,7 +4,26 @@
 // their items need the owner (or the AI is on them), and a batch there is how things get missed. The same rules as
 // iOS's InboxGroupClear.
 import { t } from "../../i18n";
-import type { InboxItem, SectionKey } from "../../lib/inbox";
+import { getInbox, isDone, itemKey, matches, type InboxFilter, type InboxItem, type SectionKey } from "../../lib/inbox";
+import { statusOf } from "../../lib/inbox-suggestion";
+import { inboxSourceView } from "../../lib/inbox-sources";
+
+export const STALE_ACTION_DAYS = 7;
+
+export function isStaleAction(it: InboxItem, now: number): boolean {
+  const at = it.updated_at ? Date.parse(it.updated_at) : NaN;
+  return !isDone(it) && statusOf(it) === "action" && Number.isFinite(at) && now - at >= STALE_ACTION_DAYS * 24 * 60 * 60 * 1000;
+}
+
+export function liveStaleActionItems(items: InboxItem[], now: number, filter: InboxFilter): InboxItem[] {
+  const view = inboxSourceView(getInbox().items, filter);
+  const live = new Map(view.items.map((item) => [itemKey(item), item]));
+  return items.flatMap((it) => {
+    const current = live.get(itemKey(it));
+    return current && it.version && current.version === it.version && current.updated_at === it.updated_at
+      && matches(current, view.filter) && isStaleAction(current, now) ? [current] : [];
+  });
+}
 
 export interface GroupClearChoice {
   key: "group" | "section";
