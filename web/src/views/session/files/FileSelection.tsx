@@ -220,7 +220,7 @@ export function FileSelection({ view, file, lines, source, maxWidth = Infinity }
     const down = (e: PointerEvent) => {
       const target = e.target as Element | null;
       if (target?.closest?.("[data-comment-bar]")) return;
-      dragging = Boolean(target && root.contains(target));
+      dragging = Boolean(target && root.contains(target) && !target.closest?.("[data-gutter]"));
       if (!draftRef.current?.focused && draftNoteRef.current === "") hide();
     };
     const up = () => {
