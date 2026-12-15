@@ -137,6 +137,7 @@ const (
 	FeishuMessages        = assistantwire.FeishuMessages
 	FeishuResource        = assistantwire.FeishuResource
 	FeishuSave            = assistantwire.FeishuSave
+	FeishuUploadImage     = assistantwire.FeishuUploadImage
 	FeishuUserName        = assistantwire.FeishuUserName
 	FeishuConfigure       = assistantwire.FeishuConfigure
 	FeishuTest            = assistantwire.FeishuTest

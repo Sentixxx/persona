@@ -829,12 +829,14 @@ func (h *Manager) botPostJSONKeyed(ctx context.Context, api botport.Client, chat
 // botPostJSONKeyedOpt is botPostJSONKeyed with noDetour (replyOrSendOpt).
 func (h *Manager) botPostJSONKeyedOpt(ctx context.Context, api botport.Client, chatID, replyTo, card, fallback, key string, inThread, noDetour bool) (string, error) {
 	key = cutUTF8(key, feishuMaxUUID-4)
-	cardUUID := feishuSendUUID()
-	switch {
-	case key != "": // the caller's key wins, for a reply too: it can tell two cards with the same words apart
-		cardUUID = "k:" + key + ":c"
-	case replyTo != "":
-		cardUUID = feishuReplyUUIDIn(replyTo, "c", card, inThread)
+	uuidFor := func(kind, content string) string {
+		if key != "" {
+			return "k:" + key + ":" + kind
+		}
+		if replyTo != "" {
+			return feishuReplyUUIDIn(replyTo, kind, content, inThread)
+		}
+		return feishuSendUUID()
 	}
 	send := func(typ, content, uuid string) (string, error) {
 		var id string
@@ -855,20 +857,23 @@ func (h *Manager) botPostJSONKeyedOpt(ctx context.Context, api botport.Client, c
 		}
 		return id, err
 	}
-	id, err := send(botcard.TypeInteractive, card, cardUUID)
+	id, err := send(botcard.TypeInteractive, card, uuidFor("c", card))
+	if err != nil && botcard.CardRejected(err) {
+		if stripped, changed := botcard.StripImages(card); changed {
+			id, err = send(botcard.TypeInteractive, stripped, uuidFor("i", stripped))
+			if err != nil && botcard.CardRejected(err) {
+				if plain, changed := botcard.StripLinkButtons(stripped); changed {
+					id, err = send(botcard.TypeInteractive, plain, uuidFor("s", plain))
+				}
+			}
+		}
+	}
 	if err != nil && botcard.CardRejected(err) {
 		h.logf("bots: card refused (%v); sending it as rich text", err)
 		if fallback == "" {
 			fallback = i18n.T(h.botLang(ctx), "hub-bots_chat.card_refused")
 		}
-		fallbackUUID := feishuSendUUID()
-		switch {
-		case key != "":
-			fallbackUUID = "k:" + key + ":f"
-		case replyTo != "":
-			fallbackUUID = feishuReplyUUIDIn(replyTo, "f", fallback, inThread)
-		}
-		return send(botcard.TypePost, botcard.PostMarkdown(fallback), fallbackUUID)
+		return send(botcard.TypePost, botcard.PostMarkdown(fallback), uuidFor("f", fallback))
 	}
 	return id, err
 }

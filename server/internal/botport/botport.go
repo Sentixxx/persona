@@ -35,6 +35,7 @@ type Client interface {
 	SendUser(ctx context.Context, openID, msgType, content, uuid string) (messageID, chatID string, err error)
 	Reply(ctx context.Context, messageID, msgType, content, uuid string, inThread bool) (string, error)
 	AnswerContent(ctx context.Context, text string) (msgType, content string, err error)
+	UploadImage(ctx context.Context, filename string, data []byte) (string, error)
 	React(ctx context.Context, messageID, emoji string) (string, error)
 	Unreact(ctx context.Context, messageID, reactionID string) error
 	Pin(ctx context.Context, messageID string) error

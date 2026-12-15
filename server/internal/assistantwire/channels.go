@@ -159,6 +159,9 @@ const (
 	// FeishuSave: {message_id, key, kind, name, machine_id} → {path}: a file (or a large image) of a message saved on
 	// a machine (its temp directory, like the apps' uploads), at most 50 MB.
 	FeishuSave = "feishu.save"
+	// FeishuUploadImage: {data, name?} → {image_key}: uploads a PNG/JPEG/WebP/GIF image (<= 5 MiB) to Feishu's
+	// message image store so a Card JSON 2.0 img component can reference it.
+	FeishuUploadImage = "feishu.upload_image"
 	// FeishuUserName: {open_id} → {name}: a user's name (the Chinese for "someone" when it can't be read; the owner's falls back to hub.json's).
 	FeishuUserName = "feishu.user_name"
 	// FeishuConfigure: {enabled?, features?: {id: on}} → {}: the bot switched, its feature switches changed (only

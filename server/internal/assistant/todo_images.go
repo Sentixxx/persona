@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/apierr"
@@ -198,6 +199,15 @@ func (s *Service) decisionImageContent(ctx context.Context, todoID, imageID stri
 }
 
 func (s *Service) readVisualScreenshotBytes(ctx context.Context, task Todo, shot visualevidence.Screenshot) ([]byte, string, error) {
+	if shot.TodoImage != "" {
+		if slices.ContainsFunc(task.Images, func(image TodoImage) bool { return image.ID == shot.TodoImage }) {
+			image, err := s.todoImageContent(ctx, task.ID, shot.TodoImage)
+			if err == nil && localimage.Valid(ctx, image.Data) {
+				return image.Data, "", nil
+			}
+		}
+		return nil, visualevidence.CodeTodoImage, errors.New("task image unavailable")
+	}
 	path, err := visualevidence.ValidateImagePathSyntax(shot.Path)
 	if err != nil || !filepath.IsAbs(path) {
 		return nil, visualevidence.CodeInvalidPath, errors.New("invalid image path")
@@ -208,6 +218,36 @@ func (s *Service) readVisualScreenshotBytes(ctx context.Context, task Todo, shot
 		return data, code, err
 	}
 	return nil, visualevidence.CodeInvalidPath, errors.New("image outside allowed roots")
+}
+
+func (s *Service) prepareDecisionTodoImages(task Todo, ask *acceptAsk) {
+	if ask == nil || !decideAsk(ask) {
+		return
+	}
+	ask.VisualEvidence = visualevidence.FillAttachments(ask.VisualEvidence, len(task.Images), func(index int) (string, string) {
+		image := task.Images[index]
+		return image.ID, sanitizeAttachmentName(image.Name)
+	})
+}
+
+func (s *Service) prepareVisualEvidence(ctx context.Context, task Todo, ask *acceptAsk) bool {
+	blocked := func() bool {
+		current, ok := s.todoNow(task.ID)
+		return !ok || s.askPolicyBlocked(ctx, current, ask)
+	}
+	read := func(ctx context.Context, index int, shot visualevidence.Screenshot) ([]byte, string, error) {
+		return s.readVisualScreenshotBytes(ctx, task, shot)
+	}
+	upload := func(ctx context.Context, data []byte) (string, error) {
+		var result struct {
+			ImageKey string `json:"image_key"`
+		}
+		err := s.appCall(ctx, AppFeishu, FeishuUploadImage, map[string]any{"name": "evidence", "data": data}, &result)
+		return result.ImageKey, err
+	}
+	prepared, changed := visualevidence.Prepare(ctx, ask.VisualEvidence, blocked, read, upload)
+	ask.VisualEvidence = prepared
+	return changed
 }
 
 func (s *Service) todoImageContent(ctx context.Context, todoID, imageID string) (db.TodoImage, error) {

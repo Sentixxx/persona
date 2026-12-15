@@ -124,6 +124,7 @@ func (h *Manager) feishuCall(ctx context.Context, method string, params json.Raw
 		Key        string             `json:"key"`
 		Kind       string             `json:"kind"`
 		Name       string             `json:"name"`
+		Data       []byte             `json:"data"`
 		MachineID  string             `json:"machine_id"`
 		AsFile     bool               `json:"as_file"` // feishu.resource: the message's inline image slots are full
 		OpenID     string             `json:"open_id"`
@@ -310,7 +311,18 @@ func (h *Manager) feishuCall(ctx context.Context, method string, params json.Raw
 			return nil, &botcard.APIError{Op: "update card", Code: 230001, Msg: "This message is NOT a card"}
 		}
 		card := h.decorateFeishuDMCard(ctx, set, h.messageChat(a.MessageID), a.Card)
-		return map[string]any{}, api.UpdateCard(ctx, a.MessageID, card)
+		err := api.UpdateCard(ctx, a.MessageID, card)
+		if err != nil && botcard.CardRejected(err) {
+			if stripped, changed := botcard.StripImages(card); changed {
+				err = api.UpdateCard(ctx, a.MessageID, stripped)
+				if err != nil && botcard.CardRejected(err) {
+					if plain, changed := botcard.StripLinkButtons(stripped); changed {
+						err = api.UpdateCard(ctx, a.MessageID, plain)
+					}
+				}
+			}
+		}
+		return map[string]any{}, err
 	case assistantwire.FeishuCardCreate:
 		if a.Card == "" {
 			return nil, errors.New("feishu.card_create needs a card")
@@ -426,6 +438,21 @@ func (h *Manager) feishuCall(ctx context.Context, method string, params json.Raw
 		}
 		path, err := h.uploadBytes(ctx, m, firstNonEmpty(a.Name, a.Key), data)
 		return map[string]any{"path": path}, err
+	case assistantwire.FeishuUploadImage:
+		if len(a.Data) == 0 {
+			return nil, errors.New("feishu.upload_image: image data is required")
+		}
+		if len(a.Data) > botcard.MaxUploadImageBytes {
+			return nil, fmt.Errorf("%w: exceeds %d MiB", botcard.ErrTooLarge, botcard.MaxUploadImageBytes>>20)
+		}
+		if _, _, ok := botcard.DetectImageMIME(a.Data); !ok {
+			return nil, errors.New("feishu.upload_image: unsupported image format")
+		}
+		key, err := api.UploadImage(ctx, a.Name, a.Data)
+		if err != nil {
+			return nil, feishuCoded(err)
+		}
+		return map[string]any{"image_key": key}, nil
 	}
 	return nil, fmt.Errorf("app %s has no method %s", assistantwire.AppFeishu, method)
 }
