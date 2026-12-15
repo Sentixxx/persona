@@ -311,6 +311,10 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusBadRequest, err)
 		return
 	}
+	if limit := in.ApprovalInlinePreviewMaxChars; limit != nil && !proto.ValidApprovalInlinePreviewMaxChars(*limit) {
+		apierr.Write(w, http.StatusBadRequest, errors.New("approval_inline_preview_max_chars must be 0 or 200-8000"))
+		return
+	}
 	if in.OwnerApprovalPhrases != nil {
 		if _, err := ownerApprovalPhrases(Settings{OwnerApprovalPhrases: in.OwnerApprovalPhrases}); err != nil {
 			apierr.Write(w, http.StatusBadRequest, err)
@@ -436,6 +440,15 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if in.ApprovalMirrorMain != nil {
 			v.ApprovalMirrorMain = in.ApprovalMirrorMain
+		}
+		if in.ApprovalInlinePreview != nil {
+			v.ApprovalInlinePreview = in.ApprovalInlinePreview
+		}
+		if limit := in.ApprovalInlinePreviewMaxChars; limit != nil {
+			v.ApprovalInlinePreviewMaxChars = nil
+			if *limit != 0 {
+				v.ApprovalInlinePreviewMaxChars = limit
+			}
 		}
 		if in.ApprovalMirrorTools != nil {
 			tools := cleanApprovalMirrorTools(*in.ApprovalMirrorTools)
@@ -743,6 +756,9 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		s.logf("assistant: agy_idle_auto_compact changed: %v -> %v (route=PUT /api/v1/assistant client=%q)", agyIdleAutoCompactOf(beforeTodoSettings), agyIdleAutoCompactOf(saved), r.Header.Get("X-Persona-Client"))
 	}
 	s.settingsChanged(ctx)
+	if in.ApprovalInlinePreview != nil || in.ApprovalInlinePreviewMaxChars != nil {
+		_, _ = s.invalidateAssistantLark(ctx)
+	}
 	// Revoke already captured requests as part of a policy edit. Forwarding stays
 	// available; only a subsequent genuine request can rearm the snapshot.
 	cacheBefore, cacheAfter := cacheKeepaliveOf(before), cacheKeepaliveOf(saved)

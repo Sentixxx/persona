@@ -604,6 +604,11 @@ func (l *daemonLink) fromDaemon(ctx context.Context, method string, params json.
 			return nil, fmt.Errorf("bad session id %q", sid)
 		}
 		ix["session_id"] = rawJSON(outer)
+		for field := range ix {
+			if strings.EqualFold(field, "message_preview") {
+				delete(ix, field)
+			}
+		}
 		if id != "" {
 			ix["id"] = rawJSON(l.interactionID(id))
 		}

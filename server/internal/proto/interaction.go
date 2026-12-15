@@ -106,6 +106,15 @@ const (
 	GatedCommandUnknown GatedCommandRisk = "unknown"
 )
 
+type ApprovalMessagePreview struct {
+	TargetName string   `json:"target_name,omitempty"`
+	TargetID   string   `json:"target_id,omitempty"`
+	TargetKind string   `json:"target_kind,omitempty"`
+	Mentions   []string `json:"mentions,omitempty"`
+	Body       string   `json:"body,omitempty"`
+	Truncated  bool     `json:"truncated,omitempty"`
+}
+
 // GatedCommandSummary describes the command text examined by a node's command gate. References are clues from
 // that text, including mentions in code the gate cannot follow. These fields grant no permission to execute.
 type GatedCommandSummary struct {
@@ -168,7 +177,8 @@ type Interaction struct {
 	ReviewerSessionID string          `json:"reviewer_session_id,omitempty"`
 	ToolInput         json.RawMessage `json:"tool_input,omitempty"`
 	// GatedCommand is set by the node gate from the submitted command. Runtime-supplied values are discarded.
-	GatedCommand *GatedCommandSummary `json:"gated_command,omitempty"`
+	GatedCommand   *GatedCommandSummary    `json:"gated_command,omitempty"`
+	MessagePreview *ApprovalMessagePreview `json:"message_preview,omitempty"`
 	// ReadOnlyCommand is the manager's proof that the shell command a permission card asks to run only reads
 	// (shellread): clients title it as an inspection and allow it in one step. Only the manager sets it, on a node's
 	// or Codex's permission card; values from nodes, runtimes and extensions are discarded.

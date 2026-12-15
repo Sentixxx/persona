@@ -39,7 +39,25 @@ type AssistantLark struct {
 	// MCPServers are the extensions' MCP servers for the assistant (mcp_servers, docs/extensions/extensions.md "MCP servers").
 	MCPServers []AssistantMCPServer `json:"mcp_servers,omitempty"`
 	// Policy holds opt-in, file-only operator overrides from manager.json. Omitted on the wire when all flags are false.
-	Policy CommandGatePolicy `json:"policy,omitzero"`
+	Policy                        CommandGatePolicy `json:"policy,omitzero"`
+	ApprovalInlinePreview         *bool             `json:"approval_inline_preview,omitempty"`
+	ApprovalInlinePreviewMaxChars int               `json:"approval_inline_preview_max_chars,omitempty"`
+}
+
+const (
+	MinApprovalPreviewChars = 200
+	MaxApprovalPreviewChars = 8000
+)
+
+func ValidApprovalInlinePreviewMaxChars(value int) bool {
+	return value == 0 || value >= MinApprovalPreviewChars && value <= MaxApprovalPreviewChars
+}
+
+func ApprovalInlinePreviewMaxChars(value int) int {
+	if value <= 0 {
+		return MaxApprovalPreviewChars
+	}
+	return min(max(value, MinApprovalPreviewChars), MaxApprovalPreviewChars)
 }
 
 // AssistantMCPServer is one extension's MCP server for the Claude assistant: a command line on its machine, its tools

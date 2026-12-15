@@ -543,6 +543,9 @@ func (s *Service) nodeInteraction(ctx context.Context, ix proto.Interaction) (pr
 	if ix.Kind != proto.IxPermission {
 		ix.GatedCommand = nil
 	}
+	if !ix.OutwardWrite || ix.GatedCommand == nil {
+		ix.MessagePreview = nil
+	}
 	ix.DecisionClass, ix.ReadOnlyCommand = "", false
 	ix.SenderOptions, ix.DefaultSender = nil, ""
 	if reservedCard(ix) {

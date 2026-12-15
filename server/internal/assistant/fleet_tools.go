@@ -574,18 +574,29 @@ func (s *Service) isOwnTool(ctx context.Context, name string) bool {
 // machine only (its process runs them): another machine gets otherMachineLark.
 func (s *Service) assistantLark(ctx context.Context, machine string) (proto.AssistantLark, error) {
 	policy := s.commandGate.Policy()
-	if s.ext == nil {
-		return proto.AssistantLark{Policy: policy}, nil
+	var cfg proto.AssistantLark
+	if s.ext != nil {
+		var err error
+		cfg, err = s.ext.AssistantLark(ctx)
+		if err != nil {
+			return cfg, err
+		}
 	}
-	cfg, err := s.ext.AssistantLark(ctx)
-	if err != nil {
-		return cfg, err
-	}
+	settings := s.settings(ctx)
 	cfg.Policy = policy
-	if s.sameMachine(machine, s.settings(ctx).MachineID) {
+	cfg.ApprovalInlinePreview = settings.ApprovalInlinePreview
+	cfg.ApprovalInlinePreviewMaxChars = settings.previewLimit()
+	if s.ext == nil || s.sameMachine(machine, settings.MachineID) {
 		return cfg, nil
 	}
 	return otherMachineLark(cfg), nil
+}
+
+func (v Settings) previewLimit() int {
+	if v.ApprovalInlinePreviewMaxChars == nil {
+		return 0
+	}
+	return *v.ApprovalInlinePreviewMaxChars
 }
 
 // otherMachineLark is what another personal machine's gate gets for the assistant conversations the manager starts
@@ -594,7 +605,8 @@ func (s *Service) assistantLark(ctx context.Context, machine string) (proto.Assi
 // servers, and not the profile, which names one in the manager computer's lark-cli: that machine uses its lark-cli's
 // default profile, and an absolute bin is looked up there by its base name.
 func otherMachineLark(cfg proto.AssistantLark) proto.AssistantLark {
-	out := proto.AssistantLark{Rules: cfg.Rules, Policy: cfg.Policy}
+	out := proto.AssistantLark{Rules: cfg.Rules, Policy: cfg.Policy,
+		ApprovalInlinePreview: cfg.ApprovalInlinePreview, ApprovalInlinePreviewMaxChars: cfg.ApprovalInlinePreviewMaxChars}
 	if cfg.CLI != nil {
 		out.CLI = &proto.LarkCLI{Bin: cfg.CLI.Bin}
 		if out.CLI.Bin != "" {

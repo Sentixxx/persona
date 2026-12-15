@@ -247,6 +247,43 @@ func TestExplicitAssistantStartAuthority(t *testing.T) {
 	}
 }
 
+func TestApprovalInlinePreviewSettings(t *testing.T) {
+	service, _, _, ext := privacyService(t)
+	ctx := t.Context()
+	ext.lark = proto.AssistantLark{CLI: &proto.LarkCLI{Bin: "/opt/lark-cli", Profile: "private"}}
+	view := service.view(ctx, false)
+	if !view.ApprovalInlinePreview || view.ApprovalInlinePreviewMaxChars != 8000 {
+		t.Fatal("unexpected preview defaults")
+	}
+	put := func(body string, status int) {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodPut, "/api/v1/assistant", strings.NewReader(body))
+		request.Header.Set(RoleHeader, "full")
+		response := httptest.NewRecorder()
+		service.ServeHTTP(response, request)
+		if response.Code != status {
+			t.Fatalf("%d: %s", response.Code, response.Body)
+		}
+	}
+	put(`{"approval_inline_preview_max_chars":199}`, http.StatusBadRequest)
+	put(`{"approval_inline_preview_max_chars":8001}`, http.StatusBadRequest)
+	put(`{"approval_inline_preview":false,"approval_inline_preview_max_chars":250}`, http.StatusOK)
+	for _, machine := range []string{"server", "other"} {
+		cfg, err := service.assistantLark(ctx, machine)
+		if err != nil || cfg.ApprovalInlinePreview == nil || *cfg.ApprovalInlinePreview || cfg.ApprovalInlinePreviewMaxChars != 250 {
+			t.Fatalf("missing preview settings for %s: %v", machine, err)
+		}
+		if machine == "other" && (cfg.CLI == nil || cfg.CLI.Profile != "" || cfg.CLI.Bin != "lark-cli") {
+			t.Fatal("remote profile was not stripped")
+		}
+	}
+	put(`{"approval_inline_preview_max_chars":0}`, http.StatusOK)
+	if updated := service.view(ctx, false); updated.ApprovalInlinePreview || updated.ApprovalInlinePreviewMaxChars != 8000 ||
+		!reflect.DeepEqual(view.ApprovalMirrorTools, updated.ApprovalMirrorTools) || !reflect.DeepEqual(view.OwnerApprovalPhrases, updated.OwnerApprovalPhrases) {
+		t.Fatal("reset affected other approval settings")
+	}
+}
+
 func TestAssistantSettingsAcceptLegacyWorkMachine(t *testing.T) {
 	s, _, f, _ := privacyService(t)
 	f.sessions["work"] = nil

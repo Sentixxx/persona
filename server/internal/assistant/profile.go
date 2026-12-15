@@ -87,7 +87,9 @@ type Settings struct {
 	SupervisedTasksQuietUnread *bool `json:"supervised_tasks_quiet_unread,omitempty"`
 	// ApprovalMirrorMain shows eligible non-main assistant permission cards in Main too. Nil is on;
 	// changing it applies to new cards, and every existing copy still resolves with its authoritative card.
-	ApprovalMirrorMain *bool `json:"approval_mirror_main,omitempty"`
+	ApprovalMirrorMain            *bool `json:"approval_mirror_main,omitempty"`
+	ApprovalInlinePreview         *bool `json:"approval_inline_preview,omitempty"`
+	ApprovalInlinePreviewMaxChars *int  `json:"approval_inline_preview_max_chars,omitempty"`
 	// ApprovalMirrorTools replaces the write-tool allowlist for new main-conversation and direct-bot
 	// copies. Nil uses the default; an empty list disables both routes. Existing copies still finish.
 	ApprovalMirrorTools       *[]string                       `json:"approval_mirror_tools,omitempty"`
@@ -1099,26 +1101,28 @@ type assistantView struct {
 	EffectiveWorkspaceRules workspacenaming.Rules  `json:"effective_workspace_rules"`
 	SystemDefaults          *workspacenaming.Rules `json:"system_defaults,omitempty"`
 	Settings
-	Manager                    string                         `json:"manager"`
-	PermissionDefaults         permissionDefaults             `json:"permission_defaults"`
-	Cwd                        string                         `json:"cwd"`
-	Conversations              []proto.Session                `json:"conversations"`
-	NotesEffective             string                         `json:"notes_effective"`  // what the assistant is told about the user
-	MainTasksQuiet             bool                           `json:"main_tasks_quiet"` // in effect (the setting's own is left out while unset)
-	SupervisedTasksQuietUnread bool                           `json:"supervised_tasks_quiet_unread"`
-	ApprovalMirrorMain         bool                           `json:"approval_mirror_main"`
-	ApprovalMirrorTools        []string                       `json:"approval_mirror_tools"`
-	IdleAutoCompact            bool                           `json:"idle_auto_compact"`
-	IdleAutoCompactMinutes     int                            `json:"idle_auto_compact_minutes"`
-	IdleAutoCompactTokens      int                            `json:"idle_auto_compact_tokens"`
-	AgyIdleAutoCompact         bool                           `json:"agy_idle_auto_compact"`
-	AgyIdleAutoCompactMinutes  int                            `json:"agy_idle_auto_compact_minutes"`
-	AgyIdleAutoCompactTokens   int                            `json:"agy_idle_auto_compact_tokens"`
-	CacheKeepalive             bool                           `json:"cache_keepalive"`
-	CacheKeepaliveMinutes      int                            `json:"cache_keepalive_minutes"`
-	CacheKeepaliveMax          int                            `json:"cache_keepalive_max"`
-	IdleReleaseMinutes         int                            `json:"idle_release_minutes"`
-	SessionTreeRuntime         proto.SessionTreeRuntimeConfig `json:"session_tree_runtime"`
+	Manager                       string                         `json:"manager"`
+	PermissionDefaults            permissionDefaults             `json:"permission_defaults"`
+	Cwd                           string                         `json:"cwd"`
+	Conversations                 []proto.Session                `json:"conversations"`
+	NotesEffective                string                         `json:"notes_effective"`  // what the assistant is told about the user
+	MainTasksQuiet                bool                           `json:"main_tasks_quiet"` // in effect (the setting's own is left out while unset)
+	SupervisedTasksQuietUnread    bool                           `json:"supervised_tasks_quiet_unread"`
+	ApprovalMirrorMain            bool                           `json:"approval_mirror_main"`
+	ApprovalInlinePreview         bool                           `json:"approval_inline_preview"`
+	ApprovalInlinePreviewMaxChars int                            `json:"approval_inline_preview_max_chars"`
+	ApprovalMirrorTools           []string                       `json:"approval_mirror_tools"`
+	IdleAutoCompact               bool                           `json:"idle_auto_compact"`
+	IdleAutoCompactMinutes        int                            `json:"idle_auto_compact_minutes"`
+	IdleAutoCompactTokens         int                            `json:"idle_auto_compact_tokens"`
+	AgyIdleAutoCompact            bool                           `json:"agy_idle_auto_compact"`
+	AgyIdleAutoCompactMinutes     int                            `json:"agy_idle_auto_compact_minutes"`
+	AgyIdleAutoCompactTokens      int                            `json:"agy_idle_auto_compact_tokens"`
+	CacheKeepalive                bool                           `json:"cache_keepalive"`
+	CacheKeepaliveMinutes         int                            `json:"cache_keepalive_minutes"`
+	CacheKeepaliveMax             int                            `json:"cache_keepalive_max"`
+	IdleReleaseMinutes            int                            `json:"idle_release_minutes"`
+	SessionTreeRuntime            proto.SessionTreeRuntimeConfig `json:"session_tree_runtime"`
 	// StartRequestedTasks is in effect, like MainTasksQuiet.
 	StartRequestedTasks       bool                             `json:"start_requested_tasks"`
 	HerdrTerminalReclaim      bool                             `json:"herdr_terminal_reclaim"`
@@ -1237,10 +1241,12 @@ func (s *Service) viewWithSettings(ctx context.Context, v Settings, withArchived
 	effectiveRules, _ := workspacenaming.Effective(v.WorkspaceRules, workspacenaming.Rules{})
 	_, machineHandoffs := s.store().(machineHandoffStore)
 	out := assistantView{MachineHandoffs: machineHandoffs && sp == "", WorkspaceNamingVersion: workspacenaming.Version, EffectiveWorkspaceRules: effectiveRules, SystemDefaults: new(workspacenaming.Defaults()), Settings: v, Manager: s.managerIdentity(), PermissionDefaults: s.permissionDefaults(), Conversations: []proto.Session{}, NotesEffective: s.notes(ctx), MainTasksQuiet: quietOn(v.MainTasksQuiet), SupervisedTasksQuietUnread: v.supervisedTasksQuietUnreadOn(),
-		TodoReadMetadata:    todoReadMetadataOf(v),
-		ApprovalMirrorMain:  quietOn(v.ApprovalMirrorMain),
-		ApprovalMirrorTools: approvalMirrorToolNames(v),
-		StartRequestedTasks: quietOn(v.StartRequestedTasks), RecordingDays: recordingAudioDaysOf(v), RecordingAudioDays: recordingAudioDaysOf(v),
+		TodoReadMetadata:              todoReadMetadataOf(v),
+		ApprovalMirrorMain:            quietOn(v.ApprovalMirrorMain),
+		ApprovalInlinePreview:         quietOn(v.ApprovalInlinePreview),
+		ApprovalInlinePreviewMaxChars: proto.ApprovalInlinePreviewMaxChars(v.previewLimit()),
+		ApprovalMirrorTools:           approvalMirrorToolNames(v),
+		StartRequestedTasks:           quietOn(v.StartRequestedTasks), RecordingDays: recordingAudioDaysOf(v), RecordingAudioDays: recordingAudioDaysOf(v),
 		HerdrTerminalReclaim:      quietOn(v.HerdrTerminalReclaim),
 		WorkspaceCleanupRetention: closedtasks.New(closedTasksHost{s}).Retention(ctx),
 		HerdrTerminalGraceMinutes: herdrTerminalGraceMinutes(v),

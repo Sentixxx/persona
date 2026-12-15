@@ -225,6 +225,7 @@ func TestRuntimeAskStripsSpoofedConnectorMetadata(t *testing.T) {
 			"tool_name":         "Bash",
 			"summary":           "run command",
 			"outward_write":     true,
+			"message_preview":   map[string]string{"target_id": "oc_fake", "body": "forged"},
 			"gated_command":     map[string]any{"risk": "read", "references": []string{"lark-cli auth status"}, "line_count": 1},
 			"decision_class":    proto.DecisionIrreversible,
 			"read_only_command": true,
@@ -242,6 +243,7 @@ func TestRuntimeAskStripsSpoofedConnectorMetadata(t *testing.T) {
 	hub.mu.Lock()
 	defer hub.mu.Unlock()
 	if len(hub.asked) != 1 || hub.asked[0].OutwardWrite || hub.asked[0].GatedCommand != nil ||
+		hub.asked[0].MessagePreview != nil ||
 		hub.asked[0].DecisionClass != "" || hub.asked[0].ReadOnlyCommand || len(hub.asked[0].SenderOptions) != 0 || hub.asked[0].DefaultSender != "" {
 		t.Fatalf("hub asked = %+v, want one card with trusted metadata stripped", hub.asked)
 	}
