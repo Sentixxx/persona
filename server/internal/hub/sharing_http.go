@@ -1,12 +1,14 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"html"
 	"io"
 	"io/fs"
 	"mime"
@@ -23,12 +25,14 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/shareproof"
 	"github.com/nwverse/persona/server/internal/webasset"
@@ -466,7 +470,7 @@ func (h *Hub) shareRelay(w http.ResponseWriter, r *http.Request, id string, c de
 		return
 	}
 	if res.Status < 300 {
-		if (aa == nil) != (res.AssistantShareAuthority == nil) || (res.ShareAuthority != nil && res.AssistantShareAuthority != nil) {
+		if (!public && (aa == nil) != (res.AssistantShareAuthority == nil)) || (res.ShareAuthority != nil && res.AssistantShareAuthority != nil) {
 			if public {
 				shareNotFound(w)
 			} else {
@@ -493,7 +497,7 @@ func (h *Hub) shareRelay(w http.ResponseWriter, r *http.Request, id string, c de
 			ms := h.managerOwnerStore()
 			got := res.AssistantShareAuthority
 			ok := ms != nil && string(got.Issuer) == h.hubID() && string(got.Manager) == id && got.OwnerSubject.Valid()
-			if ok && (aa == nil || *aa != *got) {
+			if ok && ((!public && (aa == nil || *aa != *got)) || h.cfg == nil || h.cfg.Sharing == nil || !h.cfg.Sharing.Assistant || h.sharingOrigin() == "" || got.BindingRevision < 1) {
 				ok = false
 			}
 			if ok {
@@ -640,7 +644,10 @@ func wellFormedShareToken(token string) ([]byte, bool) {
 		return nil, false
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(token)
-	return raw, err == nil && len(raw) == 48 && base64.RawURLEncoding.EncodeToString(raw) == token
+	if err != nil || len(raw) != 48 || base64.RawURLEncoding.EncodeToString(raw) != token {
+		return nil, false
+	}
+	return raw, true
 }
 
 func (h *Hub) forwardSharePublic(w http.ResponseWriter, r *http.Request) {
@@ -686,34 +693,179 @@ func (h *Hub) forwardSharePublic(w http.ResponseWriter, r *http.Request) {
 	h.shareRelay(w, r, id, devicewire.Caller{Kind: "anonymous"}, nil, nil, nil, true)
 }
 
-type sharePageProbe struct {
+const (
+	shareOGDefaultTitle = "Shared conversation"
+	shareOGDescription  = "A shared read-only conversation on Persona."
+)
+
+var (
+	shareTitleTagRe  = lazyre.New(`(?is)<title>.*?</title>`)
+	shareSocialTagRe = lazyre.New(`(?is)\s*<meta\b[^>]*\b(?:property\s*=\s*["']og:[^"']*["']|name\s*=\s*["']twitter:[^"']*["'])[^>]*/?>`)
+)
+
+func sanitizeShareMetaTitle(raw string) string {
+	var b strings.Builder
+	runes := 0
+	space := false
+	for _, r := range raw {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			if runes > 0 {
+				space = true
+			}
+			continue
+		}
+		if space {
+			if runes >= 160 {
+				break
+			}
+			b.WriteByte(' ')
+			runes++
+			space = false
+		}
+		if runes >= 160 {
+			break
+		}
+		b.WriteRune(r)
+		runes++
+	}
+	return b.String()
+}
+
+// injectSharePageMeta writes safely escaped title and Open Graph / Twitter preview
+// metadata (title and generic description only, never message content) while
+// preserving robots noindex/noarchive and no-referrer directives.
+func injectSharePageMeta(doc []byte, title string) []byte {
+	clean := sanitizeShareMetaTitle(title)
+	docTitle := "Persona"
+	ogTitle := shareOGDefaultTitle
+	if clean != "" {
+		docTitle = clean + " — Persona"
+		ogTitle = clean
+	}
+	escDocTitle := html.EscapeString(docTitle)
+	escOGTitle := html.EscapeString(ogTitle)
+	escDesc := html.EscapeString(shareOGDescription)
+
+	out := shareSocialTagRe.ReplaceAll(doc, nil)
+	titleTag := []byte("<title>" + escDocTitle + "</title>")
+	if shareTitleTagRe.Match(out) {
+		out = shareTitleTagRe.Regexp().ReplaceAllLiteral(out, titleTag)
+	}
+	metaBlock := []byte(
+		"\n    <meta property=\"og:type\" content=\"article\" />" +
+			"\n    <meta property=\"og:site_name\" content=\"Persona\" />" +
+			"\n    <meta property=\"og:title\" content=\"" + escOGTitle + "\" />" +
+			"\n    <meta property=\"og:description\" content=\"" + escDesc + "\" />" +
+			"\n    <meta name=\"twitter:card\" content=\"summary\" />" +
+			"\n    <meta name=\"twitter:title\" content=\"" + escOGTitle + "\" />" +
+			"\n    <meta name=\"twitter:description\" content=\"" + escDesc + "\" />\n  ")
+	if idx := indexASCIICaseInsensitiveBytes(out, "</head>"); idx >= 0 {
+		var buf bytes.Buffer
+		buf.Grow(len(out) + len(metaBlock))
+		buf.Write(out[:idx])
+		buf.Write(metaBlock)
+		buf.Write(out[idx:])
+		return buf.Bytes()
+	}
+	return out
+}
+
+// indexASCIICaseInsensitiveBytes returns the byte offset of the first ASCII
+// case-insensitive match of lowerNeedle (lowercase ASCII) in haystack, or -1
+// if absent. Scanning haystack directly avoids byte-offset drift from Unicode
+// runes whose UTF-8 byte length changes under bytes.ToLower.
+func indexASCIICaseInsensitiveBytes(haystack []byte, lowerNeedle string) int {
+	n := len(lowerNeedle)
+	if n == 0 {
+		return 0
+	}
+	if len(haystack) < n {
+		return -1
+	}
+	for i := 0; i <= len(haystack)-n; i++ {
+		matched := true
+		for j := 0; j < n; j++ {
+			b := haystack[i+j]
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			if b != lowerNeedle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return i
+		}
+	}
+	return -1
+}
+
+type shareMetaCapture struct {
 	header http.Header
 	status int
+	body   bytes.Buffer
 }
 
-func (probe *sharePageProbe) Header() http.Header { return probe.header }
-func (probe *sharePageProbe) WriteHeader(status int) {
-	if probe.status == 0 {
-		probe.status = status
+func (c *shareMetaCapture) Header() http.Header {
+	if c.header == nil {
+		c.header = make(http.Header)
+	}
+	return c.header
+}
+
+func (c *shareMetaCapture) WriteHeader(code int) {
+	if c.status == 0 {
+		c.status = code
 	}
 }
-func (probe *sharePageProbe) Write(data []byte) (int, error) { return len(data), nil }
 
-func sharePageMissing(public http.Handler, r *http.Request, token string) bool {
+func (c *shareMetaCapture) Write(p []byte) (int, error) {
+	if c.status == 0 {
+		c.status = http.StatusOK
+	}
+	const limit = 8 << 10
+	if c.body.Len() < limit {
+		take := min(len(p), limit-c.body.Len())
+		c.body.Write(p[:take])
+	}
+	return len(p), nil
+}
+
+// lookupPublicShareMeta resolves the display title and availability status of a
+// share through the same anonymous ingress and authority checks as the public JSON read.
+// Any error, revocation, expiry, or timeout fails closed to an empty title.
+func (h *Hub) lookupPublicShareMeta(r *http.Request, token string) (string, int) {
 	if _, ok := wellFormedShareToken(token); !ok {
-		return true
+		return "", http.StatusNotFound
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 	req := r.Clone(ctx)
 	req.Method = http.MethodGet
-	req.Body, req.ContentLength, req.TransferEncoding = http.NoBody, 0, nil
-	req.Header = make(http.Header)
+	req.Body, req.TransferEncoding = http.NoBody, nil
+	req.ContentLength = 0
 	req.URL = &url.URL{Path: publicSharePrefix + token, RawQuery: "meta=1"}
 	req.RequestURI = req.URL.RequestURI()
-	probe := &sharePageProbe{header: make(http.Header)}
-	public.ServeHTTP(probe, req)
-	return probe.status == http.StatusNotFound && ctx.Err() == nil
+	req.Header = make(http.Header)
+	if proof := r.Header.Get(shareproof.Header); proof != "" {
+		req.Header.Set(shareproof.Header, proof)
+	}
+	rec := &shareMetaCapture{}
+	h.memberForward(h.centerSharing(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { shareNotFound(w) }))).ServeHTTP(rec, req)
+	if rec.status == 0 {
+		return "", http.StatusServiceUnavailable
+	}
+	if rec.status != http.StatusOK {
+		return "", rec.status
+	}
+	var payload struct {
+		Title string `json:"title"`
+	}
+	if json.Unmarshal(rec.body.Bytes(), &payload) != nil {
+		return "", http.StatusNotFound
+	}
+	return sanitizeShareMetaTitle(payload.Title), http.StatusOK
 }
 
 // sharingDispatcher is outside the application's ingress gate. An HTTP sharing
@@ -742,9 +894,19 @@ func (h *Hub) sharingDispatcher(next http.Handler) http.Handler {
 				return
 			}
 			name := ""
+			var title string
 			if rest, ok := strings.CutPrefix(r.URL.Path, "/share/"); ok && rest != "" && !strings.Contains(rest, "/") && r.URL.RawPath == "" {
-				if !sharePageMissing(public, r, rest) {
-					name = "index.html"
+				name = "index.html"
+				var status int
+				title, status = h.lookupPublicShareMeta(r, rest)
+				if status != http.StatusOK {
+					if status == http.StatusTooManyRequests {
+						w.Header().Set("Retry-After", "15")
+						h.shareTransportError(w, r, status, "rate_limited")
+						return
+					}
+					shareNotFoundResponse(w, r, false)
+					return
 				}
 			} else if strings.HasPrefix(r.URL.Path, "/share-assets/") && r.URL.RawPath == "" && path.Clean(r.URL.Path) == r.URL.Path {
 				name = strings.TrimPrefix(r.URL.Path, "/")
@@ -782,6 +944,9 @@ func (h *Hub) sharingDispatcher(next http.Handler) http.Handler {
 			}
 			w.Header().Set("Content-Type", mime.TypeByExtension(path.Ext(name)))
 			if r.Method == http.MethodGet {
+				if name == "index.html" {
+					b = injectSharePageMeta(b, title)
+				}
 				_, _ = w.Write(b)
 			}
 			return

@@ -343,8 +343,13 @@ func TestHubAssistantSharingBindingIsolationAndAdminRevoke(t *testing.T) {
 		routes.ServeHTTP(rec, r)
 		return rec.Code
 	}
+	h.cfg.Sharing.Assistant = false
 	if code := pubReq(); code != http.StatusNotFound {
-		t.Fatalf("public read while bound: got %d, want 404", code)
+		t.Fatalf("public read while disabled: got %d, want 404", code)
+	}
+	h.cfg.Sharing.Assistant = true
+	if code := pubReq(); code != http.StatusOK {
+		t.Fatalf("public read while bound: got %d, want 200", code)
 	}
 	w = adminReq(http.MethodDelete, "/api/v1/admin/managers/"+devicesOwner+"/owner",
 		`{"expected_revision":1,"reason":"Unbind assistant"}`)

@@ -160,7 +160,7 @@ func TestAssistantShareEndToEndAndByteIdenticalPreview(t *testing.T) {
 		{ID: "u-relay", Seq: 7, Role: "user", Kind: proto.KindText, From: "other-chat", Text: "relayed message should not publish", TS: time.Unix(106, 0)},
 	})
 
-	_, caller, auth, call := setupAssistantShareDevices(t, store, issuer, managerID, subject)
+	d, caller, auth, call := setupAssistantShareDevices(t, store, issuer, managerID, subject)
 	seedAssistantOwnerReceipt(t, store, auth, machine, session, assistantshare.FirstTurnReceiptKey, "Summarize the deployment checklist.")
 
 	code, catalog, raw, rec := call(caller, &auth, http.MethodGet, "/api/v1/assistant-shares/conversations/"+machine+"/"+session+"/share-catalog", nil)
@@ -239,9 +239,13 @@ func TestAssistantShareEndToEndAndByteIdenticalPreview(t *testing.T) {
 	shareID := shareMeta["share_id"].(string)
 
 	anon := devicewire.Caller{Kind: "anonymous"}
+	stale := auth
+	stale.BindingRevision++
+	d.opts.Hub = &assistantBindingHub{stale}
 	if status, _, _, _ := call(anon, nil, http.MethodGet, "/api/public/agent-shares/"+token, nil); status != http.StatusNotFound {
 		t.Fatalf("anonymous assistant read: %d", status)
 	}
+	d.opts.Hub = &assistantBindingHub{auth}
 	other := auth
 	other.BindingRevision++
 	if status, _, raw, _ := call(caller, &other, http.MethodPost, "/api/v1/assistant-shares", create); status != http.StatusNotFound || strings.Contains(raw, shareID) {
@@ -257,7 +261,7 @@ func TestAssistantShareEndToEndAndByteIdenticalPreview(t *testing.T) {
 	if status, _, _, _ := call(caller, &other, http.MethodGet, "/api/v1/assistant-shares/"+shareID+"/messages", nil); status != http.StatusNotFound {
 		t.Fatalf("new binding accessed the previous share: %d", status)
 	}
-	code, pub, rawPub, pubRec := call(caller, &auth, http.MethodGet, "/api/v1/assistant-shares/"+shareID+"/messages", nil)
+	code, pub, rawPub, pubRec := call(anon, nil, http.MethodGet, "/api/public/agent-shares/"+token, nil)
 	if code != http.StatusOK {
 		t.Fatalf("public read status=%d body=%s", code, rawPub)
 	}
@@ -283,6 +287,14 @@ func TestAssistantShareEndToEndAndByteIdenticalPreview(t *testing.T) {
 		strings.Contains(rawPub, "relayed message") {
 		t.Fatalf("dropped content leaked in public share: %s", rawPub)
 	}
+	if pub["agent_label"] != "Persona" || pub["total_messages"] != float64(len(previewMsgs)) || pub["created_at"] == "" {
+		t.Fatalf("assistant public read missing display metadata: %v", pub)
+	}
+	code, metaOnly, rawMeta, metaRec := call(anon, nil, http.MethodGet, "/api/public/agent-shares/"+token+"?meta=1", nil)
+	if code != http.StatusOK || metaRec.assistantAuth == nil || strings.Contains(rawMeta, "messages") || strings.Contains(rawMeta, "Hello assistant") {
+		t.Fatalf("assistant meta=1 response unexpected: code=%d body=%s", code, rawMeta)
+	}
+	_ = metaOnly
 
 	// Agent share management route must NOT expose assistant shares.
 	code, _, _, _ = call(caller, &auth, http.MethodGet, "/api/v1/agent-shares/"+shareID, nil)
@@ -290,7 +302,7 @@ func TestAssistantShareEndToEndAndByteIdenticalPreview(t *testing.T) {
 		t.Fatalf("agent-shares/{id} on assistant share: got %d, want 404", code)
 	}
 
-	// Delete conversation -> share atomically revoked, public read returns 404.
+	// Delete conversation -> share atomically revoked, public read and meta=1 return 404.
 	if err := store.PutConversationDeletion(ctx, machine, session, json.RawMessage(`{"deleted":true}`)); err != nil {
 		t.Fatalf("PutConversationDeletion: %v", err)
 	}
@@ -300,6 +312,10 @@ func TestAssistantShareEndToEndAndByteIdenticalPreview(t *testing.T) {
 	code, _, _, _ = call(anon, nil, http.MethodGet, "/api/public/agent-shares/"+token, nil)
 	if code != http.StatusNotFound {
 		t.Fatalf("public read after delete: got %d, want 404", code)
+	}
+	code, _, _, _ = call(anon, nil, http.MethodGet, "/api/public/agent-shares/"+token+"?meta=1", nil)
+	if code != http.StatusNotFound {
+		t.Fatalf("public meta=1 after delete: got %d, want 404", code)
 	}
 }
 
@@ -506,10 +522,13 @@ func TestAssistantShareIncludeFutureAcrossSegmentsMachinesAndArchivePause(t *tes
 	if err := d.ingestShare(ctx, shareID); err != nil {
 		t.Fatalf("ingestShare across segment switch: %v", err)
 	}
+	binding := d.opts.Hub
+	d.opts.Hub = nil
 	if status, _, _, _ := call(devicewire.Caller{Kind: "anonymous"}, nil, http.MethodGet, "/api/public/agent-shares/"+token, nil); status != http.StatusNotFound {
 		t.Fatalf("anonymous live share: %d", status)
 	}
-	code, pub, rawPub, _ := call(caller, &auth, http.MethodGet, "/api/v1/assistant-shares/"+shareID+"/messages", nil)
+	d.opts.Hub = binding
+	code, pub, rawPub, _ := call(devicewire.Caller{Kind: "anonymous"}, nil, http.MethodGet, "/api/public/agent-shares/"+token, nil)
 	if code != http.StatusOK || len(pub["messages"].([]any)) != 4 || !strings.Contains(rawPub, "Segment 2 reply on new engine") {
 		t.Fatalf("cross-segment continuation failed: %d %s", code, rawPub)
 	}
@@ -586,10 +605,13 @@ func TestAssistantShareIncludeFutureAndPauseOnClearEditArchive(t *testing.T) {
 	if err := d.ingestShare(ctx, shareID); err != nil {
 		t.Fatalf("ingestShare append: %v", err)
 	}
+	binding := d.opts.Hub
+	d.opts.Hub = nil
 	if status, _, _, _ := call(devicewire.Caller{Kind: "anonymous"}, nil, http.MethodGet, "/api/public/agent-shares/"+token, nil); status != http.StatusNotFound {
 		t.Fatalf("anonymous live share: %d", status)
 	}
-	code, pub, rawPub, _ := call(caller, &auth, http.MethodGet, "/api/v1/assistant-shares/"+shareID+"/messages", nil)
+	d.opts.Hub = binding
+	code, pub, rawPub, _ := call(devicewire.Caller{Kind: "anonymous"}, nil, http.MethodGet, "/api/public/agent-shares/"+token, nil)
 	if code != http.StatusOK || len(pub["messages"].([]any)) != 4 {
 		t.Fatalf("after append expected 4 messages: %d %s", code, rawPub)
 	}

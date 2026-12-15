@@ -988,10 +988,20 @@ func (d *Devices) assistantShareCreate(w http.ResponseWriter, r *http.Request) e
 		now := time.Now().UTC()
 		authCopy := auth
 		f := v.Snapshot.Frontier
+		title := sanitizeShareText(req.Title, 200)
+		if title == "" {
+			title = sanitizeShareText(v.Snapshot.Title, 200)
+		}
+		var model string
+		if sess, ok := d.Session(req.Machine, req.Session); ok {
+			model = sessionShareModel(sess)
+		}
 		s := sealedShare{
 			TargetKind:         db.ShareTargetAssistant,
 			ConversationRole:   v.Snapshot.ConversationRole,
-			ConversationTitle:  v.Snapshot.Title,
+			ConversationTitle:  title,
+			AgentLabel:         "Persona",
+			Model:              model,
 			Owner:              db.SessionShareOwnership{Machine: req.Machine, SessionID: req.Session, Issuer: c.Issuer, Subject: c.OwnerSubject},
 			AssistantAuthority: &authCopy,
 			Selection:          req.Selection,
@@ -1000,7 +1010,7 @@ func (d *Devices) assistantShareCreate(w http.ResponseWriter, r *http.Request) e
 			Excluded:           map[string]bool{},
 		}
 		s.Meta = shareMetadata{
-			ID: rand.Text(), Revision: 1, ContentVersion: 1,
+			ID: rand.Text(), Title: title, Revision: 1, ContentVersion: 1,
 			Future: req.Future, Tools: false,
 			Created: now, Updated: now, Expires: now.Add(time.Duration(p.Days) * 24 * time.Hour),
 			Status: "active", Publication: "frozen",
@@ -1392,6 +1402,68 @@ func (d *Devices) verifyAssistantBinding(ctx context.Context, auth *devicewire.A
 	defer cancel()
 	valid, err := buswire.Call(ctx, d.opts.Hub, devicewire.VerifyAssistantBindingMethod, *auth)
 	return err == nil && valid
+}
+
+func (d *Devices) publicAssistantSource(ctx context.Context, row db.ShareRow, s sealedShare) bool {
+	auth := s.AssistantAuthority
+	if auth == nil || !auth.OwnerSubject.Valid() || string(auth.OwnerSubject) != row.Subject || row.Issuer == "" || string(auth.Issuer) != row.Issuer || !d.verifyAssistantBinding(ctx, auth) {
+		return false
+	}
+	database := d.shareDB()
+	deleted, err := database.ConversationDeletedID(ctx, row.Session)
+	if err != nil || deleted {
+		return false
+	}
+	logical, err := database.LogicalConversation(ctx, row.Machine, row.Session)
+	if err != nil || logical != nil && logical.Deleted {
+		return false
+	}
+	_, err = d.checkAssistantShareSources(ctx, database, row.Machine, row.Session, logical)
+	return err == nil
+}
+
+func (d *Devices) shareReadPublicAssistant(w http.ResponseWriter, r *http.Request, t *db.ShareTx, row db.ShareRow, s sealedShare) (any, error) {
+	if !d.publicAssistantSource(r.Context(), row, s) {
+		return nil, shareMissing()
+	}
+	auth := *s.AssistantAuthority
+	shareReportAssistant(w, auth)
+	title, agent, agentLabel, model := sharePublicMetadata(s)
+	if r.URL.Query().Get("meta") == "1" {
+		return publicShareMetaResponse{Title: title}, nil
+	}
+	page, next, err := sharePage(t, r, "public:"+row.Hash, s.Meta.ID, shareVersion(s), sharePublic(s.Messages, false, "public:"+s.Meta.ID))
+	if err != nil {
+		return nil, err
+	}
+	poll := 30
+	if s.Meta.Publication == "live" {
+		poll = 15
+	}
+	out := map[string]any{
+		"revision":           s.Meta.Revision,
+		"content_version":    s.Meta.ContentVersion,
+		"created_at":         s.Meta.Created,
+		"expires_at":         s.Meta.Expires,
+		"total_messages":     len(s.Messages),
+		"publication_status": s.Meta.Publication,
+		"poll_after_seconds": poll,
+		"messages":           page,
+		"next_cursor":        next,
+	}
+	if title != "" {
+		out["title"] = title
+	}
+	if agent != "" {
+		out["agent"] = agent
+	}
+	if agentLabel != "" {
+		out["agent_label"] = agentLabel
+	}
+	if model != "" {
+		out["model"] = model
+	}
+	return out, nil
 }
 
 func (d *Devices) ingestAssistantShare(ctx context.Context, id string) error {

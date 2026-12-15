@@ -231,6 +231,7 @@ type shareCreateRequest struct {
 	RequestID       string                    `json:"client_request_id"`
 	Machine         string                    `json:"machine"`
 	Session         string                    `json:"session_id"`
+	Title           string                    `json:"title,omitempty"`
 	SnapshotID      string                    `json:"snapshot_id"`
 	SnapshotVersion string                    `json:"snapshot_version"`
 	Selection       devicewire.ShareSelection `json:"selection"`
@@ -352,8 +353,26 @@ func (d *Devices) shareCreate(w http.ResponseWriter, r *http.Request) error {
 			return shareFail("public_origin_unavailable")
 		}
 		now := time.Now().UTC()
-		s := sealedShare{Owner: owner, Authority: v.Snapshot.Authority, Selection: req.Selection, Messages: append([]devicewire.ShareProjectionMessage(nil), v.Messages...), Frontier: v.Snapshot.Projection.Frontier, Excluded: map[string]bool{}}
-		s.Meta = shareMetadata{ID: rand.Text(), Revision: 1, ContentVersion: 1, Future: req.Future, Tools: req.Tools, Created: now, Updated: now, Expires: now.Add(time.Duration(p.Days) * 24 * time.Hour), Status: "active", Publication: "frozen"}
+		sess, hasSess := d.Session(req.Machine, req.Session)
+		title := sanitizeShareText(req.Title, 200)
+		if title == "" && hasSess {
+			title = sanitizeShareText(sess.Title, 200)
+		}
+		s := sealedShare{
+			ConversationTitle: title,
+			Owner:             owner,
+			Authority:         v.Snapshot.Authority,
+			Selection:         req.Selection,
+			Messages:          append([]devicewire.ShareProjectionMessage(nil), v.Messages...),
+			Frontier:          v.Snapshot.Projection.Frontier,
+			Excluded:          map[string]bool{},
+		}
+		if hasSess {
+			s.Agent = sanitizeShareText(sess.Agent, 64)
+			s.AgentLabel = sanitizeShareText(sess.AgentLabel, 128)
+			s.Model = sessionShareModel(sess)
+		}
+		s.Meta = shareMetadata{ID: rand.Text(), Title: title, Revision: 1, ContentVersion: 1, Future: req.Future, Tools: req.Tools, Created: now, Updated: now, Expires: now.Add(time.Duration(p.Days) * 24 * time.Hour), Status: "active", Publication: "frozen"}
 		s.Meta.Selection.Mode = req.Selection.Mode
 		s.Meta.Selection.Count = len(s.Messages)
 		if req.Future {
@@ -718,8 +737,8 @@ func (d *Devices) shareRevoke(w http.ResponseWriter, r *http.Request) error {
 func (d *Devices) shareReadPublic(w http.ResponseWriter, r *http.Request) error {
 	token := r.PathValue("token")
 	raw, err := base64.RawURLEncoding.DecodeString(token)
-	_, handle := d.sharingOrigin()
-	if err != nil || len(raw) != 48 || base64.RawURLEncoding.EncodeToString(raw) != token || string(raw[:16]) != string(handle) {
+	origin, handle := d.sharingOrigin()
+	if origin == "" || err != nil || len(raw) != 48 || base64.RawURLEncoding.EncodeToString(raw) != token || string(raw[:16]) != string(handle) {
 		return shareMissing()
 	}
 	var body any
@@ -732,10 +751,16 @@ func (d *Devices) shareReadPublic(w http.ResponseWriter, r *http.Request) error 
 		if err != nil {
 			return shareMissing()
 		}
-		if s.Meta.Status != "active" || !s.Meta.Expires.After(time.Now()) {
+		if !row.Active || !row.Expires.After(time.Now()) || row.ID != s.Meta.ID ||
+			row.Issuer != s.Owner.Issuer || row.Subject != s.Owner.Subject || row.Machine != s.Owner.Machine || row.Session != s.Owner.SessionID ||
+			s.Meta.Status != "active" || !s.Meta.Expires.After(time.Now()) {
 			return shareMissing()
 		}
-		if row.TargetKind == db.ShareTargetAssistant || s.TargetKind == db.ShareTargetAssistant {
+		if row.TargetKind == db.ShareTargetAssistant && s.TargetKind == db.ShareTargetAssistant {
+			body, err = d.shareReadPublicAssistant(w, r, t, row, s)
+			return err
+		}
+		if row.TargetKind != db.ShareTargetAgent || (s.TargetKind != "" && s.TargetKind != db.ShareTargetAgent) || s.AssistantAuthority != nil {
 			return shareMissing()
 		}
 		o, err := t.SessionShareOwner(s.Owner.Machine, s.Owner.SessionID)
@@ -748,8 +773,9 @@ func (d *Devices) shareReadPublic(w http.ResponseWriter, r *http.Request) error 
 		if d.isAssistantSession(s.Owner.Machine, s.Owner.SessionID) {
 			return shareMissing()
 		}
+		title, agent, agentLabel, model := sharePublicMetadata(s)
 		if r.URL.Query().Get("meta") == "1" {
-			body = struct{}{}
+			body = publicShareMetaResponse{Title: title}
 			shareReport(w, s.Authority)
 			return nil
 		}
@@ -761,7 +787,30 @@ func (d *Devices) shareReadPublic(w http.ResponseWriter, r *http.Request) error 
 		if s.Meta.Publication == "live" {
 			poll = 15
 		}
-		body = map[string]any{"revision": s.Meta.Revision, "content_version": s.Meta.ContentVersion, "expires_at": s.Meta.Expires, "publication_status": s.Meta.Publication, "poll_after_seconds": poll, "messages": page, "next_cursor": next}
+		out := map[string]any{
+			"revision":           s.Meta.Revision,
+			"content_version":    s.Meta.ContentVersion,
+			"created_at":         s.Meta.Created,
+			"expires_at":         s.Meta.Expires,
+			"total_messages":     len(s.Messages),
+			"publication_status": s.Meta.Publication,
+			"poll_after_seconds": poll,
+			"messages":           page,
+			"next_cursor":        next,
+		}
+		if title != "" {
+			out["title"] = title
+		}
+		if agent != "" {
+			out["agent"] = agent
+		}
+		if agentLabel != "" {
+			out["agent_label"] = agentLabel
+		}
+		if model != "" {
+			out["model"] = model
+		}
+		body = out
 		shareReport(w, s.Authority)
 		return nil
 	})
