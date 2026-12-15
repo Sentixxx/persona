@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -166,6 +167,92 @@ func TestQueuedDigestKeepsUnreadableTasks(t *testing.T) {
 	drainQueuedDigest(t, s, f)
 	if len(f.notices()) != 1 || s.queuedFor("conv1") != 0 {
 		t.Fatal("pending work did not recover")
+	}
+}
+
+type acceptanceUnavailableStore struct{ *memStore }
+
+func (store acceptanceUnavailableStore) Setting(ctx context.Context, key string, out any) (bool, error) {
+	if key == acceptanceKey {
+		return false, errors.New("acceptance temporarily unavailable")
+	}
+	return store.memStore.Setting(ctx, key, out)
+}
+
+func queuedRetryingDigest(service *Service, task Todo, at time.Time) (Store, relayMsg) {
+	store := acceptanceUnavailableStore{&memStore{}}
+	service.setStore(func() Store { return store })
+	service.accept.mu.Lock()
+	service.accept.loaded = false
+	service.accept.mu.Unlock()
+	signals := encodeDigestSignals([]superviseSignal{{Todo: task.ID, Kind: sigAllStopped, Key: "all-stopped", At: at}})
+	return store, relayMsg{Tool: superviseTool, Text: "Needs revalidation", Signals: signals, At: at, QueuedAt: at}
+}
+
+func checkQueuedRelaySources(t *testing.T, hub *fakeHub, want ...string) {
+	t.Helper()
+	hub.mu.Lock()
+	defer hub.mu.Unlock()
+	var got []string
+	for _, send := range hub.sends {
+		if send["session_id"] == "conv1" {
+			source, _ := send["message_source"].(map[string]any)
+			got = append(got, fmt.Sprint(source["kind"]))
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("sent sources = %v, want %v", got, want)
+	}
+}
+
+func TestAgedSupervisionRecheckDoesNotStarvePeer(t *testing.T) {
+	service, hub, tasks := queuedDigestFixture(t, "Needs revalidation")
+	now := time.Now().UTC()
+	store, head := queuedRetryingDigest(service, tasks[0], now.Add(-10*time.Minute))
+	service.relays.mu.Lock()
+	peer := relayMsg{Tool: "conversation_send", From: "peer-conv", Text: "peer behind aged head", At: now, QueuedAt: now}
+	service.relays.st.Queue["conv1"] = []relayMsg{head, peer}
+	service.saveRelayBestEffortLocked()
+	service.relays.mu.Unlock()
+	drainQueuedDigest(t, service, hub)
+	waitFor(t, "peer behind deferred supervision", func() bool {
+		return service.queuedFor("conv1") == 1 && len(hub.noticesTo("conv1")) > 0
+	})
+	if sends := hub.noticesTo("conv1"); len(sends) != 1 || !strings.Contains(sends[0], peer.Text) {
+		t.Fatalf("expected one peer delivery, got %+v", sends)
+	}
+	checkQueuedRelaySources(t, hub, proto.SourceConversation)
+	var saved relayState
+	if ok, err := store.Setting(t.Context(), relayKey, &saved); err != nil || !ok || len(saved.Queue["conv1"]) != 1 || saved.Queue["conv1"][0] != head {
+		t.Fatalf("the unvalidated digest did not survive in the durable queue: %+v, %v", saved.Queue, err)
+	}
+}
+
+func TestServiceBacklogRetryingSiblingDoesNotHoldValidHead(t *testing.T) {
+	service, hub, _ := queuedDigestFixture(t, "Ready for review")
+	task, err := service.createTodo(t.Context(), "Needs revalidation", "Check the example", "conv1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.superviseTodo(t.Context(), task.ID, "conv1", []string{"Verified"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	peer := relayMsg{Tool: "conversation_send", From: "peer-conv", Text: "queued peer message", At: now, QueuedAt: now}
+	store, sibling := queuedRetryingDigest(service, task, now)
+	service.relays.mu.Lock()
+	service.relays.st.Queue["conv1"] = append(service.relays.st.Queue["conv1"], peer, sibling)
+	service.saveRelayBestEffortLocked()
+	service.relays.mu.Unlock()
+	drainQueuedDigest(t, service, hub)
+	drainQueuedDigest(t, service, hub)
+	if sends := hub.noticesTo("conv1"); len(sends) != 2 || !strings.Contains(sends[0], "Ready for review") || !strings.Contains(sends[1], peer.Text) {
+		t.Fatalf("expected the valid supervision head then the peer relay, got %+v", sends)
+	}
+	checkQueuedRelaySources(t, hub, proto.SourceSupervision, proto.SourceConversation)
+	var saved relayState
+	if ok, err := store.Setting(t.Context(), relayKey, &saved); err != nil || !ok || len(saved.Queue["conv1"]) != 1 || saved.Queue["conv1"][0] != sibling {
+		t.Fatalf("the unvalidated sibling did not survive in the durable queue: %+v, %v", saved.Queue, err)
 	}
 }
 
