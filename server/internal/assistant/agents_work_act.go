@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // ---- acting ----
@@ -105,7 +106,8 @@ func (s *Service) actOn(ctx context.Context, v *workView, machine string, c prot
 		if capacityQueued {
 			defaultBase = 30
 		}
-		after := modelretry.Delay(time.Duration(min(cmp0(cfg.RetryBaseSeconds, defaultBase), 1800))*time.Second, e.Retries, modelretry.RateLimited(c.TurnError))
+		ceiling := modelretry.Ceiling(time.Duration(min(cmp0(cfg.RetryBaseSeconds, defaultBase), 1800))*time.Second, e.Retries, modelretry.RateLimited(c.TurnError))
+		after := modelretry.DelayWithHint(ceiling, 0, modelretry.MaxDelay, 0, transcript.ProviderRetryAfter(c.TurnError, now), true)
 		at := now.Add(after).UTC()
 		e.WakeAt, w.WakeAt = &at, &at
 		if capacityQueued {

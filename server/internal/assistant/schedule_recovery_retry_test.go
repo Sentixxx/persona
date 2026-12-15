@@ -19,6 +19,34 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+func TestTransientBackoffDelayWithHintAndJitter(t *testing.T) {
+	service := &Service{runRetry: 30 * time.Second}
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	seen := map[time.Duration]bool{}
+	for range 25 {
+		delay := service.scheduledRetryDelay("API Error: 429 Please try again in 90s", now)
+		if delay < 90*time.Second || delay > 112500*time.Millisecond {
+			t.Fatalf("delay with hint = %s, want 90s to 112.5s", delay)
+		}
+		seen[delay] = true
+	}
+	if len(seen) < 2 {
+		t.Fatal("retry jitter did not vary")
+	}
+	if delay := service.scheduledRetryDelay("API Error: 429 Retry-After: 86400", now); delay != 15*time.Minute {
+		t.Fatalf("huge hint clamped to %s, want 15m", delay)
+	}
+	if delay := service.scheduledRetryDelay("API Error: 401 Unauthorized Retry-After: 86400", now); delay != 30*time.Second {
+		t.Fatalf("permanent failure changed the existing delay to %s", delay)
+	}
+	if delay := service.scheduledRetryDelay("API Error: 503 Retry-After: soon", now); delay != 30*time.Second {
+		t.Fatalf("invalid retry hint changed the existing delay to %s", delay)
+	}
+	if delay := service.scheduledRetryDelay(`API Error: 503 {"error":{"resets_at":"2099-01-01T00:00:00Z"}}`, now); delay != 30*time.Second {
+		t.Fatalf("corrupt recovery timestamp changed the existing delay to %s", delay)
+	}
+}
+
 func emptyTestTask(now time.Time) Task {
 	return Task{ID: "job", Title: "Routine", Prompt: "Check status", Repeat: repeatInterval, EveryMinutes: 60,
 		Enabled: true, MachineID: "server", SessionID: "s1", LastRun: now, At: now.Add(time.Hour)}

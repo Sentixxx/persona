@@ -3069,11 +3069,11 @@ func (s *Service) oneOffNotStarted(ctx context.Context, t Task, run ScheduleRun,
 	if !retry || t.Repeat != repeatOnce || run.Manual || run.Retried {
 		return
 	}
-	delay := runRetryDelay
-	if s.runRetry > 0 {
-		delay = s.runRetry
+	reason := ""
+	if cause != nil {
+		reason = cause.Error()
 	}
-	s.scheduleOneOffRetry(t.ID, run, delay)
+	s.scheduleOneOffRetry(t.ID, run, s.scheduledRetryDelay(reason, time.Now()))
 }
 
 // sessionBusy: the conversation is on a turn or waiting for the user (an approval, a question).
@@ -3191,6 +3191,25 @@ const runWatchTimeout = 30 * time.Minute
 // runRetryDelay is how long after a failed run the automatic retry goes (Service.runRetry shortens it in tests: a
 // package variable raced with the watchers earlier tests left running).
 const runRetryDelay = 3 * time.Minute
+
+func (s *Service) scheduledRetryBase() time.Duration {
+	if s.runRetry > 0 {
+		return s.runRetry
+	}
+	return runRetryDelay
+}
+
+func (s *Service) scheduledRetryDelay(reason string, now time.Time) time.Duration {
+	base := s.scheduledRetryBase()
+	if !modelretry.Temporary(reason) {
+		return base
+	}
+	recovery, ok := providerRecoveryAt(proto.Session{}, proto.Session{}, reason, now, now)
+	if !ok {
+		return base
+	}
+	return modelretry.StartRetryDelay(base, 15*time.Minute, recovery.Sub(now))
+}
 
 // startRun records a sent run and follows its turn. The node accepts `assistant.send` before the model answers, so a
 // run whose turn ends in an API error (quota, no such model, upstream 503) used to stay "ok" and the user was never
@@ -3373,16 +3392,8 @@ func (s *Service) watchScheduledRun(run ScheduleRun, t Task, m Device) {
 		// Keep this watcher (and its state-draft ownership) until the retry finishes, just as the old in-memory wait did.
 		s.runScheduledLimitRetry(s.runCtx(), w, persisted)
 		return
-	} else {
-		delay := runRetryDelay
-		if s.runRetry > 0 {
-			delay = s.runRetry
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(delay):
-		}
+	} else if !modelretry.Wait(ctx, s.scheduledRetryBase()) {
+		return
 	}
 	if s.hasPendingTransientWake(m.ID, run.SessionID) {
 		return

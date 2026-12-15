@@ -908,3 +908,86 @@ func TestMainChatPickerHidesWhatFailed(t *testing.T) {
 		t.Fatalf("the main chat's menu still hides the fixed launcher: %v", names)
 	}
 }
+
+func TestTransient429DoesNotPoisonHealthOrTriggerRepair(t *testing.T) {
+	for _, transient := range []string{
+		"API Error: 429 Too Many Requests",
+		`API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"rate limit"}}`,
+		"HTTP 429 rate limit exceeded, try again in 15s",
+		"API Error: Request rejected (429) \u00b7 upstream account capacity is temporarily unavailable",
+	} {
+		if !isTransientRateLimitError(transient) {
+			t.Errorf("transient 429 not recognized: %q", transient)
+		}
+		r := LauncherHealth{State: healthFailing, CheckedAt: time.Now(), Kind: errKindOther, Fails: 3, Error: transient}
+		if r.repairNow() {
+			t.Errorf("transient 429 must not trigger auto repair: %q", transient)
+		}
+	}
+
+	for _, nonTransient := range []string{
+		"API Error: 401 Unauthorized",
+		"API Error: 403 Forbidden",
+		"API Error: Request rejected (429) \u00b7 quota reached",
+		"API Error: 429 quota_exhausted",
+		"\u26a0 RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 2h30m.",
+		"You've hit your session limit \u00b7 resets 4:20pm (Asia/Shanghai)",
+		"API Error: 503 no eligible upstream account is currently available",
+		"session.start: context deadline exceeded",
+		"dial tcp: connection refused",
+		"zsh: command not found: work",
+	} {
+		if isTransientRateLimitError(nonTransient) {
+			t.Errorf("non-transient failure misclassified as transient 429: %q", nonTransient)
+		}
+	}
+
+	// Generic errKindOther failures with Fails>=2 still trigger repair.
+	broken := LauncherHealth{State: healthFailing, CheckedAt: time.Now(), Kind: errKindOther, Fails: 2, Error: "zsh: command not found: work"}
+	if !broken.repairNow() {
+		t.Fatal("generic errKindOther with Fails>=2 must still trigger repair")
+	}
+
+	// RecordHealth & RecordStartFailure must keep a healthy launcher healthOK on transient 429,
+	// while still marking auth 401, hard quota 429, and unreachable errors as failing.
+	service, _ := launcherHealthHubOn(t, newStorelessService)
+	ctx := t.Context()
+
+	okRec := service.recordHealth(ctx, "box", "gw", healthResult{ok: true, agent: "claude", model: "claude-sonnet", source: healthSourceCheck})
+	if okRec.State != healthOK {
+		t.Fatalf("seed health = %+v, want healthOK", okRec)
+	}
+
+	afterProbe429 := service.recordHealth(ctx, "box", "gw", healthResult{
+		err:    "API Error: 429 Too Many Requests; Retry-After: 15",
+		source: healthSourceCheck,
+	})
+	if afterProbe429.State != healthOK || afterProbe429.Fails != 0 {
+		t.Fatalf("transient 429 probe poisoned health: %+v", afterProbe429)
+	}
+
+	service.recordStartFailure(ctx, "box", "gw", errors.New(`API Error: 429 {"type":"error","error":{"type":"rate_limit_error","message":"rate limit"}}`))
+	if cur, ok := service.launcherHealth(ctx, "box", "gw"); !ok || cur.State != healthOK || cur.Fails != 0 {
+		t.Fatalf("transient 429 start failure poisoned health: ok=%v rec=%+v", ok, cur)
+	}
+
+	// Unchecked launcher stays unpoisoned on transient 429.
+	service.recordStartFailure(ctx, "box", "fresh-gw", errors.New("API Error: 429 Too Many Requests"))
+	if cur, ok := service.launcherHealth(ctx, "box", "fresh-gw"); ok && cur.State == healthFailing {
+		t.Fatalf("transient 429 created failing record on fresh launcher: %+v", cur)
+	}
+
+	// Real 401 auth failure and hard quota exhaustion still mark failing normally.
+	authRec := service.recordHealth(ctx, "box", "gw-auth", healthResult{err: "API Error: 401 invalid api key", source: healthSourceCheck})
+	if authRec.State != healthFailing || authRec.Kind != errKindAuth {
+		t.Fatalf("401 auth record = %+v, want healthFailing/errKindAuth", authRec)
+	}
+	quotaRec := service.recordHealth(ctx, "box", "gw-quota", healthResult{err: "API Error: Request rejected (429) \u00b7 quota reached", source: healthSourceCheck})
+	if quotaRec.State != healthFailing || quotaRec.Kind != errKindOther {
+		t.Fatalf("hard quota 429 record = %+v, want healthFailing/errKindOther", quotaRec)
+	}
+	usageRec := service.recordHealth(ctx, "box", "gw-usage", healthResult{err: "You've hit your session limit \u00b7 resets 4:20pm (Asia/Shanghai)", source: healthSourceCheck})
+	if usageRec.State != healthFailing || usageRec.Kind != errKindUsageLimit {
+		t.Fatalf("usage limit record = %+v, want healthFailing/errKindUsageLimit", usageRec)
+	}
+}

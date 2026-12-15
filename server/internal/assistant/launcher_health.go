@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/turnfailure"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/textfmt"
@@ -769,6 +770,15 @@ func (s *Service) launcherUnusable(ctx context.Context, machine, launcher string
 // classes the same error in a turn: nothing on the machine is broken, so no repair is tried (#18444).
 func classifyLauncherError(text string) string { return turnfailure.ClassifyLauncherError(text) }
 
+func isTransientRateLimitError(text string) bool {
+	if !modelretry.RateLimited(text) || modelretry.Permanent(text) || classifyLauncherError(text) != errKindOther {
+		return false
+	}
+	low := strings.ToLower(text)
+	return !strings.Contains(low, "quota") && !strings.Contains(low, "credit") &&
+		!strings.Contains(low, "billing") && !strings.Contains(low, "budget")
+}
+
 var nativeNotLoggedInRe = lazyre.New(`(?i)not logged in|please run /login|missing bearer|401\s+unauthori[sz]ed|\bunauthori[sz]ed\b|unauthenticated|auth_required|no oauth token|no \w+ auth token|requires \w+ auth|auth login|codex_not_logged_in|sign in|please log in|authentication_error|invalid (or missing )?(api[ _-]?key|x-api-key|token|bearer)|token (has )?expired`)
 
 // isNativeNotLoggedIn reports whether a failure on a native sign-in channel means missing local credentials rather
@@ -811,6 +821,9 @@ func codedLauncherErrorKind(err error) string {
 // an exhausted upstream account pool, an unfinished first-run setup, or a native channel that is simply not logged in.
 func (r LauncherHealth) repairNow() bool {
 	if r.State == healthNotLoggedIn || r.State != healthFailing || !r.failing() {
+		return false
+	}
+	if r.Kind == errKindOther && isTransientRateLimitError(r.Error) {
 		return false
 	}
 	switch r.Kind {

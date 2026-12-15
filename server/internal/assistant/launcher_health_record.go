@@ -269,6 +269,9 @@ func (s *Service) recordHealth(ctx context.Context, machine, launcher string, r 
 	if limited && !r.ok && kind != errKindUsageLimit {
 		return keep(false)
 	}
+	if !r.ok && r.kind == "" && kind == errKindOther && isTransientRateLimitError(cleanErr) {
+		return keep(false)
+	}
 	if r.ok && limited {
 		if have := rec.limitModels(); len(limitFamiliesLeft(have, r.model)) > 0 {
 			left, resets := limitFamiliesLeft(have, r.model), rec.limitResets()
@@ -536,6 +539,9 @@ func (s *Service) recordStartFailure(ctx context.Context, machine, launcher stri
 	if startWaitEnded(err) {
 		// A failing record here would stand until someone rechecked by hand, and refuse every fixed-machine start.
 		s.logf("launcher health: %s on %s: start ended without an answer (%v); not counted against the launcher", launcher, machine, err)
+		return
+	}
+	if isTransientRateLimitError(textfmt.LauncherErrorSummary(err.Error(), 400)) {
 		return
 	}
 	if terminalMissing(err) {
