@@ -74,7 +74,10 @@ export function sourceOf(item: Item, injected: Injected | null): MessageSource |
 }
 
 export function sourceLabel(source: MessageSource): string {
-  return source.title?.trim() || t(`chat-messages.source_${["conversation", "patrol", "followup", "supervision", "scheduled_task", "extension"].includes(source.kind) ? source.kind : "other"}`);
+  const title = source.title?.trim().replace(/^(?:@\s*)+/, "");
+  if (title && !/^(persona|supervision|督办巡检|進捗チェック)$/iu.test(title)) return title;
+  if (source.kind === "notice") return t("chat-lines.bg_cat_notice");
+  return t(`chat-messages.source_${["conversation", "patrol", "followup", "supervision", "scheduled_task", "extension"].includes(source.kind) ? source.kind : "other"}`);
 }
 
 /** Equal titles alone must not merge different originating conversations. */

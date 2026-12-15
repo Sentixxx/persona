@@ -82,6 +82,10 @@ func TestAskUserNoWaitReturnsAtOnceAndTheAnswerComesAsAMessage(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("%d messages to the conversation, want 1: %q", len(got), got)
 	}
+	src := prompts.ItemSource(proto.Item{Role: "user", Kind: proto.KindText, Text: got[0]})
+	if src == nil || src.Kind != proto.SourceNotice || !prompts.IsCardAnswer(prompts.ParseInjected(got[0])) {
+		t.Fatalf("owner answer lost its provenance in the transcript: %+v", src)
+	}
 	when := ix.CreatedAt.In(e.s.location(context.Background())).Format("01-02 15:04")
 	for _, want := range []string{when, "Merge the release PR now? → Wait", "wait: false"} {
 		if !strings.Contains(got[0], want) {
@@ -184,6 +188,9 @@ func TestAskUserNoWaitClosedCardIsToldOnce(t *testing.T) {
 			if !strings.Contains(got[0], "Merge the release PR now?") || !strings.Contains(got[0], "没有得到回答") || strings.Contains(got[0], "→") {
 				t.Fatalf("message:\n%s", got[0])
 			}
+			if prompts.IsCardAnswer(prompts.ParseInjected(got[0])) {
+				t.Fatal("unanswered close marked as an owner answer")
+			}
 			if list := e.askTodos(); len(list) != 0 {
 				t.Fatalf("to-dos: %+v", list)
 			}
@@ -204,6 +211,9 @@ func TestAskUserNoWaitExpiredCardBecomesATodoAndSaysSo(t *testing.T) {
 	got := e.told("c1x1x1")
 	if len(got) != 1 || !strings.Contains(got[0], todo.ID) || !strings.Contains(got[0], "Merge the release PR now?") {
 		t.Fatalf("told %q", got)
+	}
+	if prompts.IsCardAnswer(prompts.ParseInjected(got[0])) {
+		t.Fatal("expiry marked as an owner answer")
 	}
 	e.must("PATCH", "/api/v1/todos/"+todo.ID, `{"done":true}`)
 	waitFor(t, "told the to-do was closed", func() bool { return len(e.told("c1x1x1")) == 2 })

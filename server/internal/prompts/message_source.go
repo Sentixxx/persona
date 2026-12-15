@@ -187,8 +187,14 @@ func ItemSource(it proto.Item) *proto.MessageSource {
 	}
 	if it.Role == "user" && it.Kind == proto.KindText && it.From == "" && strings.HasPrefix(it.ClientMsgID, proto.SegmentOnceIDPrefix+"relay-") {
 		// A logical segment can keep the delivery ID and the on-disk provenance even when the runtime does not echo Source.
-		if source, _ := sourceMetadata(it.Text); source != nil && source.Kind == proto.SourceSupervision {
-			return source
+		if source, _ := sourceMetadata(it.Text); source != nil {
+			if source.Kind == proto.SourceSupervision {
+				return source
+			}
+			if source.Kind == proto.SourceNotice && source.Title == "Persona" &&
+				it.ClientMsgID == proto.SegmentOnceIDPrefix+RelayMessageID(it.Text) && IsCardAnswer(ParseInjected(it.Text)) {
+				return source
+			}
 		}
 	}
 	if inferText {

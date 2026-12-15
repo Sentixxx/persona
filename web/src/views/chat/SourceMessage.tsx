@@ -68,7 +68,7 @@ function RelayedSourceMessage({ msg, mid, sid, continued }: SourceProps & { cont
   const collapsed = promoted && !open;
   const plain = (
     <div className="chat-source" data-message-source={msg.source!.kind} data-source-conversation={msg.source!.conversation_id} data-items={[msg.id, ...msg.images.map((item) => item.id)].join(" ")}>
-      {((!msg.continuedSource && !continued) || promoted) && <span className="chat-source-label" title={label}>@{label}</span>}
+      {((!msg.continuedSource && !continued) || promoted) && <span className="chat-source-label" title={label}>{msg.source!.kind === "supervision" ? `@${label}` : label}</span>}
       {!collapsed && <div className={cx("chat-source-body", long && !open && "chat-source-folded")} data-source-folded={long && !open || undefined} ref={(el) => {
         if (!el || open) return;
         const line = parseFloat(getComputedStyle(el).lineHeight);

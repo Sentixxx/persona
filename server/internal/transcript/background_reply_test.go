@@ -15,6 +15,7 @@ func TestBackgroundPlaceholderFoldsOnPageAndIncrementalWatch(t *testing.T) {
 		{"scheduled placeholder", proto.SourcePatrol, " [no content]。 ", proto.KindThinking},
 		{"relay placeholder", proto.SourceConversation, "no content", proto.KindThinking},
 		{"notice placeholder", proto.SourceNotice, "No response requested.", proto.KindThinking},
+		{"owner card answer placeholder", proto.SourceNotice, "No response requested.", proto.KindText},
 		{"substantive notice reply", proto.SourceNotice, "The release needs your approval.", proto.KindText},
 		{"substantive supervision reply", proto.SourceSupervision, "The backup passed verification.", proto.KindText},
 		{"phrase in a substantive reply", proto.SourceSupervision, "No response requested. That is what the log said.", proto.KindText},
@@ -22,6 +23,10 @@ func TestBackgroundPlaceholderFoldsOnPageAndIncrementalWatch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ask := "Check the result."
+			if tc.name == "owner card answer placeholder" {
+				ask = prompts.RenderAskLater(prompts.AskLater{When: "11-13 12:48", Questions: []string{"Which shard?"},
+					Answers: []prompts.AskTodoChoice{{Question: "Which shard?", Choice: "Affected"}}})
+			}
 			if tc.source != "" {
 				ask = prompts.MessageSourceText(ask, &proto.MessageSource{Kind: tc.source, ConversationID: "peer"})
 			}

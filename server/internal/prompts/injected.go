@@ -98,6 +98,17 @@ func ParseInjected(text string) *proto.Injected {
 	}
 	text = strings.TrimSpace(text)
 	head, rest, _ := strings.Cut(text, "\n")
+	if srcMeta != nil && srcMeta.Kind == proto.SourceNotice && srcMeta.Title == "Persona" && !askLaterHeadRe.MatchString(head) {
+		for _, language := range []string{"en", "zh-Hans", "ja"} {
+			if head == strings.TrimSpace(RenderCardWakeRetry(CardWakeRetry{Language: language, OwnerAnswer: true})) {
+				head, rest, _ = strings.Cut(strings.TrimLeft(rest, "\r\n"), "\n")
+				if !askLaterHeadRe.MatchString(head) {
+					return nil
+				}
+				break
+			}
+		}
+	}
 	switch {
 	case head == extEventHead:
 		if hasSrcMeta && (srcMeta == nil || srcMeta.Kind != proto.SourceExtension) {
@@ -249,6 +260,10 @@ func parseInboxMarker(head, body string) *proto.Injected {
 	}
 	return &proto.Injected{Kind: proto.InjectedSystem, State: "inbox", Title: meta.Title,
 		Line: "收件箱「" + meta.Title + "」有了下文"}
+}
+
+func IsCardAnswer(in *proto.Injected) bool {
+	return in != nil && in.Kind == proto.InjectedSystem && in.State == "ask_answered"
 }
 
 // askLaterInjected is how the card of an ask_later message (its text after the first line) ended (#6421): the

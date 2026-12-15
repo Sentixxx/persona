@@ -892,6 +892,7 @@ export function backgroundSource(it: Item): MessageSource | undefined {
   const injected = injectedOf(it);
   const source = sourceOf(it, injected);
   if (!source || !BACKGROUND_SOURCES.has(source.kind)) return undefined;
+  if (source.kind === "notice" && (injected?.state === "ask_answered" || injected?.kind === "task_notice" && injected.state !== "done")) return undefined;
   if (source.kind === "followup" && (injected?.state === "limit_continue" || injected?.state === "wake" || !source.title?.trim())) return undefined;
   return source;
 }

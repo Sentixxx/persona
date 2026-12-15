@@ -161,7 +161,7 @@ func lastBackgroundInput(items []proto.Item) (int, bool) {
 			return i, false
 		}
 		source := prompts.ItemSource(item)
-		if source == nil {
+		if source == nil || source.Kind == proto.SourceNotice && (prompts.IsCardAnswer(item.Injected) || prompts.IsCardAnswer(prompts.ParseInjected(item.Text))) {
 			return i, false
 		}
 		switch source.Kind {

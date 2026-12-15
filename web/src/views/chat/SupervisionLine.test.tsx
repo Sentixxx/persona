@@ -43,7 +43,7 @@ afterEach(async () => {
   await initI18n(language);
 });
 function draw(items: Item[], live = false, streaming?: string, expandFold: (f: Item) => Promise<void> = async () => {}) {
-  const lines = chatLines(items, { live });
+  const lines = chatLines(items, { live, background: true });
   act(() => root.render(<ChatContext.Provider value={{ tasks: emptyTaskIndex(), subagents: [], scope }}>
     {lines.map((line) => <ChatLineView key={line.id} line={line} mid="fictional-machine" sid="fictional-chat" assistant streaming={streaming} expandFold={expandFold} />)}
   </ChatContext.Provider>));
@@ -59,6 +59,11 @@ function expectInputWords() {
 }
 
 describe("quiet supervision rendering", () => {
+  it("names a generic task notice without an extra mention", () => {
+    draw([{ ...u, text: "Task complete", source: { kind: "notice", title: "@Persona" } }]);
+    expect(toggle().textContent).toBe("任务通知 · 后台汇报");
+  });
+
   it("reports saved progress while the next segment is working, keeping the reply folded", () => {
     draw([u], true);
     expect(toggle().textContent).toContain("正在后台处理…");

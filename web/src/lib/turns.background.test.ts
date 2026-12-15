@@ -27,6 +27,22 @@ const kinds = (lines: ChatLine[]) => lines.map((l) => l.kind);
 const users = (lines: ChatLine[]) => lines.flatMap((l) => l.kind === "segment" ? [l.seg.user] : l.kind === "supervision" ? l.lines.flatMap((c) => c.kind === "segment" ? [c.seg.user] : []) : []);
 
 describe("background rounds in the main conversation", () => {
+  it.each([true, false])("keeps card answers inline with their replies when live is %s", (live) => {
+    const card: Item = { ...mine(1), source: { kind: "notice", title: "Persona" },
+      injected: { kind: "system", state: "ask_answered", line: "You answered: Affected" } };
+    const lines = chatLines([card, answer(2, "Checking the affected shard.")], { ...on, main: true, live });
+    expect(kinds(lines)).toEqual(["segment"]);
+    expect(lines[0]).toMatchObject({ seg: { user: { text: "You answered: Affected" }, answer: { text: "Checking the affected shard." } } });
+    expect(users(lines)[0]?.sourceInTrace).toBeUndefined();
+  });
+
+  it("folds completed task notices while leaving actionable task notices visible", () => {
+    for (const state of ["needs", "interrupted", "failed", "done"]) {
+      const notice: Item = { ...mine(1), source: { kind: "notice" }, injected: { kind: "task_notice", state, line: "Release" } };
+      expect(kinds(chatLines([notice], on))).toEqual([state === "done" ? "supervision" : "segment"]);
+    }
+  });
+
   it("folds a supervisor's conversation_send round into one line that keeps its whole transcript", () => {
     const read = call(2, "Read");
     const lines = chatLines([relayed(1), read, result(3, read), narration(4), mine(5), answer(6)], on);

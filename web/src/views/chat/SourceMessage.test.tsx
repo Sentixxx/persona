@@ -28,7 +28,7 @@ describe("source messages in the actual transcript renderer", () => {
       expect(host.querySelector(".chat-source-label")).toBeNull();
       expect(host.textContent).toContain("Build review");
     } else {
-      expect(host.textContent).toContain("@Build review");
+      expect(host.querySelector(".chat-source-label")?.textContent).toBe(kind === "supervision" ? "@Build review" : "Build review");
     }
   });
 
