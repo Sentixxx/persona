@@ -728,6 +728,9 @@ func (r *reading) finish() (time.Time, *assistantwire.TodoLine, bool) {
 	if a := openAsk(f); a != nil && (a.Outcome == "" || a.Outcome == outcomeDone) {
 		return a.AskedAt, line(assistantwire.TodoLineKeyFinished), true
 	}
+	if review := latestReview(f.Supervision); reviewState(f) == reviewUserCheck && review != nil && review.Verdict == reviewAccepted {
+		return cmp.Or(review.At, f.Supervision.UpdatedAt), line(assistantwire.TodoLineKeyAccepted), true
+	}
 	return time.Time{}, nil, false
 }
 
