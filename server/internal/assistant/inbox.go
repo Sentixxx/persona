@@ -384,7 +384,7 @@ func (it *InboxItem) listed() InboxItem {
 				a.State = AgentSkipped
 			}
 		}
-		a.Pending, a.Wake, a.SentOf, a.Lost = nil, false, "", nil
+		a.Pending, a.Wake, a.SentOf, a.Lost, a.RecoveryAttempts = nil, false, "", nil, 0
 		a.TurnRetries, a.TurnRetryAfter = 0, time.Time{}
 		a.ProcessingTurn = ""
 		a.InterruptedByDisable = false

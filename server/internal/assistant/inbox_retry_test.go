@@ -405,6 +405,13 @@ func TestInboxTurnRetryWake(t *testing.T) {
 
 func TestInboxLookingReason(t *testing.T) {
 	resetsAt := time.Date(2026, 12, 11, 18, 0, 0, 0, time.UTC)
+	idleError := func(text, kind, code string) proto.Session {
+		return proto.Session{Status: proto.StatusIdle, TurnError: text, TurnErrorKind: kind, TurnErrorCode: code}
+	}
+	stopped := func(text string) proto.Session { return idleError(text, proto.TurnErrorStopped, "") }
+	transient := func(text string) proto.Session { return idleError(text, proto.TurnErrorTransient, "") }
+	coded := func(text, code string) proto.Session { return idleError(text, "", code) }
+	reply := func(text string) proto.Session { return proto.Session{Status: proto.StatusIdle, LastText: text} }
 	cases := []struct {
 		name string
 		sess proto.Session
@@ -413,63 +420,19 @@ func TestInboxLookingReason(t *testing.T) {
 		{"empty error idle", proto.Session{Status: proto.StatusIdle}, inboxNoDraft},
 		{"ordinary reply without suggestion", proto.Session{Status: proto.StatusIdle, LastText: "Checked the logs; nothing urgent."}, inboxNoDraft},
 
-		{"sign_in_changed stopped kind", proto.Session{
-			Status:        proto.StatusIdle,
-			TurnError:     "the Antigravity CLI signed in again",
-			TurnErrorKind: proto.TurnErrorStopped,
-		}, inboxTurnInterrupted},
-		{"sign_in_changed case-insensitive trimmed", proto.Session{
-			Status:        proto.StatusIdle,
-			TurnError:     "  The Antigravity CLI Signed In Again  ",
-			TurnErrorKind: proto.TurnErrorStopped,
-		}, inboxTurnInterrupted},
-		{"sign_in_changed empty kind", proto.Session{
-			Status:    proto.StatusIdle,
-			TurnError: "the Antigravity CLI signed in again",
-		}, inboxTurnInterrupted},
-		{"agy acp exited 0 stopped", proto.Session{
-			Status:        proto.StatusIdle,
-			TurnError:     "agy acp exited (0)",
-			TurnErrorKind: proto.TurnErrorStopped,
-		}, inboxTurnInterrupted},
-		{"agy acp exited SIGTERM stopped", proto.Session{
-			Status:        proto.StatusIdle,
-			TurnError:     "agy acp exited (SIGTERM)",
-			TurnErrorKind: proto.TurnErrorStopped,
-		}, inboxTurnInterrupted},
-		{"agy acp exited SIGKILL trimmed", proto.Session{
-			Status:        proto.StatusIdle,
-			TurnError:     "  agy acp exited (SIGKILL)  ",
-			TurnErrorKind: proto.TurnErrorStopped,
-		}, inboxTurnInterrupted},
-		{"agy acp exited 0 empty kind", proto.Session{
-			Status:    proto.StatusIdle,
-			TurnError: "agy acp exited (0)",
-		}, inboxTurnInterrupted},
+		{"sign_in_changed stopped kind", stopped("the Antigravity CLI signed in again"), inboxTurnInterrupted},
+		{"sign_in_changed case-insensitive trimmed", stopped("  The Antigravity CLI Signed In Again  "), inboxTurnInterrupted},
+		{"sign_in_changed empty kind", idleError("the Antigravity CLI signed in again", "", ""), inboxTurnInterrupted},
+		{"agy acp exited 0 stopped", stopped("agy acp exited (0)"), inboxTurnInterrupted},
+		{"agy acp exited SIGTERM stopped", stopped("agy acp exited (SIGTERM)"), inboxTurnInterrupted},
+		{"agy acp exited SIGKILL trimmed", stopped("  agy acp exited (SIGKILL)  "), inboxTurnInterrupted},
+		{"agy acp exited 0 empty kind", idleError("agy acp exited (0)", "", ""), inboxTurnInterrupted},
 
-		{"agy acp exited 1 stopped", proto.Session{
-			Status:        proto.StatusIdle,
-			TurnError:     "agy acp exited (1)",
-			TurnErrorKind: proto.TurnErrorStopped,
-		}, inboxTurnFailed},
-		{"agy acp exited 1 empty kind", proto.Session{
-			Status:    proto.StatusIdle,
-			TurnError: "agy acp exited (1)",
-		}, inboxTurnFailed},
-		{"explicit user stop empty text", proto.Session{
-			Status:        proto.StatusIdle,
-			TurnErrorKind: proto.TurnErrorStopped,
-		}, inboxTurnFailed},
-		{"explicit user stop with message", proto.Session{
-			Status:        proto.StatusIdle,
-			TurnError:     "Stopped by user",
-			TurnErrorKind: proto.TurnErrorStopped,
-		}, inboxTurnFailed},
-		{"user interrupted with stopped kind", proto.Session{
-			Status:        proto.StatusIdle,
-			TurnError:     "Interrupted by user",
-			TurnErrorKind: proto.TurnErrorStopped,
-		}, inboxTurnFailed},
+		{"agy acp exited 1 stopped", stopped("agy acp exited (1)"), inboxTurnFailed},
+		{"agy acp exited 1 empty kind", idleError("agy acp exited (1)", "", ""), inboxTurnFailed},
+		{"explicit user stop empty text", stopped(""), inboxTurnFailed},
+		{"explicit user stop with message", stopped("Stopped by user"), inboxTurnFailed},
+		{"user interrupted with stopped kind", stopped("Interrupted by user"), inboxTurnFailed},
 
 		{"runtime_step_desync transient", proto.Session{
 			Status:        proto.StatusIdle,
@@ -523,66 +486,21 @@ func TestInboxLookingReason(t *testing.T) {
 			Status:    proto.StatusIdle,
 			TurnError: "API Error: 503 Service Unavailable",
 		}, inboxTurnInterrupted},
-		{"transient code rate_limited", proto.Session{
-			Status:        proto.StatusIdle,
-			TurnError:     "429 Too Many Requests",
-			TurnErrorCode: proto.TurnErrorRateLimited,
-		}, inboxTurnInterrupted},
-		{"transient code upstream_unavailable", proto.Session{
-			Status:        proto.StatusIdle,
-			TurnError:     "no eligible upstream",
-			TurnErrorCode: proto.TurnErrorUpstreamUnavailable,
-		}, inboxTurnInterrupted},
-		{"model_route with gateway 502 retries", proto.Session{
-			Status:        proto.StatusIdle,
-			TurnError:     "502 Bad Gateway",
-			TurnErrorCode: proto.TurnErrorModelRoute,
-		}, inboxTurnInterrupted},
+		{"transient code rate_limited", coded("429 Too Many Requests", proto.TurnErrorRateLimited), inboxTurnInterrupted},
+		{"transient code upstream_unavailable", coded("no eligible upstream", proto.TurnErrorUpstreamUnavailable), inboxTurnInterrupted},
+		{"model_route with gateway 502 retries", coded("502 Bad Gateway", proto.TurnErrorModelRoute), inboxTurnInterrupted},
 
-		{"cutoff LastText transient 503", proto.Session{
-			Status:   proto.StatusIdle,
-			LastText: "API Error: 503 Service Unavailable",
-		}, inboxTurnInterrupted},
-		{"cutoff LastText invalid api key", proto.Session{
-			Status:   proto.StatusIdle,
-			LastText: "Invalid API key · Fix external API key",
-		}, inboxTurnFailed},
-		{"cutoff LastText prompt too long", proto.Session{
-			Status:   proto.StatusIdle,
-			LastText: "Prompt is too long",
-		}, inboxTurnFailed},
-		{"cutoff LastText subscription usage limit", proto.Session{
-			Status:   proto.StatusIdle,
-			LastText: "You've hit your session limit · resets 4:20pm (UTC)",
-		}, inboxTurnFailed},
-		{"cutoff LastText quota 429", proto.Session{
-			Status:   proto.StatusIdle,
-			LastText: "RESOURCE_EXHAUSTED (code 429): Individual quota reached",
-		}, inboxTurnFailed},
-		{"cutoff LastText sealed compaction", proto.Session{
-			Status:   proto.StatusIdle,
-			LastText: "This conversation was compacted natively by the runtime, and that compaction is sealed to that account.",
-		}, inboxTurnFailed},
-		{"cutoff LastText safety refusal 500", proto.Session{
-			Status:   proto.StatusIdle,
-			LastText: "API Error: 500 safety classifier refused",
-		}, inboxTurnFailed},
+		{"cutoff LastText transient 503", reply("API Error: 503 Service Unavailable"), inboxTurnInterrupted},
+		{"cutoff LastText invalid api key", reply("Invalid API key · Fix external API key"), inboxTurnFailed},
+		{"cutoff LastText prompt too long", reply("Prompt is too long"), inboxTurnFailed},
+		{"cutoff LastText subscription usage limit", reply("You've hit your session limit · resets 4:20pm (UTC)"), inboxTurnFailed},
+		{"cutoff LastText quota 429", reply("RESOURCE_EXHAUSTED (code 429): Individual quota reached"), inboxTurnFailed},
+		{"cutoff LastText sealed compaction", reply("This conversation was compacted natively by the runtime, and that compaction is sealed to that account."), inboxTurnFailed},
+		{"cutoff LastText safety refusal 500", reply("API Error: 500 safety classifier refused"), inboxTurnFailed},
 
-		{"safety refusal 500 classifier transient", proto.Session{
-			Status:        proto.StatusIdle,
-			TurnError:     "API Error: 500 safety classifier refused",
-			TurnErrorKind: proto.TurnErrorTransient,
-		}, inboxTurnFailed},
-		{"safety refusal 503 content_filter transient", proto.Session{
-			Status:        proto.StatusIdle,
-			TurnError:     "HTTP 503: content_filter blocked response",
-			TurnErrorKind: proto.TurnErrorTransient,
-		}, inboxTurnFailed},
-		{"safety refusal claude code cant help", proto.Session{
-			Status:        proto.StatusIdle,
-			TurnError:     "Claude Code can't help with this. Start a new session to continue.",
-			TurnErrorKind: proto.TurnErrorTransient,
-		}, inboxTurnFailed},
+		{"safety refusal 500 classifier transient", transient("API Error: 500 safety classifier refused"), inboxTurnFailed},
+		{"safety refusal 503 content_filter transient", transient("HTTP 503: content_filter blocked response"), inboxTurnFailed},
+		{"safety refusal claude code cant help", transient("Claude Code can't help with this. Start a new session to continue."), inboxTurnFailed},
 		{"turn_error_resumes vetoes retry", proto.Session{
 			Status:           proto.StatusIdle,
 			TurnError:        "HTTP 503: No capacity available for model",
@@ -617,45 +535,14 @@ func TestInboxLookingReason(t *testing.T) {
 			TurnError:     "conversation was compacted natively and compaction is sealed to that account",
 			TurnErrorKind: proto.TurnErrorTransient,
 		}, inboxTurnFailed},
-		{"not_logged_in code", proto.Session{
-			Status:        proto.StatusIdle,
-			TurnError:     "please sign in",
-			TurnErrorCode: proto.TurnErrorNotLoggedIn,
-		}, inboxTurnFailed},
-		{"auth_failed code", proto.Session{
-			Status:        proto.StatusIdle,
-			TurnError:     "token rejected",
-			TurnErrorCode: proto.TurnErrorAuthFailed,
-		}, inboxTurnFailed},
-		{"model_fallback_unavailable code", proto.Session{
-			Status:        proto.StatusIdle,
-			TurnError:     "fallback model unavailable",
-			TurnErrorCode: proto.TurnErrorModelFallbackUnavailable,
-		}, inboxTurnFailed},
-		{"model_route without upstream failure", proto.Session{
-			Status:        proto.StatusIdle,
-			TurnError:     "unknown model",
-			TurnErrorCode: proto.TurnErrorModelRoute,
-		}, inboxTurnFailed},
-		{"images_too_large code", proto.Session{
-			Status:        proto.StatusIdle,
-			TurnError:     "images exceed limit",
-			TurnErrorCode: proto.TurnErrorImagesTooLarge,
-		}, inboxTurnFailed},
-		{"context_too_long code", proto.Session{
-			Status:        proto.StatusIdle,
-			TurnError:     "context overflow",
-			TurnErrorCode: proto.TurnErrorContextTooLong,
-		}, inboxTurnFailed},
-		{"tool_search_unsupported code", proto.Session{
-			Status:        proto.StatusIdle,
-			TurnError:     "tool search unsupported",
-			TurnErrorCode: proto.TurnErrorToolSearchUnsupported,
-		}, inboxTurnFailed},
-		{"compaction_sealed code", proto.Session{
-			Status:        proto.StatusIdle,
-			TurnErrorCode: proto.TurnErrorCompactionSealed,
-		}, inboxTurnFailed},
+		{"not_logged_in code", coded("please sign in", proto.TurnErrorNotLoggedIn), inboxTurnFailed},
+		{"auth_failed code", coded("token rejected", proto.TurnErrorAuthFailed), inboxTurnFailed},
+		{"model_fallback_unavailable code", coded("fallback model unavailable", proto.TurnErrorModelFallbackUnavailable), inboxTurnFailed},
+		{"model_route without upstream failure", coded("unknown model", proto.TurnErrorModelRoute), inboxTurnFailed},
+		{"images_too_large code", coded("images exceed limit", proto.TurnErrorImagesTooLarge), inboxTurnFailed},
+		{"context_too_long code", coded("context overflow", proto.TurnErrorContextTooLong), inboxTurnFailed},
+		{"tool_search_unsupported code", coded("tool search unsupported", proto.TurnErrorToolSearchUnsupported), inboxTurnFailed},
+		{"compaction_sealed code", coded("", proto.TurnErrorCompactionSealed), inboxTurnFailed},
 		{"image limit text", proto.Session{
 			Status:        proto.StatusIdle,
 			TurnError:     "Request too large for endpoint",

@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -95,8 +95,9 @@ func (s *Service) retryInboxHandling(ctx context.Context, id string) (InboxItem,
 	a.ProcessingTurn = rand.Text()
 	clearTurnRetry(a)
 	a.Back, a.Wake, a.DeferredAt, a.WakeSlot = "", false, nil, false
-	a.Attempts, a.RetryAfter, a.StartedAt, a.DraftedAt = 0, nil, &now, nil
-	a.savingRetry = true
+	a.Attempts, a.RetryAfter, a.StartedAt, a.DraftedAt, a.RecoveryAttempts = 0, nil, &now, nil, 0
+	a.Lost = inboxreconcile.TrimLostSessions(a.Lost)
+	a.deliveryFails, a.deliveryAfter, a.savingRetry = 0, time.Time{}, true
 	it.Agent = a
 	// Of advances when escalation queues source messages. The pending notes above already carry those messages.
 	if a.SessionID != "" && a.Of != it.Last && it.Context != "" {
@@ -207,26 +208,14 @@ func (service *Service) syncInboxDeliveryWake(passStarted time.Time) {
 	book.deliveryWake = alarm
 }
 
-var inboxQuotaLine = lazyre.New(`^(?:⚠\x{FE0F}?[ \t]*)?(?:RESOURCE_EXHAUSTED(?: \(code 429\))?:[ \t]*)?(?:Individual|Third-party) quota reached\b`)
-
 func inboxLookingReason(sess proto.Session) string {
-	text := strings.TrimSpace(sess.TurnError)
+	text, permanent := inboxreconcile.TurnFailure(sess)
 	kind := strings.TrimSpace(sess.TurnErrorKind)
 	code := strings.TrimSpace(sess.TurnErrorCode)
-	if text == "" {
-		if last := strings.TrimSpace(sess.LastText); assistantwire.CutOff(last) || inboxQuotaLine.MatchString(last) {
-			text = last
-		}
-	}
 	if text == "" && kind == "" && code == "" {
 		return inboxNoDraft
 	}
-	if proto.UnrecoverableTurnErrorCode(text) != "" || kind == proto.TurnErrorUnrecoverable ||
-		kind == proto.TurnErrorUser || kind == proto.TurnErrorUsageLimit || assistantwire.UsageLimitText(text) || inboxQuotaLine.MatchString(text) ||
-		sess.TurnErrorResumes || (sess.TurnErrorResetsAt != nil && !sess.TurnErrorResetsAt.IsZero()) ||
-		code == proto.TurnErrorUpstreamInvalidArgument || isPermanentTurnErrorCode(code, text) ||
-		safetyRefusalText(text) ||
-		assistantwire.ImageLimitErrorText(text) || assistantwire.ContextTooLongErrorText(text) || assistantwire.ToolSearchRefused(text) {
+	if permanent || safetyRefusalText(text) {
 		return inboxTurnFailed
 	}
 	if code == proto.TurnErrorRuntimeStepDesync {
@@ -236,7 +225,7 @@ func inboxLookingReason(sess proto.Session) string {
 		return inboxTurnFailed
 	}
 	if kind == "" || kind == proto.TurnErrorStopped {
-		if isRecoverableWorkerInterrupt(text) {
+		if inboxreconcile.RecoverableWorkerInterrupt(text) {
 			return inboxTurnInterrupted
 		}
 		if kind == proto.TurnErrorStopped {
@@ -249,46 +238,8 @@ func inboxLookingReason(sess proto.Session) string {
 	if modelretry.Permanent(text) || modelretry.LocalNetworkFailure(text) {
 		return inboxTurnFailed
 	}
-	if kind == proto.TurnErrorTransient || isTransientTurnErrorCode(code) || modelretry.Temporary(text) {
+	if kind == proto.TurnErrorTransient || inboxreconcile.TransientTurnErrorCode(code) || modelretry.Temporary(text) {
 		return inboxTurnInterrupted
 	}
 	return inboxTurnFailed
-}
-
-func isPermanentTurnErrorCode(code, text string) bool {
-	switch code {
-	case proto.TurnErrorNotLoggedIn,
-		proto.TurnErrorAuthFailed,
-		proto.TurnErrorModelFallbackUnavailable,
-		proto.TurnErrorImagesTooLarge,
-		proto.TurnErrorContextTooLong,
-		proto.TurnErrorToolSearchUnsupported,
-		proto.TurnErrorCompactionSealed:
-		return true
-	case proto.TurnErrorModelRoute:
-		return !modelretry.GatewayOrUpstreamFailure(text)
-	default:
-		return false
-	}
-}
-
-func isTransientTurnErrorCode(code string) bool {
-	switch code {
-	case proto.TurnErrorRateLimited, "capacity_unavailable", proto.TurnErrorUpstreamUnavailable:
-		return true
-	default:
-		return false
-	}
-}
-
-func isRecoverableWorkerInterrupt(text string) bool {
-	if strings.EqualFold(text, "the Antigravity CLI signed in again") {
-		return true
-	}
-	switch text {
-	case "agy acp exited (0)", "agy acp exited (SIGTERM)", "agy acp exited (SIGKILL)":
-		return true
-	default:
-		return false
-	}
 }

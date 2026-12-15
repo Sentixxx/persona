@@ -106,7 +106,7 @@ func closureState(it *InboxItem) []byte {
 		a := *agent
 		// An in-flight delivery may trim notes and finish a wake while this row is out. Its own save follows ours;
 		// it must not prevent closure or clear the newly committed stop note. New notes are detected by told.
-		a.Pending, a.Wake, a.StartedAt = nil, false, nil
+		a.Pending, a.Wake, a.StartedAt, a.RecoveryAttempts = nil, false, nil, 0
 		a.TurnRetries, a.TurnRetryAfter = 0, time.Time{}
 		agent = &a
 	}
