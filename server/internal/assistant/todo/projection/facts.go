@@ -31,6 +31,8 @@ type Facts struct {
 	// Canonical is present once a writer has materialized the row's state axes.
 	Canonical         *assistantwire.TodoDisplayState `json:"-"`
 	CanonicalWaitTodo *BlockerTodo                    `json:"-"`
+	OrphanReason      string                          `json:"-"`
+	OrphanSince       time.Time                       `json:"-"`
 	ID                string                          `json:"id"`
 	Title             string                          `json:"title"`
 	DoneAt            *time.Time                      `json:"done_at"`
