@@ -1,10 +1,10 @@
-accepted closes after delivery_gate (default merged: park verified open PRs/issues). user_check keeps task and Agent open until owner Pass. Active-work closure: accepted+user_check makes Pass confirm; needs_user never releases it. Start may opt into idle-tab cleanup after accepted done unless user_check; report closed/skipped/pending, never close tabs. Replace stopped Agents with agent_start.
+accepted closes after delivery_gate (default merged). Park verified open PRs/issues. user_check keeps task and Agent open until owner Pass confirms active work. needs_user never releases it. Report opt-in idle cleanup (closed/skipped/pending) after accepted done unless user_check. Never close tabs. Replace stopped Agents with agent_start.
 
-For accepted (outcome=done), list each done_when once in checks (met=true, nonblank evidence). Put extras in also_done. For uncovered scope or Closeout Missing/Waiting, use needs_user or deferred_scope + open linked follow_up_todo_id. Confirm findings via verdict=findings before acceptance (including user_check).
+For accepted done, list each done_when once in checks (met=true, nonblank evidence). Extras go in also_done. For uncovered scope or Closeout Missing/Waiting, use needs_user or deferred_scope + open linked follow_up_todo_id. Confirm findings via verdict=findings before acceptance (including user_check).
 
-Give accepted outcome/reason/link. Bare acceptance of read-only work needs a visible reply after the latest Agent turn or the result in reason/note in its original chat. Hub passes verification unless user_check. Reversible needs_user defaults to recommend at 24h/deadline; recheck at 24h. Clarify owner replies without repeating or acting irreversibly/externally.
+Give accepted outcome/reason/link. Bare read-only acceptance needs a visible reply after the last Agent turn or the result in reason/note in the original chat. Hub passes verification unless user_check. Reversible needs_user defaults to recommend at 24h/deadline. Recheck at 24h. Clarify owner replies without repetition or irreversible/external action.
 
-Non-main reviewers of another supervisor's task can only accept/cancel. Send gaps via agent_send. A leader's needs_user reaches main too. Cancel duplicates/unwanted tasks. Viewing alone permits untouched cancellation.{{template "shared/mcp_language" .}}
+Non-main reviewers of others' tasks may only accept/cancel. Send gaps via agent_send. Leader needs_user also reaches main. Cancel duplicates/unwanted tasks. Viewers may cancel untouched tasks.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -13,7 +13,7 @@ Non-main reviewers of another supervisor's task can only accept/cancel. Send gap
   "properties": {
     "todo_id": {
       "type": "string",
-      "description": "task todo id (todo_…) from 督办 message or context snapshot"
+      "description": "ID from supervision or snapshot"
     },
     "verdict": {
       "type": "string",
@@ -21,7 +21,7 @@ Non-main reviewers of another supervisor's task can only accept/cancel. Send gap
     },
     "owner_cancel_decision_id": {
       "type":"string",
-      "description":"cancelled only: the owner's current answer (decision ID) on this investigation follow-up that cancels it; needs note, and you must supervise its source findings. Recorded as abandonment, never completion"
+      "description":"cancelled only. Owner's current cancellation ID. Supervise source findings and give note. Records abandonment."
     },
     "findings_review": {
       "type": "object",
@@ -77,21 +77,30 @@ Non-main reviewers of another supervisor's task can only accept/cancel. Send gap
     "headline": {
       "type": "string",
       "maxLength": 120,
-      "description": "Preferred needs_user question for the first screen. Put details in evidence_detail"
+      "description": "needs_user first-screen question"
     },
     "reason": {
       "type": "string",
-      "description": "one sentence in user's language: accepted (why; default note line 1), needs_user (legacy alias for headline; >120 chars splits to collapsed panel), parked (req: wait cause + PR link)"
+      "description": "One sentence in user's language. accepted why (default note line 1), needs_user headline (120 + overflow), parked cause and PR link required"
     },
     "evidence_detail": {
       "type": "string",
       "maxLength": 2000,
-      "description": "Optional needs_user rationale, metrics or raw URLs (collapsed)"
+      "description": "Collapsed rationale, metrics or URLs"
+    },
+    "visual_evidence": {
+      "type": "object",
+      "description": "needs_user screenshots (label, caption, evidence_id/path+machine_id/img_key/preview_url), metrics (metric, before, after), links (label, url)",
+      "properties": {
+        "screenshots": {"type": "array", "maxItems": 4, "items": {"type": "object"}},
+        "metrics": {"type": "array", "maxItems": 8, "items": {"type": "object"}},
+        "links": {"type": "array", "maxItems": 4, "items": {"type": "object"}}
+      }
     },
     "waiting_on": {
       "type": "string",
       "enum": ["someone_else", "external_event", "date"],
-      "description": "Required when parked. Use needs_user for owner decisions"
+      "description": "Required for parked. Owner decisions use needs_user."
     },
     "until": {
       "type": "string",
@@ -99,7 +108,7 @@ Non-main reviewers of another supervisor's task can only accept/cancel. Send gap
     },
     "link": {
       "type": "string",
-      "description": "accepted/needs_user: direct PR/MR/doc URL; defaults to task PR/MR, note/checks URL, or chat"
+      "description": "PR/MR/doc URL (default task PR/MR, note/checks URL or chat)"
     },
     "recommend": {
       "type": "string",
@@ -178,7 +187,7 @@ Non-main reviewers of another supervisor's task can only accept/cancel. Send gap
     },
     "reversible": {
       "type": "boolean",
-      "description": "with deadline: whether recommend is undoable; false for delete/external/spend/prod (never auto-taken; required false for irreversible/visible_to_others)"
+      "description": "Undoable? Must be false (no auto-action) for delete/external/spend/prod, irreversible or visible_to_others."
     },
     "evidence": {
       "type": "object",

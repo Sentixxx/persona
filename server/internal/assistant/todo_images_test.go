@@ -2,19 +2,161 @@ package assistant
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/ledgertest"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+type decisionImageStore struct {
+	*parkOwnerStore
+	todoStore
+	pending db.DecisionImage
+}
+
+var _ supervisionStore = (*decisionImageStore)(nil)
+
+func (store *decisionImageStore) LinkTodoReviewer(context.Context, string, string, string, string, string, string, string, time.Time) error {
+	panic("unexpected reviewer change")
+}
+
+func (store *decisionImageStore) ReviewTodo(context.Context, string, string, bool, time.Time, *db.TodoSupervisionRow, *db.FeedRow, db.TodoReviewGuard, func() error) (*db.TodoRow, bool, error) {
+	panic("unexpected task closure")
+}
+
+func (store *decisionImageStore) PutPendingDecisionImage(ctx context.Context, image db.DecisionImage) error {
+	store.pending = image
+	return nil
+}
+
+func (store *decisionImageStore) PendingDecisionImageContent(ctx context.Context, task, id string) (db.DecisionImage, error) {
+	if store.pending.TodoID != task || store.pending.EvidenceID != id {
+		return db.DecisionImage{}, db.ErrTodoImageNotFound
+	}
+	return store.pending, nil
+}
+
+func (store *decisionImageStore) DecisionImageContent(ctx context.Context, task, key string, position int) (db.DecisionImage, error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	row := store.rows[task]
+	for _, image := range row.DecisionImages {
+		if row.DecisionAskKey == key && image.Position == position {
+			return db.DecisionImage{TodoID: task, AskKey: key, Position: position, Mime: image.Mime, Data: image.Data}, nil
+		}
+	}
+	return db.DecisionImage{}, db.ErrTodoImageNotFound
+}
+
+func TestDecisionEvidenceAuthorizationAndPersistence(t *testing.T) {
+	ctx := t.Context()
+	ledger := newParkOwnerStore()
+	store := &decisionImageStore{parkOwnerStore: ledger, todoStore: &ruleTodos{}}
+	root := t.TempDir()
+	hub := newFakeHub().withMachine()
+	hub.sessions["server"] = []proto.Session{{SessionID: "conv1", Assistant: true}, {SessionID: "side", Assistant: true}}
+	service := New(Options{Hub: hub, Store: func() Store { return store }, DecisionScratchRoot: root, Logf: t.Logf})
+	setSettings(t, service, func(settings *Settings) { settings.Main, settings.MachineID = "conv1", "server" })
+	now := time.Now().UTC()
+	todo := Todo{ID: "todo_images", Title: "Inspect images", Origin: "conv1", CreatedAt: now, UpdatedAt: now,
+		Agents:      []TodoAgent{{MachineID: "box", SessionID: "s1", Cwd: "/code/app", LinkedAt: now}},
+		Supervision: &Supervision{Supervisor: "conv1", State: reviewPending, UpdatedAt: now}}
+	service.todos.mu.Lock()
+	service.todos.loaded, service.todos.todos = true, map[string]*Todo{todo.ID: &todo}
+	service.todos.mu.Unlock()
+	path, bad, outside, escape, data := ledgertest.DecisionImageFiles(t, root, pngData(t, 2, 3))
+	t.Run("review access cannot import shared scratch across conversations", func(t *testing.T) {
+		other := todo
+		other.ID, other.Origin = "other_task", "side"
+		service.todos.mu.Lock()
+		service.todos.todos[other.ID] = &other
+		service.todos.mu.Unlock()
+		if _, ok := (taskMedia{service, other.ID}).reviewable(ctx, "conv1"); !ok || service.askPolicyBlocked(ctx, other, nil) {
+			t.Fatal("fixture must allow ordinary task review")
+		}
+		raw, _ := json.Marshal(map[string]string{"todo_id": other.ID, "path": path})
+		if _, err := toolTodoEvidenceAdd(ctx, service, "conv1", raw); err == nil || store.pending.EvidenceID != "" {
+			t.Fatal("imported another conversation's screenshot")
+		}
+	})
+	args, _ := json.Marshal(map[string]any{"todo_id": todo.ID, "path": path})
+	if _, err := toolTodoEvidenceAdd(ctx, service, "other", args); err == nil || store.pending.EvidenceID != "" {
+		t.Fatal("unauthorized evidence import")
+	}
+	result, err := toolTodoEvidenceAdd(ctx, service, "conv1", args)
+	if err != nil || store.pending.EvidenceID == "" || strings.Contains(result, root) {
+		t.Fatalf("evidence import %q, %v", result, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	review := rolloutDecision()
+	review["visual_evidence"] = map[string]any{"screenshots": []map[string]string{{"evidence_id": store.pending.EvidenceID}}}
+	review["todo_id"] = todo.ID
+	unauthorized, _ := json.Marshal(review)
+	if _, err := service.runTool(ctx, "server", "other", "task_review", unauthorized); err == nil || len(store.rows) != 0 {
+		t.Fatal("unauthorized review created a decision")
+	}
+	if _, err := reviewErr(service, todo.ID, review); err != nil {
+		t.Fatal(err)
+	}
+	ask := service.todoAsks(ctx)[todo.ID]
+	if ask.VisualEvidence == nil || len(ask.VisualEvidence.Screenshots) != 1 {
+		t.Fatalf("missing decision evidence %+v", ask)
+	}
+	store.pending = db.DecisionImage{}
+	url := ask.VisualEvidence.Screenshots[0].ImageURL
+	get := func(role, url string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodGet, url, nil)
+		request.Header.Set(RoleHeader, role)
+		response := httptest.NewRecorder()
+		service.ServeHTTP(response, request)
+		return response
+	}
+	if url == "" || strings.Contains(url, root) {
+		t.Fatalf("unsafe image URL %q", url)
+	}
+	if response := get("full", url); response.Code != 200 || !bytes.Equal(response.Body.Bytes(), data) {
+		t.Fatalf("missing committed screenshot %d", response.Code)
+	}
+	if response := get("read", url); response.Code == 200 {
+		t.Fatal("unexpected read-only media access")
+	}
+	if response := get("answer", strings.Replace(url, todo.ID, "other", 1)); response.Code != 404 {
+		t.Fatalf("cross-task link returned %d", response.Code)
+	}
+	before := parkOwnerLedger(t, service, ledger, todo.ID)
+	for _, shot := range []map[string]string{
+		{"path": path}, {"path": bad, "img_key": "img_v3_0001_valid"}, {"path": escape, "preview_url": "https://example.com/a"},
+		{"path": outside}, {"evidence_id": "ev_other"},
+	} {
+		review["visual_evidence"] = map[string]any{"screenshots": []map[string]string{shot}}
+		if _, err := reviewErr(service, todo.ID, review); err == nil || strings.Contains(err.Error(), root) {
+			t.Fatalf("unsafe rejection %v", err)
+		}
+		if parkOwnerLedger(t, service, ledger, todo.ID) != before || get("full", url).Code != 200 {
+			t.Fatal("invalid image replaced the pending decision")
+		}
+	}
+	service.todos.mu.Lock()
+	service.todos.todos[todo.ID].Agents[0].SessionID = "another"
+	service.todos.mu.Unlock()
+	if response := get("full", url); response.Code != 404 || strings.Contains(response.Body.String(), root) {
+		t.Fatalf("stale link returned %d", response.Code)
+	}
+}
 
 // A to-do's pictures (#11084) use the existing image input ({id,mime,data}) and private media-read contract. The
 // response carries metadata and a manager-relative URL, never the bytes or a machine-local path in every list row.

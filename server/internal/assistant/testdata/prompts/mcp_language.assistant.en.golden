@@ -15,20 +15,23 @@
   },
   {
     "name": "ask_user",
-    "description": "Ask multiple-choice questions with explicit decision rights. Use decision_scope=internal for execution choices or recommendations: a designated supervisor is woken and answers as the assistant. Owner decisions require why_owner or owner_action. For a personal unlock, use owner_action=personal_unlock and let the owner act in their own app; never request a password or private key. Owners can also type an answer. Default wait=true holds this turn; a user message withdraws a waiting question, and a queued message can release the turn after two minutes. With wait=false, return at once, end the turn without guessing, and receive one later receipt with the answer, cancellation or expiry, including after restart. Questions wait up to two hours, or until deadline. An unanswered internal question authorizes nothing. Owner deadline defaults require reversible=true and recommend on every question; outward, spending, personal and irreversible actions never take a default.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "Ask multiple-choice questions. Owners may type answers. Use task_review for task acceptance. decision_scope=internal wakes the supervisor for execution choices or recommendations. An unanswered internal question authorizes nothing. Owner decisions require why_owner or owner_action. For personal unlocks use owner_action=personal_unlock in the owner's app. Never request passwords or private keys. Wait up to two hours or until deadline. A user message withdraws a waiting question. A queued message can release the turn after two minutes. Only reversible=true permits owner defaults. Outward, spending, personal and irreversible actions never default.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "required": [
         "questions"
       ],
       "properties": {
+        "todo_id": {
+          "type": "string"
+        },
         "decision_scope": {
           "type": "string",
           "enum": [
             "internal",
             "owner"
           ],
-          "description": "Internal execution questions go to a supervisor. Owner questions require why_owner or owner_action. Omitting all decision-right metadata is rejected."
+          "description": "Who decides"
         },
         "why_owner": {
           "type": "string",
@@ -39,7 +42,7 @@
             "visible_to_others",
             "irreversible"
           ],
-          "description": "Why this decision requires the owner; omit for internal execution questions"
+          "description": "Owner reason. Omit for internal."
         },
         "owner_action": {
           "type": "string",
@@ -50,19 +53,19 @@
             "experience_check",
             "spending"
           ],
-          "description": "An action only the owner can perform; never include credentials"
+          "description": "Owner only. No credentials."
         },
         "wait": {
           "type": "boolean",
-          "description": "default true: hold this turn until the user answers. false: put the card up and return at once; the answer arrives later as a new message in this conversation"
+          "description": "True holds the turn. False returns now. End without guessing. One later message gives the answer, cancellation or expiry even after restart."
         },
         "deadline": {
           "type": "string",
-          "description": "optional: until when the questions wait, a duration (\"30m\", \"4h\") or an RFC 3339 time, 1 minute to 30 days ahead; needs reversible and a recommend on every question"
+          "description": "Duration or RFC 3339, 1m–30d. Requires reversible and recommend for each question."
         },
         "reversible": {
           "type": "boolean",
-          "description": "with deadline: whether going ahead with the recommended options can be undone later. false for deleting, sending anything to other people, spending money or changing production: those are never taken by default"
+          "description": "False for deletion, sending to others, spending or production changes."
         },
         "questions": {
           "type": "array",
@@ -3350,7 +3353,7 @@
   },
   {
     "name": "task_review",
-    "description": "accepted closes after delivery_gate (default merged: park verified open PRs/issues). user_check keeps task and Agent open until owner Pass. Active-work closure: accepted+user_check makes Pass confirm; needs_user never releases it. Start may opt into idle-tab cleanup after accepted done unless user_check; report closed/skipped/pending, never close tabs. Replace stopped Agents with agent_start.\n\nFor accepted (outcome=done), list each done_when once in checks (met=true, nonblank evidence). Put extras in also_done. For uncovered scope or Closeout Missing/Waiting, use needs_user or deferred_scope + open linked follow_up_todo_id. Confirm findings via verdict=findings before acceptance (including user_check).\n\nGive accepted outcome/reason/link. Bare acceptance of read-only work needs a visible reply after the latest Agent turn or the result in reason/note in its original chat. Hub passes verification unless user_check. Reversible needs_user defaults to recommend at 24h/deadline; recheck at 24h. Clarify owner replies without repeating or acting irreversibly/externally.\n\nNon-main reviewers of another supervisor's task can only accept/cancel. Send gaps via agent_send. A leader's needs_user reaches main too. Cancel duplicates/unwanted tasks. Viewing alone permits untouched cancellation.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "accepted closes after delivery_gate (default merged). Park verified open PRs/issues. user_check keeps task and Agent open until owner Pass confirms active work. needs_user never releases it. Report opt-in idle cleanup (closed/skipped/pending) after accepted done unless user_check. Never close tabs. Replace stopped Agents with agent_start.\n\nFor accepted done, list each done_when once in checks (met=true, nonblank evidence). Extras go in also_done. For uncovered scope or Closeout Missing/Waiting, use needs_user or deferred_scope + open linked follow_up_todo_id. Confirm findings via verdict=findings before acceptance (including user_check).\n\nGive accepted outcome/reason/link. Bare read-only acceptance needs a visible reply after the last Agent turn or the result in reason/note in the original chat. Hub passes verification unless user_check. Reversible needs_user defaults to recommend at 24h/deadline. Recheck at 24h. Clarify owner replies without repetition or irreversible/external action.\n\nNon-main reviewers of others' tasks may only accept/cancel. Send gaps via agent_send. Leader needs_user also reaches main. Cancel duplicates/unwanted tasks. Viewers may cancel untouched tasks.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -3360,7 +3363,7 @@
       "properties": {
         "todo_id": {
           "type": "string",
-          "description": "task todo id (todo_…) from 督办 message or context snapshot"
+          "description": "ID from supervision or snapshot"
         },
         "verdict": {
           "type": "string",
@@ -3375,7 +3378,7 @@
         },
         "owner_cancel_decision_id": {
           "type": "string",
-          "description": "cancelled only: the owner's current answer (decision ID) on this investigation follow-up that cancels it; needs note, and you must supervise its source findings. Recorded as abandonment, never completion"
+          "description": "cancelled only. Owner's current cancellation ID. Supervise source findings and give note. Records abandonment."
         },
         "findings_review": {
           "type": "object",
@@ -3480,16 +3483,43 @@
         "headline": {
           "type": "string",
           "maxLength": 120,
-          "description": "Preferred needs_user question for the first screen. Put details in evidence_detail"
+          "description": "needs_user first-screen question"
         },
         "reason": {
           "type": "string",
-          "description": "one sentence in user's language: accepted (why; default note line 1), needs_user (legacy alias for headline; \u003e120 chars splits to collapsed panel), parked (req: wait cause + PR link)"
+          "description": "One sentence in user's language. accepted why (default note line 1), needs_user headline (120 + overflow), parked cause and PR link required"
         },
         "evidence_detail": {
           "type": "string",
           "maxLength": 2000,
-          "description": "Optional needs_user rationale, metrics or raw URLs (collapsed)"
+          "description": "Collapsed rationale, metrics or URLs"
+        },
+        "visual_evidence": {
+          "type": "object",
+          "description": "needs_user screenshots (label, caption, evidence_id/path+machine_id/img_key/preview_url), metrics (metric, before, after), links (label, url)",
+          "properties": {
+            "screenshots": {
+              "type": "array",
+              "maxItems": 4,
+              "items": {
+                "type": "object"
+              }
+            },
+            "metrics": {
+              "type": "array",
+              "maxItems": 8,
+              "items": {
+                "type": "object"
+              }
+            },
+            "links": {
+              "type": "array",
+              "maxItems": 4,
+              "items": {
+                "type": "object"
+              }
+            }
+          }
         },
         "waiting_on": {
           "type": "string",
@@ -3498,7 +3528,7 @@
             "external_event",
             "date"
           ],
-          "description": "Required when parked. Use needs_user for owner decisions"
+          "description": "Required for parked. Owner decisions use needs_user."
         },
         "until": {
           "type": "string",
@@ -3506,7 +3536,7 @@
         },
         "link": {
           "type": "string",
-          "description": "accepted/needs_user: direct PR/MR/doc URL; defaults to task PR/MR, note/checks URL, or chat"
+          "description": "PR/MR/doc URL (default task PR/MR, note/checks URL or chat)"
         },
         "recommend": {
           "type": "string",
@@ -3625,7 +3655,7 @@
         },
         "reversible": {
           "type": "boolean",
-          "description": "with deadline: whether recommend is undoable; false for delete/external/spend/prod (never auto-taken; required false for irreversible/visible_to_others)"
+          "description": "Undoable? Must be false (no auto-action) for delete/external/spend/prod, irreversible or visible_to_others."
         },
         "evidence": {
           "type": "object",
@@ -4045,6 +4075,33 @@
         },
         "delete_branch": {
           "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "defer_loading": true
+  },
+  {
+    "name": "todo_evidence_add",
+    "description": "Import a private image from the active task workspace or manager scratch. Requires review rights. Use evidence_id in task_review visual_evidence.screenshots for this task.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "todo_id",
+        "path"
+      ],
+      "properties": {
+        "todo_id": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "machine_id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
         }
       },
       "additionalProperties": false

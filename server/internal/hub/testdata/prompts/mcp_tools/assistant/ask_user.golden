@@ -1,19 +1,22 @@
 {
   "name": "ask_user",
-  "description": "Ask multiple-choice questions with explicit decision rights. Use decision_scope=internal for execution choices or recommendations: a designated supervisor is woken and answers as the assistant. Owner decisions require why_owner or owner_action. For a personal unlock, use owner_action=personal_unlock and let the owner act in their own app; never request a password or private key. Owners can also type an answer. Default wait=true holds this turn; a user message withdraws a waiting question, and a queued message can release the turn after two minutes. With wait=false, return at once, end the turn without guessing, and receive one later receipt with the answer, cancellation or expiry, including after restart. Questions wait up to two hours, or until deadline. An unanswered internal question authorizes nothing. Owner deadline defaults require reversible=true and recommend on every question; outward, spending, personal and irreversible actions never take a default.",
+  "description": "Ask multiple-choice questions. Owners may type answers. Use task_review for task acceptance. decision_scope=internal wakes the supervisor for execution choices or recommendations. An unanswered internal question authorizes nothing. Owner decisions require why_owner or owner_action. For personal unlocks use owner_action=personal_unlock in the owner's app. Never request passwords or private keys. Wait up to two hours or until deadline. A user message withdraws a waiting question. A queued message can release the turn after two minutes. Only reversible=true permits owner defaults. Outward, spending, personal and irreversible actions never default.",
   "input_schema": {
     "type": "object",
     "required": [
       "questions"
     ],
     "properties": {
+      "todo_id": {
+        "type": "string"
+      },
       "decision_scope": {
         "type": "string",
         "enum": [
           "internal",
           "owner"
         ],
-        "description": "Internal execution questions go to a supervisor. Owner questions require why_owner or owner_action. Omitting all decision-right metadata is rejected."
+        "description": "Who decides"
       },
       "why_owner": {
         "type": "string",
@@ -24,7 +27,7 @@
           "visible_to_others",
           "irreversible"
         ],
-        "description": "Why this decision requires the owner; omit for internal execution questions"
+        "description": "Owner reason. Omit for internal."
       },
       "owner_action": {
         "type": "string",
@@ -35,19 +38,19 @@
           "experience_check",
           "spending"
         ],
-        "description": "An action only the owner can perform; never include credentials"
+        "description": "Owner only. No credentials."
       },
       "wait": {
         "type": "boolean",
-        "description": "default true: hold this turn until the user answers. false: put the card up and return at once; the answer arrives later as a new message in this conversation"
+        "description": "True holds the turn. False returns now. End without guessing. One later message gives the answer, cancellation or expiry even after restart."
       },
       "deadline": {
         "type": "string",
-        "description": "optional: until when the questions wait, a duration (\"30m\", \"4h\") or an RFC 3339 time, 1 minute to 30 days ahead; needs reversible and a recommend on every question"
+        "description": "Duration or RFC 3339, 1m–30d. Requires reversible and recommend for each question."
       },
       "reversible": {
         "type": "boolean",
-        "description": "with deadline: whether going ahead with the recommended options can be undone later. false for deleting, sending anything to other people, spending money or changing production: those are never taken by default"
+        "description": "False for deletion, sending to others, spending or production changes."
       },
       "questions": {
         "type": "array",

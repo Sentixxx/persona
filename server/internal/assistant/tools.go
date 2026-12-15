@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
+	"github.com/nwverse/persona/server/internal/assistant/visualevidence"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/db"
@@ -48,7 +49,7 @@ var toolNames = []string{"resource_status", "ask_user", "ask_user_withdraw", "no
 	"conversations_list", "conversations_switch", "conversation_read", "conversation_rename", "conversation_archive", "conversation_unarchive",
 	"conversation_tags_set",
 	"conversation_new", "conversation_send", "task_plan", "task_plan_withdraw", "task_review", "task_scope", "task_decided", "task_start_screen", "task_start_keys", "task_retry",
-	"todo_workspace", "todo_repositories_get", "todo_repositories_set", "todo_repository_links_set", "todo_repository_links_add", "todo_list", "todo_get", "todo_create", "todo_update", "todo_complete", "todo_reopen", "todo_delete", "concern_report",
+	"todo_workspace", "todo_evidence_add", "todo_repositories_get", "todo_repositories_set", "todo_repository_links_set", "todo_repository_links_add", "todo_list", "todo_get", "todo_create", "todo_update", "todo_complete", "todo_reopen", "todo_delete", "concern_report",
 	"direction_name", "leader_progress", "decision_record", "decisions_query", "rulebook_read"}
 
 // Tools are the assistant's tools (assistant.tools).
@@ -88,27 +89,33 @@ func (s *Service) tool(ctx context.Context, call ToolCall) proto.ToolResult {
 		return proto.TextResult(err.Error(), true)
 	}
 	call.Name = compat.MCPToolIdentity(call.Name)
-	if err := s.projectToolRefusal(ctx, call.MachineID, call.SessionID, call.Name); err != nil {
-		return proto.TextResult(i18n.Localize(err, s.lang(ctx)), true)
-	}
-	if err := s.toolVisibilityRefusal(ctx, call.MachineID, call.SessionID, call.Name); err != nil {
-		return proto.TextResult(i18n.Localize(err, s.lang(ctx)), true)
-	}
-	if err := s.guardRefusal(ctx, call.MachineID, call.SessionID, call.Name); err != nil {
-		return proto.TextResult(err.Error(), true)
-	}
-	if res, refused := s.inboxModelRefusal(ctx, call.MachineID, call.SessionID, "", call.Name); refused {
-		return res
-	}
 	args := call.Arguments
 	if len(args) == 0 {
 		args = json.RawMessage(`{}`)
 	}
-	if res, refused := s.inboxVisibilityToolRefusal(ctx, call.MachineID, call.SessionID, "", call.Name, args); refused {
-		return res
+	checks := []string{call.Name}
+	if call.Name == "todo_evidence_add" {
+		checks = append(checks, "task_review")
 	}
-	if res, refused := s.meetingRefuses(ctx, call.MachineID, call.SessionID, call.Name, true); refused {
-		return res // a meeting's batch started this turn: only reading tools (meeting_turns.go)
+	for _, name := range checks {
+		if err := s.projectToolRefusal(ctx, call.MachineID, call.SessionID, name); err != nil {
+			return proto.TextResult(i18n.Localize(err, s.lang(ctx)), true)
+		}
+		if err := s.toolVisibilityRefusal(ctx, call.MachineID, call.SessionID, name); err != nil {
+			return proto.TextResult(i18n.Localize(err, s.lang(ctx)), true)
+		}
+		if err := s.guardRefusal(ctx, call.MachineID, call.SessionID, name); err != nil {
+			return proto.TextResult(err.Error(), true)
+		}
+		if res, refused := s.inboxModelRefusal(ctx, call.MachineID, call.SessionID, "", name); refused {
+			return res
+		}
+		if res, refused := s.inboxVisibilityToolRefusal(ctx, call.MachineID, call.SessionID, "", name, args); refused {
+			return res
+		}
+		if res, refused := s.meetingRefuses(ctx, call.MachineID, call.SessionID, name, true); refused {
+			return res // a meeting's batch started this turn: only reading tools (meeting_turns.go)
+		}
 	}
 	switch call.Name {
 	case "resource_status", "resource_acquire", "resource_get", "resource_renew", "resource_release", "resource_cancel":
@@ -249,6 +256,8 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			}
 		}
 		return res, err
+	case "todo_evidence_add":
+		return toolTodoEvidenceAdd(ctx, s, self, args)
 	case "todo_workspace":
 		return s.toolTodoWorkspace(ctx, machine, self, args)
 	case "todo_repository_links_add":
@@ -1676,6 +1685,16 @@ func (s *Service) toolAskUser(ctx context.Context, machine, sessionID string, ar
 	}
 	if a.DecisionScope == "internal" && (a.WhyOwner != "" || a.OwnerAction != "") {
 		return "", errors.New("an owner reason or personal action cannot be labelled internal")
+	}
+	if id := visualevidence.AskUserTodoID(args); id != "" && s.ensureTodosLoaded(ctx) == nil {
+		if task, ok := (taskMedia{s, id}).reviewable(ctx, sessionID); ok {
+			hasEvidence := task.Supervision != nil && slices.ContainsFunc(task.Supervision.Reviews, func(review TaskReview) bool {
+				return review.VisualEvidence != nil && len(review.VisualEvidence.Screenshots) > 0
+			})
+			if skeleton := visualevidence.AskUserRedirect(args, hasEvidence); skeleton != "" {
+				return "", errors.New(skeleton)
+			}
+		}
 	}
 	if a.DecisionScope == "internal" && s.justMeNow(machine, sessionID) {
 		return "", errors.New("cannot route an internal ask_user during a private (Just me) turn: decide execution details yourself or supply why_owner/owner_action for an owner decision")

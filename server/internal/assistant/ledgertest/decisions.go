@@ -2,7 +2,10 @@
 package ledgertest
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -14,6 +17,31 @@ import (
 )
 
 const cardDecisionDefaultTTL = 14 * 24 * time.Hour
+
+func DecisionImageFiles(t *testing.T, root, encoded string) (path, bad, outside, escape string, data []byte) {
+	t.Helper()
+	path = filepath.Join(root, "private.png")
+	data, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	bad = filepath.Join(root, "bad.png")
+	if err := os.WriteFile(bad, []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	escape = filepath.Join(root, "escape.png")
+	outside = filepath.Join(t.TempDir(), "outside.png")
+	if err := os.WriteFile(outside, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, escape); err != nil {
+		t.Fatal(err)
+	}
+	return
+}
 
 func PersistedCard(t *testing.T, todoID string, createdAt time.Time, record func(proto.Interaction, proto.Resolution) error, load func() (proto.AssistantEntriesResult, error)) {
 	t.Helper()
