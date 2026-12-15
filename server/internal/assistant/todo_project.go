@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/kb"
 )
@@ -15,12 +16,22 @@ import (
 // outcomes (ownProject follows the merge); stored project fields keep the old slug until it is set again.
 // Effective project placement is a separate read projection from the tree and never rewrites this attachment.
 
-// todoProject is the slug of the live knowledge-base project name names (its slug, name or an alias); "" for "". An
-// error when the knowledge base can't be read or has no such project.
+// todoProject is the canonical project ID of a live Persona project (by ID, name, or master direction ID)
+// or the slug of a live knowledge-base project (by slug, name, or alias); "" for "".
 func (s *Service) todoProject(ctx context.Context, name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return "", nil
+	}
+	if list, err := s.projectStore().ListProjects(ctx); err == nil {
+		for _, p := range list {
+			if projects.RetiredProject(p) {
+				continue
+			}
+			if string(p.ID) == name || p.MasterDirectionID.String() == name || strings.EqualFold(strings.TrimSpace(p.Name), name) {
+				return string(p.ID), nil
+			}
+		}
 	}
 	e, err := s.knowledge.Get(ctx)
 	if err != nil {
@@ -63,7 +74,7 @@ func (s *Service) setCreatedDirection(ctx context.Context, row *db.TodoRow) {
 	row.DirectionID = strings.TrimSpace(row.DirectionID)
 	if row.DirectionID == "" && !row.DirectionStored {
 		if s.isLeader(ctx, row.Origin) {
-			row.DirectionID = row.Origin
+			row.DirectionID = s.supervisorID(row.Origin)
 		} else if parent, ok := s.todoNow(row.PartOf); ok {
 			row.DirectionID = parent.DirectionID
 		}

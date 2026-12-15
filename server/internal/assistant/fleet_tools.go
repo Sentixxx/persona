@@ -227,6 +227,7 @@ func (s *Service) sessionMCPToolsVisible(ctx context.Context, machine, session s
 		if assistant {
 			tools = append(tools, s.healthTools(ctx, machine, session)...)
 			tools = append(tools, s.externalSourceTools(ctx, machine, session)...)
+			tools = append(tools, s.projectTools(ctx, machine, session)...)
 			tools = exttools.FilterMainSpace(s.guardTools(ctx, machine, session, tools), s.ext, s.agentCallerSpace(ctx, machine, session))
 			tools = append(tools, s.spaceTools(ctx, machine, session)...) // space_state_update (track_space_md.go)
 		}
@@ -317,6 +318,12 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 		return res
 	}
 	if isExternalSourceTool(name) {
+		if !assistant {
+			return proto.TextResult("unknown tool "+name, true)
+		}
+		return s.Tool(ctx, ToolCall{Name: name, Arguments: args, MachineID: machine, SessionID: session})
+	}
+	if isProjectTool(name) {
 		if !assistant {
 			return proto.TextResult("unknown tool "+name, true)
 		}

@@ -497,7 +497,10 @@ func (s *Service) toolTodoCreate(ctx context.Context, machine, self string, args
 		}
 		leader = s.isLeader(ctx, self)
 		piece = !leader && row.PartOf != "" && self != "" && s.workerRefusal(ctx, machine, self) == nil
-		if leader || piece {
+		if leader {
+			leadID := s.supervisorID(self)
+			row.Origin, row.Quiet = leadID, s.quietTask(ctx, leadID)
+		} else if piece {
 			row.Origin, row.Quiet = self, s.quietTask(ctx, self)
 		}
 	}
@@ -832,7 +835,7 @@ func todoCompleteCrossSession(t Todo, self string) bool {
 // linked Agent. Plain to-dos and same-session to-dos with no active Agents complete directly
 // (health-space outbound confirmation still runs via confirmOutbound).
 func (s *Service) todoCompleteNeedsConfirm(ctx context.Context, t Todo, self string) bool {
-	if todoCompleteCrossSession(t, self) {
+	if todoCompleteCrossSession(s.supervisorTask(t), s.supervisorID(self)) {
 		return true
 	}
 	if s.settings(ctx).todosV2On() && externalRunActive(t.ExternalRun) {

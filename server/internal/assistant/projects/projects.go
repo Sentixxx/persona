@@ -3,9 +3,11 @@ package projects
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"path"
 	"strconv"
@@ -181,6 +183,172 @@ func (c *Component) writeProject(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusCreated)
 	}
 	apierr.WriteJSON(w, c.projectManagerRecord(r.Context(), p))
+}
+
+func (c *Component) createProjectPipeline(ctx context.Context, in assistantwire.ProjectRecord) (assistantwire.ProjectRecord, error) {
+	if err := c.initializeProjectTree(ctx); err != nil {
+		return assistantwire.ProjectRecord{}, err
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	if in.Name == "" {
+		return assistantwire.ProjectRecord{}, i18n.Err("project.invalid_name")
+	}
+	if strings.TrimSpace(string(in.ID)) == "" {
+		id, err := c.deriveProjectID(ctx, in.Name)
+		if err != nil {
+			return assistantwire.ProjectRecord{}, err
+		}
+		in.ID = assistantwire.ProjectID(id)
+	} else {
+		in.ID = assistantwire.ProjectID(strings.TrimSpace(string(in.ID)))
+	}
+	in.Status = cmp.Or(strings.TrimSpace(in.Status), "active")
+	in.Revision = 1
+	now := time.Now().UTC()
+	in.CreatedAt = now
+	in.UpdatedAt = now
+	inManagerSettings := in.ManagerSettings
+	inEscalationTargets := in.EscalationTargets
+
+	p, err := projectadapt.NormalizeProject(in)
+	if err != nil {
+		return assistantwire.ProjectRecord{}, i18n.Err(err.Error())
+	}
+	p.ManagerSettings, err = normalizeLeaderSettings(inManagerSettings)
+	if err != nil {
+		return assistantwire.ProjectRecord{}, err
+	}
+	carryLegacyLeaderSettings(p.ManagerSettings, nil)
+	if inEscalationTargets != nil {
+		p.EscalationTargets, err = cleanTargetIDList(inEscalationTargets, p.MasterDirectionID.String())
+		if err != nil {
+			return assistantwire.ProjectRecord{}, i18n.Err("project.invalid_escalation_targets")
+		}
+	}
+	p, err = c.createProjectWithManager(ctx, p)
+	if err != nil {
+		return assistantwire.ProjectRecord{}, err
+	}
+	if retiredProject(p) {
+		c.retireProjectManager(context.WithoutCancel(ctx), p)
+	} else {
+		c.syncProjectRoles(ctx, p)
+	}
+	c.queueProjectSort(nil, true, true)
+	c.broadcastTreeChanged(ctx)
+	if p.Status == "active" {
+		c.startNewProjectManager(p)
+	}
+	return c.projectManagerRecord(ctx, p), nil
+}
+
+func (c *Component) updateProjectPipeline(ctx context.Context, in assistantwire.ProjectRecord) (assistantwire.ProjectRecord, error) {
+	if err := c.initializeProjectTree(ctx); err != nil {
+		return assistantwire.ProjectRecord{}, err
+	}
+	in.ID = assistantwire.ProjectID(strings.TrimSpace(string(in.ID)))
+	if err := projectadapt.ValidateProjectID(string(in.ID)); err != nil {
+		return assistantwire.ProjectRecord{}, i18n.Err(err.Error())
+	}
+	store := c.projectStore()
+	previous, err := store.GetProject(ctx, in.ID)
+	if err != nil {
+		return assistantwire.ProjectRecord{}, err
+	}
+	in.Status = cmp.Or(strings.TrimSpace(in.Status), previous.Status, "active")
+	if in.Revision == 0 {
+		in.Revision = previous.Revision
+	}
+	if in.MasterDirectionID == "" {
+		in.MasterDirectionID = previous.MasterDirectionID
+	}
+	in.CreatedAt = cmp.Or(previous.CreatedAt, time.Now().UTC())
+	in.UpdatedAt = time.Now().UTC()
+	inManagerSettings := in.ManagerSettings
+	inEscalationTargets := in.EscalationTargets
+
+	p, err := projectadapt.NormalizeProject(in)
+	if err != nil {
+		return assistantwire.ProjectRecord{}, i18n.Err(err.Error())
+	}
+	p.ManagerSettings, err = normalizeLeaderSettings(inManagerSettings)
+	if err != nil {
+		return assistantwire.ProjectRecord{}, err
+	}
+	p.EscalationTargets, p.ReportTo = previous.EscalationTargets, previous.ReportTo
+	carryLegacyLeaderSettings(p.ManagerSettings, previous.ManagerSettings)
+	if inEscalationTargets != nil {
+		p.EscalationTargets, err = cleanTargetIDList(inEscalationTargets, previous.MasterDirectionID.String())
+		if err != nil {
+			return assistantwire.ProjectRecord{}, i18n.Err("project.invalid_escalation_targets")
+		}
+	}
+	p, err = store.UpdateProject(ctx, p)
+	if err != nil {
+		return assistantwire.ProjectRecord{}, err
+	}
+	if retiredProject(p) {
+		c.retireProjectManager(context.WithoutCancel(ctx), p)
+	} else {
+		c.syncProjectRoles(ctx, p)
+		c.nameProjectManager(ctx, p)
+	}
+	c.queueProjectSort(nil, true, true)
+	c.broadcastTreeChanged(ctx)
+	return c.projectManagerRecord(ctx, p), nil
+}
+
+func (c *Component) deriveProjectID(ctx context.Context, name string) (string, error) {
+	existing, err := c.projectStore().ListProjects(ctx)
+	if err != nil {
+		return "", err
+	}
+	reserved := make(map[string]bool, len(existing))
+	for _, p := range existing {
+		reserved[string(p.ID)] = true
+	}
+	base := slugifyProjectID(name)
+	if projectadapt.ValidateProjectID(base) != nil {
+		sum := sha256.Sum256([]byte(strings.TrimSpace(name)))
+		base = fmt.Sprintf("project-%x", sum[:6])
+	}
+	candidate := base
+	for i := 2; reserved[candidate]; i++ {
+		suffix := fmt.Sprintf("-%d", i)
+		prefix := base
+		if len(prefix)+len(suffix) > 128 {
+			prefix = strings.TrimRight(prefix[:128-len(suffix)], "-_")
+		}
+		candidate = prefix + suffix
+	}
+	return candidate, nil
+}
+
+func slugifyProjectID(name string) string {
+	var b strings.Builder
+	prevDash := false
+	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			b.WriteRune(r)
+			prevDash = false
+		case r == '-' || r == '_':
+			if b.Len() > 0 && !prevDash {
+				b.WriteRune(r)
+				prevDash = true
+			}
+		default:
+			if b.Len() > 0 && !prevDash {
+				b.WriteByte('-')
+				prevDash = true
+			}
+		}
+	}
+	out := strings.Trim(b.String(), "-_")
+	if len(out) > 128 {
+		out = strings.TrimRight(out[:128], "-_")
+	}
+	return out
 }
 
 func (c *Component) archiveProject(w http.ResponseWriter, r *http.Request) {

@@ -60,6 +60,34 @@ func (c *Component) CreateProjectWithManager(ctx context.Context, p assistantwir
 	return c.createProjectWithManager(ctx, p)
 }
 
+// ListProjects returns all projects enriched with live manager runtime status.
+func (c *Component) ListProjects(ctx context.Context) ([]assistantwire.ProjectRecord, error) {
+	if err := c.initializeProjectTree(ctx); err != nil {
+		return nil, err
+	}
+	list, err := c.projectStore().ListProjects(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if list == nil {
+		return []assistantwire.ProjectRecord{}, nil
+	}
+	for i := range list {
+		list[i] = c.projectManagerRecord(ctx, list[i])
+	}
+	return list, nil
+}
+
+// CreateProject validates, creates, registers, syncs roles, queues sorting, broadcasts, and starts a new project's manager.
+func (c *Component) CreateProject(ctx context.Context, p assistantwire.ProjectRecord) (assistantwire.ProjectRecord, error) {
+	return c.createProjectPipeline(ctx, p)
+}
+
+// UpdateProject validates, updates, syncs roles/name, queues sorting, and broadcasts changes for an existing project.
+func (c *Component) UpdateProject(ctx context.Context, p assistantwire.ProjectRecord) (assistantwire.ProjectRecord, error) {
+	return c.updateProjectPipeline(ctx, p)
+}
+
 // NewSessionRoutingSnapshot builds a snapshot of routing config, leaders, filings, origins, and triage state.
 func (c *Component) NewSessionRoutingSnapshot(ctx context.Context) *SessionRoutingSnapshot {
 	return c.newSessionRoutingSnapshot(ctx)

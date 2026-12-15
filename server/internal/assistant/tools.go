@@ -124,6 +124,8 @@ func (s *Service) tool(ctx context.Context, call ToolCall) proto.ToolResult {
 		return s.toolPersonaSettings(ctx, call, args) // settings_tool.go
 	case externalSourcesReadTool, externalSourcesWriteTool:
 		return s.toolExternalSources(ctx, call, args)
+	case projectListTool, projectCreateTool, projectUpdateTool:
+		return s.toolProject(ctx, call, args)
 	case "task_plan", "agent_start", "conversation_new":
 		if err := s.requireUngovernedSession(ctx, call.MachineID, call.SessionID, sessiontree.ReferenceSpawnDescendant); err != nil {
 			return proto.TextResult(err.Error(), true)

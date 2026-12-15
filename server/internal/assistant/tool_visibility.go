@@ -232,8 +232,9 @@ func (s *Service) toolVisibilityRole(ctx context.Context, machine, session strin
 	case cfg.BackgroundSupervisor == session && sameMachine(cmp.Or(cfg.BackgroundSupervisorMachineID, cfg.MachineID)),
 		s.isBackgroundCallerOn(ctx, machine, session):
 		return assistantwire.ToolRoleBackground, true
-	case slices.Contains(cfg.Leaders, session):
-		direction, _, loaded := s.directionSnapshot(ctx, session)
+	case s.leaderDirectionID(ctx, cfg, session) != "":
+		leadID := s.leaderDirectionID(ctx, cfg, session)
+		direction, _, loaded := s.directionSnapshot(ctx, leadID)
 		if !loaded {
 			return "", false
 		}

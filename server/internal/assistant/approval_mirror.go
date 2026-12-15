@@ -21,7 +21,7 @@ var defaultApprovalMirrorTools = []string{
 	"Write", "Edit", "MultiEdit", "NotebookEdit",
 	"agent_archive", "agent_autoname", "agent_interrupt", "agent_modes", "agent_send", "agent_start", "agent_supervise",
 	"cancel_followup", "conversation_new", "conversation_send", "direction_name", "kb_update", "mail_send", "notify_user",
-	"persona_settings", "repository_add", "schedule_followup", "schedule_routine", "skill_import", "supervision_finish",
+	"persona_settings", "project_create", "project_update", "repository_add", "schedule_followup", "schedule_routine", "skill_import", "supervision_finish",
 	"task_plan", "task_review", "task_scope", "todo_complete", "todo_create", "todo_delete", "todo_reopen", "todo_update",
 }
 
@@ -39,6 +39,7 @@ var defaultApprovalMirrorReadTools = map[string]bool{
 var approvalMirrorAssistantReadTools = map[string]bool{
 	"a2a_get": true, "a2a_read": true, "a2a_sessions": true,
 	"mail_accounts": true, "mail_read": true, "mail_search": true,
+	"project_list": true,
 	"resource_get": true, "resource_status": true, "todo_decisions": true,
 }
 

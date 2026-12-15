@@ -17,7 +17,7 @@ func TestToolSchemasHaveNoTopLevelCombinators(t *testing.T) {
 		t.Fatal("no tools to check")
 	}
 	seen := map[string]bool{}
-	for _, name := range slices.Concat(toolNames, agentToolNames, agentKnowledgeToolNames, taskKernelToolNames) {
+	for _, name := range slices.Concat(toolNames, agentToolNames, agentKnowledgeToolNames, taskKernelToolNames, projectToolNames) {
 		if seen[name] {
 			continue
 		}
