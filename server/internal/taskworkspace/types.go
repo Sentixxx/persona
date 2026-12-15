@@ -125,6 +125,8 @@ type Launch struct {
 	TaskDispatch      bool   `json:"task_dispatch,omitempty"`
 }
 type Record struct {
+	// IdleChecked acknowledges the strict inspection request on this reply only.
+	IdleChecked         bool                 `json:"idle_checked,omitempty"`
 	Launch              *Launch              `json:"launch,omitempty"`
 	SchemaVersion       int                  `json:"schema_version"`
 	WorkspaceID         string               `json:"workspace_id"`
@@ -141,6 +143,8 @@ type Record struct {
 	Uses                []string             `json:"uses"`
 }
 type Request struct {
+	// CheckIdle requests a fresh ownership check on inspect. Older nodes omit IdleChecked.
+	CheckIdle           bool                 `json:"check_idle,omitempty"`
 	WorkspaceID         string               `json:"workspace_id"`
 	OperationID         string               `json:"operation_id"`
 	PreviousOperationID string               `json:"previous_operation_id,omitempty"`

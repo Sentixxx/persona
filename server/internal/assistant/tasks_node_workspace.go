@@ -56,14 +56,29 @@ func (s *Service) enginePathAllowed(ctx context.Context, t *PlanTask) bool {
 // Preview a new dispatch without allocating a path. Only a negative capability
 // answer permits the engine path. A failed lookup can be retried on the same node.
 func (s *Service) previewDispatchedWorkspace(ctx context.Context, t *PlanTask, resolved *TaskWorkspaceResolved) (bool, error) {
+	var sourceHead *taskworkspace.Record
+	if id := firstNonEmpty(t.Continues, t.ReuseTodo); id != "" {
+		if st, ok := s.store().(taskWorkspaceStore); ok {
+			head, err := st.TaskWorkspace(ctx, id, "")
+			if err != nil {
+				return false, err
+			}
+			if head != nil && head.Plan.Source.MachineID != t.Machine && head.State != "removed" {
+				sourceHead = head
+			}
+		}
+	}
 	support, err := s.backendWorkspaceCapabilities(ctx, t.Machine, "", t.Cwd)
 	if err != nil {
-		if capabilityUnsupported(err) {
+		if sourceHead == nil && capabilityUnsupported(err) {
 			return false, nil
 		}
 		return false, err
 	}
 	if !nodePreparesTaskWorkspaces(support) {
+		if sourceHead != nil {
+			return false, taskworkspace.Failure("unsupported", "capability", "", "", t.Cwd)
+		}
 		return false, nil
 	}
 	naming, ok := s.store().(workspaceNamingStore)
@@ -115,6 +130,9 @@ func (s *Service) previewDispatchedWorkspace(ctx context.Context, t *PlanTask, r
 			return false, taskworkspace.Failure(string(local.Error), "source", "", "", t.Cwd)
 		}
 		if local.ExistingPath != "" {
+			if sourceHead != nil {
+				return false, taskworkspace.Failure("resource_conflict", "plan", "", "", local.ExistingPath)
+			}
 			if t.Workspace.Branch == "" || !proto.NodeAbs(local.ExistingPath) {
 				return false, taskworkspace.Failure("result_mismatch", "plan", "", "", local.ExistingPath)
 			}
@@ -130,6 +148,9 @@ func (s *Service) previewDispatchedWorkspace(ctx context.Context, t *PlanTask, r
 				return false, taskworkspace.Failure("source_unavailable", "source", "", "", t.Cwd)
 			}
 			if !support.EmptyRepositories {
+				if sourceHead != nil {
+					return false, taskworkspace.Failure("unsupported", "capability", "", "", t.Cwd)
+				}
 				return false, nil
 			}
 			source.Repositories, err = repository.Snapshot(source.Manager, id, set.Revision, nil, nil)
@@ -236,9 +257,12 @@ func (s *Service) admitDispatchedWorkspace(ctx context.Context, t *PlanTask) err
 	if err != nil {
 		return err
 	}
+	if head != nil && head.OperationID != op && head.Plan.Source.MachineID != t.Machine &&
+		(t.Continues != "" || t.ReuseTodo != "") && (head.State == "ready" || head.State == "cancelled" || head.State == "failed") {
+		return s.replaceCrossHostDispatch(ctx, st, t, op, head)
+	}
 	if head != nil && (head.State == "failed" && head.Error != nil && head.Error.Code == "workspace_drift" ||
-		t.Continues != "" && head.OperationID != op && (head.State == "ready" || head.State == "cancelled" ||
-			head.State == "failed" && head.Plan.Source.MachineID != t.Machine)) {
+		t.Continues != "" && head.OperationID != op && (head.State == "ready" || head.State == "cancelled")) {
 		if replaced, err := s.replaceDriftedDispatch(ctx, st, t, op, head); replaced || err != nil {
 			return err
 		}
@@ -260,41 +284,9 @@ func (s *Service) admitDispatchedWorkspace(ctx context.Context, t *PlanTask) err
 	return err
 }
 
-// replaceDriftedDispatch preserves the old checkout. On the same Node, the Node
-// must attest drift, or a clean continuation, and release every old launch
-// before replacement. Across Nodes, an explicit continuation may retire a
-// non-cleaning old head once every old launch has been released, then prepare
-// the new Node's saved plan directly. Live or unverified launches remain protected.
 func (s *Service) replaceDriftedDispatch(ctx context.Context, st taskWorkspaceStore, t *PlanTask, op string, old *taskworkspace.Record) (bool, error) {
-	if old.Plan.Source.Manager != s.managerIdentity() {
+	if old.Plan.Source.Manager != s.managerIdentity() || old.Plan.Source.MachineID != t.Machine {
 		return false, nil
-	}
-	if old.Plan.Source.MachineID != t.Machine {
-		if t.Continues == "" || old.OperationID == op || old.Cleanup != nil ||
-			old.State != "ready" && old.State != "cancelled" && old.State != "failed" {
-			return false, nil
-		}
-		if len(old.Uses) > 0 {
-			if err := s.releaseStoppedBackendUses(ctx, old, ""); err != nil {
-				return false, err
-			}
-			var err error
-			old, err = st.TaskWorkspace(ctx, t.TodoID, old.OperationID)
-			if err != nil {
-				return false, err
-			}
-			if old == nil {
-				return false, taskworkspace.Failure("not_found", "prepare", op, "", "")
-			}
-		}
-		r, err := s.prepareBackendWorkspace(ctx, t.TodoID, op, old)
-		if err != nil {
-			return false, err
-		}
-		if r.Error != nil {
-			return false, r.Error
-		}
-		return true, s.admitPreparedTaskWorkspace(ctx, t, op)
 	}
 	view, err := s.InspectBackendWorkspace(ctx, t.TodoID, old.OperationID)
 	if err != nil {
@@ -378,4 +370,76 @@ func (s *Service) replaceDriftedDispatch(ctx context.Context, st taskWorkspaceSt
 		return false, r.Error
 	}
 	return true, s.admitPreparedTaskWorkspace(ctx, t, replacement)
+}
+
+func (s *Service) replaceCrossHostDispatch(ctx context.Context, st taskWorkspaceStore, t *PlanTask, op string, old *taskworkspace.Record) error {
+	if old.Plan.Source.Manager != s.managerIdentity() || old.Cleanup != nil {
+		return taskworkspace.Failure("operation_conflict", "prepare", old.OperationID, "", old.Plan.RootPath)
+	}
+	observed, err := s.inspectCrossHostWorkspace(ctx, old)
+	if err != nil {
+		return err
+	}
+	if len(old.Uses) != 0 {
+		if err := s.releaseStoppedBackendUses(ctx, old, ""); err != nil {
+			return err
+		}
+		old, err = st.TaskWorkspace(ctx, t.TodoID, old.OperationID)
+		if err != nil {
+			return err
+		}
+		if old == nil {
+			return taskworkspace.Failure("not_found", "prepare", op, "", "")
+		}
+		// Capture the manager revision before resampling the node. A new claim
+		// during inspection must make BeginTaskWorkspace reject the replacement.
+		observed, err = s.inspectCrossHostWorkspace(ctx, old)
+		if err != nil {
+			return err
+		}
+	}
+	if len(old.Uses) != 0 || len(observed.Uses) != 0 || observed.Launch != nil {
+		return taskworkspace.Failure("worktree_in_use", "prepare", old.OperationID, "", old.Plan.RootPath)
+	}
+	r, err := s.prepareBackendWorkspace(ctx, t.TodoID, op, old)
+	if err != nil {
+		return err
+	}
+	if r.Error != nil {
+		return r.Error
+	}
+	return s.admitPreparedTaskWorkspace(ctx, t, op)
+}
+
+func (s *Service) inspectCrossHostWorkspace(ctx context.Context, old *taskworkspace.Record) (taskworkspace.Record, error) {
+	req := old.Request()
+	req.CheckIdle = true
+	observed, err := s.backendWorkspaceCall(ctx, "inspect", req)
+	if err != nil {
+		return observed, err
+	}
+	if observed.Error != nil {
+		return observed, observed.Error
+	}
+	if !observed.IdleChecked || observed.OperationID != old.OperationID || observed.NodeOperationID != old.OperationID ||
+		observed.WorkspaceID != old.WorkspaceID || observed.InputDigest != old.InputDigest || observed.Plan.Digest != old.Plan.Digest ||
+		observed.Cleanup != nil || (observed.State != "ready" && observed.State != "cancelled" && observed.State != "failed") {
+		return observed, taskworkspace.Failure("operation_unknown", "inspect", old.OperationID, "", old.Plan.RootPath)
+	}
+	// Require a complete checkout even when it has already been cancelled.
+	check := observed
+	check.Plan = old.Plan
+	check.State = "ready"
+	if err := taskworkspace.ValidateReady(check); err != nil {
+		return observed, err
+	}
+	for _, repo := range observed.Repositories {
+		if repo.Error != nil {
+			return observed, repo.Error
+		}
+		if repo.Dirty {
+			return observed, taskworkspace.Failure("worktree_dirty", "inspect", old.OperationID, repo.RepoID, repo.Path)
+		}
+	}
+	return observed, nil
 }

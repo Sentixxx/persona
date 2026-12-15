@@ -579,11 +579,18 @@ func TestNodeDispatchedWorkspaceCrossMachineContinuation(t *testing.T) {
 		oldLive    bool
 		failed     bool
 		oldOffline bool
+		refusal    string
 	}{
 		{name: "ready_stopped_launch_moves_to_other_machine"},
 		{name: "ready_live_launch_blocks_cross_machine_move", oldLive: true},
 		{name: "failed_head_moves_to_other_machine", failed: true},
 		{name: "offline_old_machine_empty_uses_moves_to_other_machine", oldOffline: true},
+		{name: "older node", refusal: "operation_unknown"},
+		{name: "unreachable node", refusal: "operation_unknown"},
+		{name: "dirty checkout", refusal: "worktree_dirty"},
+		{name: "missing checkout", refusal: "workspace_drift"},
+		{name: "unconfirmed launch", refusal: "worktree_in_use"},
+		{name: "concurrent claim", refusal: "operation_conflict"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := newContainerWorkspaceMemStore()
@@ -647,6 +654,9 @@ func TestNodeDispatchedWorkspaceCrossMachineContinuation(t *testing.T) {
 				}
 				h.mu.Lock()
 				h.physical[op].Launch = &taskworkspace.Launch{UseID: oldUse, SessionID: "previous-agent", TaskDispatch: true}
+				if tc.name == "unconfirmed launch" {
+					h.physical[op].Launch.SessionID = ""
+				}
 				h.mu.Unlock()
 				release := h.f.nodes["task.workspace.release"]
 				h.f.nodes["task.workspace.release"] = func(machine string, raw json.RawMessage) (any, error) {
@@ -657,6 +667,37 @@ func TestNodeDispatchedWorkspaceCrossMachineContinuation(t *testing.T) {
 					}
 					return release(machine, raw)
 				}
+			}
+			inspect := h.f.nodes["task.workspace.inspect"]
+			h.f.nodes["task.workspace.inspect"] = func(machine string, raw json.RawMessage) (any, error) {
+				var request taskworkspace.Request
+				if err := json.Unmarshal(raw, &request); err != nil {
+					return nil, err
+				}
+				answer, err := inspect(machine, raw)
+				if err != nil || request.OperationID != op || !request.CheckIdle {
+					return answer, err
+				}
+				if machine != "box" {
+					t.Errorf("source inspection sent to %q", machine)
+				}
+				observed := answer.(taskworkspace.Record)
+				observed.IdleChecked = tc.name != "older node"
+				switch tc.name {
+				case "unreachable node":
+					return nil, errors.New("source disconnected")
+				case "dirty checkout":
+					observed.Repositories[0].Dirty = true
+				case "missing checkout":
+					observed.Error = taskworkspace.Failure("workspace_drift", "inspect", op, "", "")
+				case "concurrent claim":
+					if observed.Launch == nil {
+						if _, err := st.MutateTaskWorkspace(ctx, todo.ID, op, 0, "acquire", "launch_concurrent"); err != nil {
+							t.Errorf("reserve concurrent use: %v", err)
+						}
+					}
+				}
+				return observed, nil
 			}
 			if err := h.s.failTodo(ctx, todo.ID, "previous machine failed"); err != nil {
 				t.Fatal(err)
@@ -679,6 +720,9 @@ func TestNodeDispatchedWorkspaceCrossMachineContinuation(t *testing.T) {
 				if !ok {
 					return false
 				}
+				if tc.refusal != "" {
+					return strings.Contains(cur.StartError, tc.refusal)
+				}
 				return len(cur.Agents) == 1 || tc.oldLive && strings.Contains(cur.StartError, "worktree_in_use")
 			})
 
@@ -689,6 +733,14 @@ func TestNodeDispatchedWorkspaceCrossMachineContinuation(t *testing.T) {
 			prior, err := st.TaskWorkspace(ctx, todo.ID, op)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tc.refusal != "" {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				if head.OperationID != op || len(prior.Uses) != 1 || h.prepareCalls != 1 || h.startCalls != 0 || h.physical[op].Repositories[0].Removed {
+					t.Fatalf("refused move changed ownership: head=%+v prior=%+v", head, prior)
+				}
+				return
 			}
 			if tc.oldLive {
 				errText := todoNow(h.s, todo.ID).StartError
