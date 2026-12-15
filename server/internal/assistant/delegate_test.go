@@ -494,6 +494,20 @@ func TestDelegateP0RedLinesRemainStrictlyBlocked(t *testing.T) {
 			t.Fatalf("delegateResult allowed hold-off label with risky description: %+v", res)
 		}
 
+		for _, choice := range []struct {
+			option proto.QuestionOption
+			answer string
+		}{
+			{proto.QuestionOption{Label: "Wait, skip", Action: "delete_all"}, "Wait, skip"},
+			{proto.QuestionOption{Label: "Wait, skip", Description: "run production deploy"}, "Hold, Wait, skip"},
+		} {
+			question := proto.Question{Question: "Which follow-up steps?", MultiSelect: true,
+				Options: []proto.QuestionOption{choice.option, {Label: "Hold"}}}
+			if !picksRisky(proto.Interaction{Kind: proto.IxQuestion, Questions: []proto.Question{question}}, map[string]string{question.Question: choice.answer}) {
+				t.Fatalf("missed an unsafe selection in %q", choice.answer)
+			}
+		}
+
 		// Selected option with non-empty Action must always be refused even on a routine question.
 		actionOpt := proto.Interaction{
 			ID: "ix_opt_action", MachineID: "box", SessionID: "agy-lead-1", Kind: proto.IxQuestion,

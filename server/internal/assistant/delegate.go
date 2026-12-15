@@ -7,6 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -285,7 +286,7 @@ func picksRisky(ix proto.Interaction, answers map[string]string) bool {
 		raw := answers[q.Question]
 		labels := []string{raw}
 		if q.MultiSelect {
-			labels = strings.Split(raw, ", ")
+			labels = cardpolicy.GuardLabels(q, raw)
 		}
 		for _, label := range labels {
 			var matched *proto.QuestionOption

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -93,7 +94,7 @@ func assessStandingWith(ctx context.Context, m jsonModel, ix proto.Interaction, 
 		}
 		for _, q := range ix.Questions {
 			answer := a.Answers[q.Question]
-			for _, picked := range strings.Split(answer, ", ") {
+			for _, picked := range cardpolicy.GuardLabels(q, answer) {
 				if standingNegativeAnswer.MatchString(strings.TrimSpace(picked)) {
 					return standingCardAssessment{}, errors.New("standing answer holds off the action")
 				}
