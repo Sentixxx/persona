@@ -17,6 +17,12 @@ function marks(lines: ChatLine[]): string[] {
 }
 
 describe("replyModelName", () => {
+  it("recognizes model names in decorated confirmations without conflating deployments", () => {
+    expect(modelIdentity("`Opus 5.5` and saved as your default for new sessions").canonical).toBe(modelIdentity(OPUS).canonical);
+    expect(modelIdentity("**seed Lite**").canonical).toBe(modelIdentity("seed-lite").canonical);
+    expect(modelIdentity("seed Lite").canonical).not.toBe(modelIdentity("seed-ultrafast").canonical);
+  });
+
   it("names Claude's models as Claude Code does and keeps other ids readable", () => {
     expect(replyModelName(OPUS)).toBe("Opus 5.5");
     expect(replyModelName(SONNET)).toBe("Sonnet 4.5");

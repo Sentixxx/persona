@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -177,8 +178,38 @@ func routeNames(models []proto.AgentModel, lang i18n.Lang) {
 	}
 }
 
+var tierSlotDescription = lazyre.New(`(?i)^custom\s+(opus|sonnet|haiku|fable)\s+model(?:\s*\((.*)\))?$`)
+var tierFamily = lazyre.New(`^claude-(opus|sonnet|haiku|fable)(?:-\d+)*$`)
+
+func tierDescriptions(models []proto.AgentModel) {
+	for index, model := range models {
+		description := tierSlotDescription.FindStringSubmatch(strings.TrimSpace(model.Description))
+		if description == nil {
+			continue
+		}
+		runs := catalogGenerationKey(cmp.Or(model.Resolved, model.ID))
+		if _, alias := apiTierAliasKey(runs); alias || runs == "" {
+			continue
+		}
+		name := "Custom model"
+		if family := tierFamily.FindStringSubmatch(runs); family != nil {
+			if strings.EqualFold(family[1], description[1]) {
+				continue
+			}
+			name = "Custom " + strings.ToUpper(family[1][:1]) + family[1][1:] + " model"
+		}
+		if detail := strings.TrimSpace(description[2]); detail != "" {
+			name += " (" + detail + ")"
+		}
+		models[index].Description = name
+	}
+}
+
 // oneRowPerModel is res's list folded (foldModels) and told apart (routeNames) for launcher name.
 func (s *Service) oneRowPerModel(ctx context.Context, name string, res proto.LauncherModels) proto.LauncherModels {
+	if res.Agent == "" || res.Agent == "claude" {
+		tierDescriptions(res.Models)
+	}
 	if len(res.Models) < 2 {
 		return res
 	}

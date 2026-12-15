@@ -17,7 +17,7 @@ export interface ModelChange {
  *  ("vendor/glm-5.1"), Bedrock's region and vendor prefix and version suffix ("us.anthropic.…-v1:0"), Vertex's
  *  "@<date>", a trailing "-YYYYMMDD". A context-size suffix ("[1m]") stays: modelShort names it as another model. */
 export function bareModel(id: string): string {
-  let s = id.trim();
+  let s = id.replace(/\x1b\[[\d;]*[@-~]/g, "").replace(/ and saved as .+$/i, "").replace(/^[\s`*"']+|[\s`*"']+$/g, "");
   s = s.slice(s.lastIndexOf("/") + 1);
   s = s.replace(/^(?:[a-z]+\.)?anthropic\./i, "");
   s = s.replace(/@[^@]*$/, "");
@@ -49,7 +49,10 @@ export function modelIdentity(id: string): ModelIdentity {
   const bare = bareModel(id);
   const short = modelShort(bare);
   const name = short && short !== bare ? short[0].toUpperCase() + short.slice(1) : modelName({ id: bare });
-  const identity = { canonical: bare.toLowerCase(), name };
+  const canonical = bare.toLowerCase()
+    .replace(/^(opus|sonnet|haiku|fable)\s+(\d+)\.(\d+)$/, "claude-$1-$2-$3")
+    .replace(/[\s_]+/g, "-");
+  const identity = { canonical, name };
   if (IDENTITIES.size >= MAX_IDENTITIES) IDENTITIES.delete(IDENTITIES.keys().next().value!);
   IDENTITIES.set(id, identity);
   return identity;

@@ -429,7 +429,18 @@ func TestModelProbeRateLimitAndFailures(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
+			wantPath := "/v1/messages"
+			if tc.api == "chat" {
+				wantPath = "/v1/chat/completions"
+			}
 			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && r.URL.Path == "/" {
+					http.NotFound(w, r)
+					return
+				}
+				if r.Method != http.MethodPost || r.URL.Path != wantPath {
+					t.Errorf("provider request = %s %s, want POST %s", r.Method, r.URL.Path, wantPath)
+				}
 				calls.Add(1)
 				if tc.retryAfter != "" {
 					w.Header().Set("Retry-After", tc.retryAfter)

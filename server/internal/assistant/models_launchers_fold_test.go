@@ -78,6 +78,33 @@ func TestMachineLaunchersDefaultPermissionMode(t *testing.T) {
 	}
 }
 
+func TestTierDescriptionsSayWhatTheAliasRuns(t *testing.T) {
+	list := []proto.AgentModel{
+		{ID: "default", Name: "Default (recommended)", Description: "Use the default model", Resolved: "seed-ultrafast[1m]", Default: true},
+		{ID: "opus", Name: "seed-ultrafast[1m]", Description: "Custom Opus model (1M context)", Resolved: "seed-ultrafast[1m]"},
+		{ID: "sonnet", Name: "seed-ultrafast[1m]", Description: "Custom Sonnet model (1M context)", Resolved: "seed-ultrafast[1m]"},
+		{ID: "haiku", Name: "Sonnet 5.5", Description: "Custom Haiku model (claude-sonnet-5-5)", Resolved: "claude-sonnet-5-5"},
+		{ID: "fable", Name: "Fable", Description: "Custom Fable model", Resolved: "claude-fable-5-2"},
+		{ID: "opusplan", Name: "Opus Plan", Description: "Custom Opus model", Resolved: "opus"},
+		{ID: "seed-ultrafast[1m]", Name: "seed-ultrafast[1m]", Description: "From gateway"},
+	}
+	tierDescriptions(list)
+	want := []string{"Use the default model", "Custom model (1M context)", "Custom model (1M context)", "Custom Sonnet model (claude-sonnet-5-5)", "Custom Fable model", "Custom Opus model", "From gateway"}
+	for index, description := range want {
+		if list[index].Description != description {
+			t.Errorf("%s: %q, want %q", list[index].ID, list[index].Description, description)
+		}
+	}
+	for _, model := range foldModels(list, true, nil) {
+		if model.ID == "seed-ultrafast[1m]" && model.Description != "Custom model (1M context)" {
+			t.Fatalf("gateway model: %+v", model)
+		}
+		if strings.Contains(model.Description, "Opus") && model.ID != "opusplan" {
+			t.Fatalf("incorrect Opus description: %+v", model)
+		}
+	}
+}
+
 func TestFoldModels(t *testing.T) {
 	plain := []proto.AgentModel{
 		{ID: "default", Name: "Default (recommended)", Resolved: "claude-opus-5-5", Default: true},

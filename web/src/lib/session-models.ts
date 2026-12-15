@@ -377,12 +377,14 @@ export function sessionSwitches(s: Session): { model: boolean; effort: boolean }
   return { model: canSwitchModel(s), effort: live && (hasModes(s) || hasEffortOnly(s)) };
 }
 
-/** The model to display before the transcript reports one. `requested_model` is authoritative when the node sends it:
- *  "" means the launcher default, while undefined means an older node / not observed yet and lets this browser's
- *  optimistic launch value fill in. Never substitutes the catalog default for a value that is simply unknown. */
+/** The model an Agent's pill and panel name: the one picked, never what a gateway's replies report (#26534; those go on
+ *  each reply, ReplyModel). `requested_model` is authoritative when the node sends it: the model the session was last
+ *  asked to run (started with, or picked in the app since), "" for the launcher default. Undefined means an older node
+ *  or an observed session: the transcript's model, else this browser's optimistic launch value. Never substitutes the
+ *  catalog default for a value that is simply unknown. */
 export function sessionDisplayModel(s: Pick<Session, "model" | "requested_model">, displayModel?: string): string | undefined {
-  if (s.model) return s.model;
-  return s.requested_model !== undefined ? s.requested_model : displayModel;
+  if (s.requested_model !== undefined) return s.requested_model;
+  return s.model || displayModel;
 }
 
 /** The row of `models` a setup names (an alias or what an alias stands for; the default entry only when no other row
@@ -472,7 +474,11 @@ export function pendingView(s: Session, listOf: (launcher: string) => ModelList)
 export function pillView(s: Session, e: ModelList, displayModel?: string): PillView {
   const active = sessionDisplayModel(s, displayModel);
   const row = currentModelRow(e.list?.models ?? [], active);
-  const out: PillView = { ...pillModel(row, active), engine: sessionEngine(s), provider: sessionLauncher(s), loading: e.list === undefined && Boolean(e.loading), failed: e.list === undefined && Boolean(e.error) };
+  const runs = active === "" && row?.id === "default" ? row.resolved : undefined;
+  const resolved = runs ? currentModelRow(e.list?.models ?? [], runs) : undefined;
+  const shown = runs ? pillModel(resolved?.default ? undefined : resolved, runs)
+    : active === "" && !row && s.model ? { model: modelLabel(s.model) } : pillModel(row, active);
+  const out: PillView = { ...shown, engine: sessionEngine(s), provider: sessionLauncher(s), loading: e.list === undefined && Boolean(e.loading), failed: e.list === undefined && Boolean(e.error) };
   if (s.agent_label) out.engineLabel = s.agent_label;
   if (s.effort && !effortOfModel(row, active)) out.effort = s.effort; // a suffixed id says its effort itself
   if (s.service_tier) out.speed = speedId(s.service_tier);
