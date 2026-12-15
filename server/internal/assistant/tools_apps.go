@@ -165,7 +165,7 @@ func (s *Service) toolKB(ctx context.Context, name string, args json.RawMessage)
 		}
 		if len(d.Moments) > 0 {
 			loc := s.location(ctx)
-			b.WriteString("\n公司圈 posts about it (full text: moments/posts/<id>.md):\n")
+			b.WriteString("\n" + i18n.T(s.lang(ctx), "assistant-kb_tools.moments_heading") + "\n")
 			for _, m := range d.Moments {
 				fmt.Fprintf(&b, "- %s %s · %d comments · %s — %s\n", m.ID, m.At.In(loc).Format("2006-01-02"), m.Comments, m.Note, m.Text)
 			}
