@@ -116,6 +116,7 @@ func TestVerifyTurnEnrolledHumanAndThreats(t *testing.T) {
 			{"relayed from", proto.Item{ID: "l2#0", Role: "user", Kind: proto.KindText, ClientMsgID: "msg-1", Text: "hi", From: "main"}},
 			{"task", proto.Item{ID: "l2#0", Role: "user", Kind: proto.KindText, ClientMsgID: "msg-1", Text: "hi", Task: &proto.TaskNote{TaskID: "t1"}}},
 			{"wake", proto.Item{ID: "l2#0", Role: "user", Kind: proto.KindText, ClientMsgID: "msg-1", Text: "hi", Wake: true}},
+			{"queued", proto.Item{ID: "l2#0", Role: "user", Kind: proto.KindText, ClientMsgID: "msg-1", Text: "hi", Queued: true}},
 			{"supervision prompt", proto.Item{ID: "l2#0", Role: "user", Kind: proto.KindText, ClientMsgID: "msg-1", Text: prompts.RenderSupervise(prompts.Supervise{})}},
 		}
 		for _, tc := range cases {

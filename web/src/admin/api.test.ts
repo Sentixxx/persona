@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { addUsageSource, createOwnerSubject, editUsageSource, enrollDeviceOwner, getAdminSessions, getDeviceOwner, getOwnerSubjects, getOwnerSubjectsOverview, getUsageSources, removeUsageSource, saveUsageSettings, testUsageSource, addLinkMachine, addServiceMachine, adminApi, AdminError, errorText, handleLoginRequired, getExtensions, getMarkets, installExtension, linkPair, previewExtension, repairConnector, resetExtensionRoot, setCenter, setCsrf, setTransport, uninstallExtension, uploadExtension, withdrawDeviceOwner } from "./api";
+import { initI18n } from "../i18n";
+import { adminCatalog } from "./catalog";
 
 type Call = { url: string; init: RequestInit };
 
@@ -233,5 +235,40 @@ describe("trusted sharing ownership (docs/server/agent-sharing.md「Trusted owne
       "GET /owner-subjects/overview",
       "GET /sessions?machine_id=box%2F1&q=legacy",
     ]);
+  });
+
+  it.each([
+    {
+      lang: "zh-Hans",
+      unsupported: "这类会话不支持分享",
+      outdated: "这台电脑上的 Persona 需要更新",
+      offline: "电脑当前不可用",
+      mesh: "通过其他 hub 连接的电脑暂不支持分享",
+    },
+    {
+      lang: "en",
+      unsupported: "This kind of conversation can't be shared",
+      outdated: "Persona on this computer needs an update",
+      offline: "This computer is currently unavailable",
+      mesh: "connected through another hub",
+    },
+    {
+      lang: "ja",
+      unsupported: "この種類の会話は共有できません",
+      outdated: "このコンピューターの Persona の更新が必要です",
+      offline: "コンピューターは現在利用できません",
+      mesh: "別のハブ経由で接続されたコンピューター",
+    },
+  ])("maps sharing error codes to plain language in $lang", async ({ lang, unsupported, outdated, offline, mesh }) => {
+    await initI18n(lang, adminCatalog);
+    try {
+      expect(errorText(new AdminError(409, "raw", { code: "source_unsupported" }))).toContain(unsupported);
+      expect(errorText(new AdminError(409, "raw", { code: "source_incomplete" }))).toContain(unsupported);
+      expect(errorText(new AdminError(409, "raw", { code: "node_outdated" }))).toContain(outdated);
+      expect(errorText(new AdminError(503, "raw", { code: "machine_offline" }))).toContain(offline);
+      expect(errorText(new AdminError(409, "raw", { code: "mesh_machine_unsupported" }))).toContain(mesh);
+    } finally {
+      await initI18n("zh-Hans", adminCatalog);
+    }
   });
 });

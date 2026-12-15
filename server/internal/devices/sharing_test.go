@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -635,4 +636,261 @@ func TestPublicShareResultlessToolKeepsPageWhole(t *testing.T) {
 		t.Fatalf("pending results = %v, want an empty array", results)
 	}
 	t.Log("result-less tool public read serves 200 with an explicit empty results array PASS")
+}
+func testShareUUID(t *testing.T) string {
+	t.Helper()
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		t.Fatal(err)
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+func TestShareAssistantSessionRefusedAcrossAllRoutes(t *testing.T) {
+	ctx := context.Background()
+	dsn := os.Getenv(dbtest.Env)
+	if dsn == "" {
+		t.Skip("test database is required")
+	}
+	store, err := db.Open(ctx, dsn, db.AllSets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	suffix := rand.Text()
+	machine := "synthetic-assistant-share-machine-" + suffix
+	assistantS := "synthetic-assistant-session-" + suffix
+	unboundAs := "synthetic-unbound-assistant-session-" + suffix
+	issuer := "synthetic-assistant-authority-" + suffix
+	ownerSub := testShareUUID(t)
+	otherSub := testShareUUID(t)
+	generation := "synthetic-assistant-gen-" + suffix
+	snapID := "snap-" + suffix
+	prevID := "prev-" + suffix
+	inspID := "insp-" + suffix
+	shareID := "share-asst-" + suffix
+
+	a := devicewire.ShareAuthority{Issuer: issuer, Machine: machine, Generation: generation}
+	owner := db.SessionShareOwnership{
+		Machine:     machine,
+		SessionID:   assistantS,
+		Issuer:      issuer,
+		Subject:     ownerSub,
+		Incarnation: "synthetic-assistant-inc-" + suffix,
+		Generation:  generation,
+	}
+	owner, err = store.AttributeSession(ctx, owner, "synthetic-admin-"+suffix, "Synthetic pre-existing owner", "synthetic-checkpoint-"+suffix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle := make([]byte, 16)
+	if _, err = rand.Read(handle); err != nil {
+		t.Fatal(err)
+	}
+	d := New(Options{Store: store})
+	d.cfg = devicewire.Config{
+		ShareAuthorities:   map[string]devicewire.ShareAuthority{machine: a},
+		SharePublicOrigin:  "https://share.example.test",
+		ShareRoutingHandle: handle,
+	}
+	d.byID[machine] = &Machine{
+		d:      d,
+		cfg:    MachineConfig{ID: machine},
+		online: true,
+		sessions: []proto.Session{
+			{MachineID: machine, SessionID: assistantS, Assistant: true},
+			{MachineID: machine, SessionID: unboundAs, Assistant: true},
+		},
+	}
+
+	caller := devicewire.Caller{Kind: "device", Issuer: issuer, OwnerSubject: ownerSub, CredentialID: "dev-owner-" + suffix, BindingRevision: 1, AdmissionID: "adm-owner-" + suffix}
+	other := devicewire.Caller{Kind: "device", Issuer: issuer, OwnerSubject: otherSub, CredentialID: "dev-other-" + suffix, BindingRevision: 1, AdmissionID: "adm-other-" + suffix}
+	admin := devicewire.Caller{Kind: "admin", Issuer: issuer, OwnerSubject: ownerSub, CredentialID: "admin-" + suffix, AdmissionID: "adm-admin-" + suffix}
+
+	// Seed pre-existing snapshot, preview, inspection, and sealed share (simulating legacy state before assistant refusal).
+	snap := shareSnapshot{
+		Machine:    machine,
+		Session:    assistantS,
+		Owner:      owner,
+		Authority:  a,
+		Version:    "snap-ver-" + suffix,
+		Expires:    time.Now().UTC().Add(5 * time.Minute),
+		Projection: devicewire.ShareProjection{Complete: true, Messages: []devicewire.ShareProjectionMessage{{Identity: "m1", Message: devicewire.PublicShareMessage{ID: "msg-1", Role: devicewire.PublicShareRoleUser, Text: "Synthetic"}}}},
+	}
+	policy := sharePolicy{Operation: "create", SnapshotID: snapID, SnapshotVersion: snap.Version, Selection: &devicewire.ShareSelection{Mode: "all"}, Days: 3}
+	futureFalse := false
+	policy.Future = &futureFalse
+	policy.Tools = &futureFalse
+	prev := sharePreview{Snapshot: snap, Policy: policy, Messages: snap.Projection.Messages, Version: "prev-ver-" + suffix, Expires: time.Now().UTC().Add(5 * time.Minute)}
+	insp := shareInspection{Snapshot: snap, Admin: string(admin.CredentialID), ID: inspID}
+	rawTok := make([]byte, 48)
+	copy(rawTok, handle)
+	_, _ = rand.Read(rawTok[16:])
+	pubToken := base64.RawURLEncoding.EncodeToString(rawTok)
+	sealed := sealedShare{
+		Owner:     owner,
+		Authority: a,
+		Selection: devicewire.ShareSelection{Mode: "all"},
+		Messages:  snap.Projection.Messages,
+		Excluded:  map[string]bool{},
+		Meta: shareMetadata{
+			ID: shareID, Revision: 1, ContentVersion: 1, Status: "active", Publication: "frozen",
+			Created: time.Now().UTC(), Updated: time.Now().UTC(), Expires: time.Now().UTC().Add(24 * time.Hour),
+		},
+	}
+	if err := store.ShareTransaction(ctx, func(tx *db.ShareTx) error {
+		if err := tx.PutObject(snapID, "snapshot", shareActor(caller), snap.Expires, snap); err != nil {
+			return err
+		}
+		if err := tx.PutObject(prevID, "preview", shareActor(caller), prev.Expires, prev); err != nil {
+			return err
+		}
+		if err := tx.PutObject(inspID, "inspection", admin.Issuer+"/"+string(admin.CredentialID), snap.Expires, insp); err != nil {
+			return err
+		}
+		return saveSealed(tx, db.ShareRow{ID: sealed.Meta.ID, Issuer: owner.Issuer, Subject: owner.Subject, Machine: machine, Session: assistantS, Hash: shareHash([]byte(pubToken))}, sealed)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mux := d.Handler(http.NotFoundHandler())
+	call := func(c devicewire.Caller, method, path string, body any) (int, map[string]any) {
+		t.Helper()
+		var raw []byte
+		if body != nil {
+			raw, _ = json.Marshal(body)
+		}
+		r := httptest.NewRequest(method, path, bytes.NewReader(raw))
+		r.Header.Set("Content-Type", "application/json")
+		ctx := devicewire.WithCaller(r.Context(), c)
+		ctx = devicewire.WithShareAuthority(ctx, a)
+		r = r.WithContext(ctx)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		var out map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatalf("%s %s invalid JSON (%d): %q", method, path, w.Code, w.Body.String())
+		}
+		return w.Code, out
+	}
+
+	sessionBase := "/api/v1/sessions/" + machine + "/" + assistantS
+
+	// Non-owner must still receive not_owner / 404 without revealing assistant session status.
+	code, out := call(other, "GET", sessionBase+"/share-catalog", nil)
+	if code != 200 || out["reason"] != "not_owner" {
+		t.Fatalf("non-owner catalog = %d %v, want 200 not_owner", code, out)
+	}
+	code, out = call(other, "POST", sessionBase+"/share-preview", sharePolicy{Operation: "create", SnapshotID: snapID, SnapshotVersion: snap.Version, Selection: &devicewire.ShareSelection{Mode: "all"}, Days: 3})
+	if code != 404 || out["code"] != "not_found" {
+		t.Fatalf("non-owner preview create = %d %v, want 404 not_found", code, out)
+	}
+	for _, future := range []bool{false, true} {
+		code, out = call(other, "POST", "/api/v1/agent-shares", shareCreateRequest{
+			RequestID: testShareUUID(t), Machine: machine, Session: assistantS,
+			SnapshotID: snapID, SnapshotVersion: snap.Version,
+			Selection: devicewire.ShareSelection{Mode: "all"}, Future: future, Days: 3,
+			Ack: shareAck{Sensitive: true, Policy: 1, Preview: prevID},
+		})
+		if code != 404 || out["code"] != "not_found" {
+			t.Fatalf("non-owner create(future=%v) = %d %v, want 404 not_found", future, code, out)
+		}
+	}
+	code, out = call(other, "PATCH", "/api/v1/agent-shares/"+sealed.Meta.ID, sharePatchRequest{Revision: 1})
+	if code != 404 || out["code"] != "not_found" {
+		t.Fatalf("non-owner patch = %d %v, want 404 not_found", code, out)
+	}
+
+	// Owner/unbound catalog -> source_unsupported.
+	code, out = call(caller, "GET", sessionBase+"/share-catalog", nil)
+	if code != 200 || out["can_share"] != false || out["reason"] != "source_unsupported" {
+		t.Fatalf("owner catalog = %d %v, want source_unsupported", code, out)
+	}
+	code, out = call(caller, "GET", "/api/v1/sessions/"+machine+"/"+unboundAs+"/share-catalog", nil)
+	if code != 200 || out["can_share"] != false || out["reason"] != "source_unsupported" {
+		t.Fatalf("unbound assistant catalog = %d %v, want source_unsupported", code, out)
+	}
+	// Catalog continuation -> 409 source_unsupported.
+	code, out = call(caller, "GET", sessionBase+"/share-catalog?snapshot_id="+snapID, nil)
+	if code != 409 || out["code"] != "source_unsupported" {
+		t.Fatalf("catalog continuation = %d %v, want 409 source_unsupported", code, out)
+	}
+	// Preview create + read -> 409 source_unsupported (both with seeded snapshot and with missing snapshot).
+	code, out = call(caller, "POST", sessionBase+"/share-preview", sharePolicy{Operation: "create", SnapshotID: snapID, SnapshotVersion: snap.Version, Selection: &devicewire.ShareSelection{Mode: "all"}, Days: 3})
+	if code != 409 || out["code"] != "source_unsupported" {
+		t.Fatalf("preview create = %d %v, want 409 source_unsupported", code, out)
+	}
+	code, out = call(caller, "POST", sessionBase+"/share-preview", sharePolicy{Operation: "create", SnapshotID: "missing-snap", SnapshotVersion: "missing-ver", Selection: &devicewire.ShareSelection{Mode: "all"}, Days: 3})
+	if code != 409 || out["code"] != "source_unsupported" {
+		t.Fatalf("preview create missing snapshot = %d %v, want 409 source_unsupported", code, out)
+	}
+	code, out = call(caller, "GET", sessionBase+"/share-preview/"+prevID, nil)
+	if code != 409 || out["code"] != "source_unsupported" {
+		t.Fatalf("preview read = %d %v, want 409 source_unsupported", code, out)
+	}
+	// Create (both future=false and future=true) -> 409 source_unsupported regardless of preview state
+	// (matching preview, mismatched preview, missing preview, empty ack, or unbound assistant session).
+	createCases := []struct {
+		name    string
+		session string
+		future  bool
+		ack     shareAck
+	}{
+		{"owned future=false matching preview", assistantS, false, shareAck{Sensitive: true, Policy: 1, Preview: prevID}},
+		{"owned future=true mismatched preview", assistantS, true, shareAck{Sensitive: true, Policy: 1, Preview: prevID}},
+		{"owned future=false missing preview", assistantS, false, shareAck{Sensitive: true, Policy: 1, Preview: "missing-preview"}},
+		{"owned future=true missing preview", assistantS, true, shareAck{Sensitive: true, Policy: 1, Preview: "missing-preview"}},
+		{"owned future=false empty ack", assistantS, false, shareAck{}},
+		{"owned future=true empty ack", assistantS, true, shareAck{}},
+		{"unbound future=false", unboundAs, false, shareAck{}},
+		{"unbound future=true", unboundAs, true, shareAck{}},
+	}
+	for _, tc := range createCases {
+		code, out = call(caller, "POST", "/api/v1/agent-shares", shareCreateRequest{
+			RequestID: testShareUUID(t), Machine: machine, Session: tc.session,
+			SnapshotID: snapID, SnapshotVersion: snap.Version,
+			Selection: devicewire.ShareSelection{Mode: "all"}, Future: tc.future, Days: 3,
+			Ack: tc.ack,
+		})
+		if code != 409 || out["code"] != "source_unsupported" {
+			t.Fatalf("create(%s) = %d %v, want 409 source_unsupported", tc.name, code, out)
+		}
+	}
+	// Patch (both narrowing and include_future refresh) -> 409 source_unsupported.
+	futureTrue := true
+	code, out = call(caller, "PATCH", "/api/v1/agent-shares/"+sealed.Meta.ID, sharePatchRequest{Revision: 1, Tools: &futureFalse})
+	if code != 409 || out["code"] != "source_unsupported" {
+		t.Fatalf("patch = %d %v, want 409 source_unsupported", code, out)
+	}
+	code, out = call(caller, "PATCH", "/api/v1/agent-shares/"+sealed.Meta.ID, sharePatchRequest{Revision: 1, ContentVersion: 1, Future: &futureTrue, Ack: &shareAck{Sensitive: true, Policy: 1, Preview: prevID}})
+	if code != 409 || out["code"] != "source_unsupported" {
+		t.Fatalf("patch include_future = %d %v, want 409 source_unsupported", code, out)
+	}
+	// Public read of any legacy assistant share -> uniform 404.
+	code, _ = call(devicewire.Caller{Kind: "anonymous"}, "GET", "/api/public/agent-shares/"+pubToken, nil)
+	if code != 404 {
+		t.Fatalf("public read of assistant share = %d, want 404", code)
+	}
+	// Admin ownership inspection & attribution -> 409 source_unsupported (with valid or missing inspection).
+	code, out = call(admin, "GET", "/api/v1/admin/sessions/"+machine+"/"+assistantS+"/ownership-inspection", nil)
+	if code != 409 || out["code"] != "source_unsupported" {
+		t.Fatalf("admin inspect = %d %v, want 409 source_unsupported", code, out)
+	}
+	code, out = call(admin, "POST", "/api/v1/admin/sessions/"+machine+"/"+assistantS+"/owner", map[string]any{
+		"verification_id": inspID, "verification_version": snap.Version,
+		"owner_subject": ownerSub, "expected_owner_revision": 0, "confirmed": true, "reason": "Synthetic test",
+	})
+	if code != 409 || out["code"] != "source_unsupported" {
+		t.Fatalf("admin attribute = %d %v, want 409 source_unsupported", code, out)
+	}
+	code, out = call(admin, "POST", "/api/v1/admin/sessions/"+machine+"/"+assistantS+"/owner", map[string]any{
+		"verification_id": "missing-insp", "verification_version": "missing-ver",
+		"owner_subject": ownerSub, "expected_owner_revision": 0, "confirmed": true, "reason": "Synthetic test",
+	})
+	if code != 409 || out["code"] != "source_unsupported" {
+		t.Fatalf("admin attribute missing inspection = %d %v, want 409 source_unsupported", code, out)
+	}
 }

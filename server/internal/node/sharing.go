@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -80,17 +82,52 @@ func (n *Node) creationResultWithTodo(s *proto.Session, err error, resume, creat
 	return out, nil
 }
 
+func (n *Node) isAssistantShareSession(sessionID, runtimeTranscript, path string) bool {
+	if n.isAssistantSession(sessionID) || n.ownedAssistantSource(sessionID) {
+		return true
+	}
+	if runtimeTranscript != "" && (n.isAssistantSession(runtimeTranscript) || n.ownedAssistantSource(runtimeTranscript)) {
+		return true
+	}
+	if s, _, ok := n.runtimes.rowOf(sessionID); ok && (s.Assistant || identity.IsAssistantDir(s.Cwd)) {
+		return true
+	}
+	return path != "" && compat.IsAssistantTranscript(path)
+}
+
 func (n *Node) shareProjection(ctx context.Context, params json.RawMessage) (devicewire.ShareProjection, error) {
 	var p devicewire.ShareProjectionRequest
 	if err := json.Unmarshal(params, &p); err != nil {
 		return devicewire.ShareProjection{}, err
 	}
+	if p.ClaimCreationID != "" {
+		state, ok := n.state.get(p.SessionID)
+		if !ok || p.Inspect || state.CreationID != p.ClaimCreationID || state.Incarnation != p.Incarnation || p.Incarnation == "" {
+			return devicewire.ShareProjection{Reason: "source_changed", Messages: []devicewire.ShareProjectionMessage{}}, nil
+		}
+	}
+	projection, err := n.captureShareProjection(ctx, p)
+	if err == nil && projection.Complete && p.ClaimCreationID != "" {
+		state, ok := n.state.get(p.SessionID)
+		projection.ReceiptVerified = ok && state.CreationID == p.ClaimCreationID && state.Incarnation == p.Incarnation
+		if !projection.ReceiptVerified {
+			return devicewire.ShareProjection{Reason: "source_changed", Messages: []devicewire.ShareProjectionMessage{}}, nil
+		}
+	}
+	return projection, err
+}
+
+func (n *Node) captureShareProjection(ctx context.Context, p devicewire.ShareProjectionRequest) (devicewire.ShareProjection, error) {
 	deny := func(reason string) (devicewire.ShareProjection, error) {
 		return devicewire.ShareProjection{Reason: reason, Messages: []devicewire.ShareProjectionMessage{}}, nil
 	}
-	_, codex := n.codexSource(p.SessionID)
-	runtimeTranscript := n.runtimes.transcriptOf(p.SessionID)
-	if p.Incarnation == "" || (!validID(p.SessionID) && !codex && runtimeTranscript == "") {
+	sessionID := string(p.SessionID)
+	runtimeTranscript := n.runtimes.transcriptOf(sessionID)
+	if n.isAssistantShareSession(sessionID, runtimeTranscript, "") {
+		return deny("source_unsupported")
+	}
+	_, codex := n.codexSource(sessionID)
+	if p.Incarnation == "" || (!validID(sessionID) && !codex && runtimeTranscript == "") {
 		return deny("source_unsupported")
 	}
 	if state, ok := n.state.get(p.SessionID); ok && state.Incarnation != "" {
@@ -105,6 +142,9 @@ func (n *Node) shareProjection(ctx context.Context, params json.RawMessage) (dev
 	path := n.transcriptPath(p.SessionID)
 	if path == "" {
 		return deny("source_incomplete")
+	}
+	if n.isAssistantShareSession(sessionID, runtimeTranscript, path) {
+		return deny("source_unsupported")
 	}
 	return transcript.CaptureShareProjection(ctx, path, p.Incarnation, p.Previous)
 }

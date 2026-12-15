@@ -451,7 +451,9 @@ func TestOwnershipClaimHTTPFlowAndProtections(t *testing.T) {
 		if !req.Inspect && req.Incarnation != curInc {
 			return devicewire.ShareProjection{Complete: false, Reason: "source_changed", Messages: []devicewire.ShareProjectionMessage{}}, nil
 		}
-		return transcript.ProjectShareBytes(ctx, data, "src-claim", curInc, req.Previous)
+		projection, err := transcript.ProjectShareBytes(ctx, data, "src-claim", curInc, req.Previous)
+		projection.ReceiptVerified = req.ClaimCreationID == intent.CreationID
+		return projection, err
 	}
 	go mgrPeer.Serve(ctx, mgrConn)
 	go nodePeer.Serve(ctx, nodeConn)
@@ -496,6 +498,10 @@ func TestOwnershipClaimHTTPFlowAndProtections(t *testing.T) {
 	}
 
 	base := "/api/v1/sessions/" + machine + "/" + sid
+	if status, _ := call(callerA, auth, "GET", base+"/ownership-claim", nil); status != 404 {
+		t.Fatalf("claim enabled without sharing origin: %d", status)
+	}
+	d.cfg.SharePublicOrigin = "https://share.example.test"
 
 	// 1. Cross-owner B does NOT see can_claim in share-catalog and gets 404 on GET/POST ownership-claim.
 	code, catB := call(callerB, auth, "GET", base+"/share-catalog", nil)

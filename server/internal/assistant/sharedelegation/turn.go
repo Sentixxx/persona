@@ -16,7 +16,7 @@ import (
 const (
 	HandoffTurnMost = 2000
 	HumanSendsMost  = 64
-	HumanSendsKeep  = 24 * time.Hour
+	HumanSendsKeep  = 30 * time.Minute
 )
 
 // TurnToken binds one verified human turn message to the hub-minted
@@ -183,7 +183,7 @@ func VerifyTurn(ctx context.Context, host TurnHost, convMachine, convSession str
 		if it.Role != "user" || it.Kind == proto.KindToolResult || it.ToolUseID != "" {
 			continue
 		}
-		if isExternalTurnItem(it) {
+		if it.Queued || isExternalTurnItem(it) {
 			return VerifiedTurn{}, false
 		}
 		line := HandoffLine(it.ID)

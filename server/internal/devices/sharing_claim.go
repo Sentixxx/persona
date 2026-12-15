@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 type shareClaimInspection struct {
@@ -78,9 +79,15 @@ func paramsHaveResume(params json.RawMessage) bool {
 }
 
 func (d *Devices) canClaimSession(ctx context.Context, machine, session string) (devicewire.ShareAuthority, bool) {
+	if origin, _ := d.sharingOrigin(); origin == "" {
+		return devicewire.ShareAuthority{}, false
+	}
 	store := d.shareDB()
 	c := devicewire.CallerOf(ctx)
 	if store == nil || c.Kind != "device" || c.Issuer == "" || c.CredentialID == "" || c.OwnerSubject == "" || c.BindingRevision < 1 || c.AdmissionID == "" {
+		return devicewire.ShareAuthority{}, false
+	}
+	if d.isAssistantSession(machine, session) || d.isDerivedMachine(machine) {
 		return devicewire.ShareAuthority{}, false
 	}
 	owner, err := store.SessionShareOwner(ctx, machine, session)
@@ -102,6 +109,9 @@ func (d *Devices) canClaimSession(ctx context.Context, machine, session string) 
 }
 
 func (d *Devices) claimCandidateContext(ctx context.Context, machine, session string) (db.SessionShareClaimCandidate, devicewire.ShareAuthority, error) {
+	if origin, _ := d.sharingOrigin(); origin == "" {
+		return db.SessionShareClaimCandidate{}, devicewire.ShareAuthority{}, shareMissing()
+	}
 	c := devicewire.CallerOf(ctx)
 	if c.Kind != "device" || c.CredentialID == "" || c.Issuer == "" || c.OwnerSubject == "" || c.BindingRevision < 1 || c.AdmissionID == "" {
 		return db.SessionShareClaimCandidate{}, devicewire.ShareAuthority{}, shareMissing()
@@ -120,8 +130,14 @@ func (d *Devices) claimCandidateContext(ctx context.Context, machine, session st
 	if err != nil {
 		return db.SessionShareClaimCandidate{}, devicewire.ShareAuthority{}, err
 	}
-	if cand == nil || cand.Issuer != c.Issuer || cand.CandidateSubject != c.OwnerSubject {
+	if cand == nil || cand.CreationID == "" || cand.Incarnation == "" || cand.Issuer != c.Issuer || cand.CandidateSubject != c.OwnerSubject {
 		return db.SessionShareClaimCandidate{}, devicewire.ShareAuthority{}, shareMissing()
+	}
+	if d.isAssistantSession(machine, session) {
+		return db.SessionShareClaimCandidate{}, devicewire.ShareAuthority{}, shareFail("source_unsupported")
+	}
+	if d.isDerivedMachine(machine) {
+		return db.SessionShareClaimCandidate{}, devicewire.ShareAuthority{}, shareFail("mesh_machine_unsupported")
 	}
 	a, ok := d.currentShareAuthority(machine)
 	if !ok || a.Issuer != cand.Issuer || a.Generation != cand.Generation {
@@ -157,12 +173,12 @@ func (d *Devices) shareClaimInspect(w http.ResponseWriter, r *http.Request) erro
 			Generation:  cand.Generation,
 			Incarnation: cand.Incarnation,
 		}
-		p, err := d.projectShare(r.Context(), o, nil)
+		p, err := d.projectShareWithReceipt(r.Context(), o, nil, cand.CreationID)
 		if err != nil {
 			return err
 		}
-		if p.Frontier.Incarnation != cand.Incarnation {
-			return shareFail("source_changed")
+		if len(p.Messages) == 0 {
+			return shareFail("source_incomplete")
 		}
 		assignShareMessageIDs(p.Messages)
 		id = rand.Text()
@@ -258,18 +274,18 @@ func (d *Devices) shareClaimConfirm(w http.ResponseWriter, r *http.Request) erro
 	if snap.Authority != a {
 		return shareFail("authority_unavailable")
 	}
-	p, err := d.projectShare(r.Context(), snap.Owner, &snap.Projection.Frontier)
+	p, err := d.projectShareWithReceipt(r.Context(), snap.Owner, &snap.Projection.Frontier, cand.CreationID)
 	if err != nil {
 		var f shareFault
-		if errors.As(err, &f) && f.code == "source_changed" {
-			return err
+		if errors.As(err, &f) {
+			switch f.code {
+			case "source_changed", "source_unsupported", "source_incomplete", "source_limit", proto.CodeNodeOutdated, devicewire.CodeMachineOffline, "mesh_machine_unsupported", "manager_unsupported", "authority_unavailable":
+				return err
+			}
 		}
 		return shareFail("inspection_changed")
 	}
-	if p.Frontier.Incarnation != cand.Incarnation {
-		return shareFail("source_changed")
-	}
-	if shareProjectionContentHash(p) != shareProjectionContentHash(snap.Projection) {
+	if !time.Now().Before(snap.Expires) || shareProjectionContentHash(p) != shareProjectionContentHash(snap.Projection) {
 		return shareFail("inspection_changed")
 	}
 	o, err := d.shareDB().ConfirmSessionClaim(r.Context(), machine, session, c, a, cand.Incarnation, shareValueHash(p.Frontier))

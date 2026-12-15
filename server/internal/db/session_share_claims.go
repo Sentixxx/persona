@@ -108,6 +108,7 @@ func (d *DB) SessionShareClaimCandidate(ctx context.Context, machine, session st
 	if err != nil {
 		return nil, err
 	}
+	c.RecordedAt = c.RecordedAt.UTC()
 	return &c, nil
 }
 
