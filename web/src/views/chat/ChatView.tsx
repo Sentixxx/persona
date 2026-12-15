@@ -3038,6 +3038,11 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   }, [interactions, elsewhere, embedded, isMain, assistantInfo, skillManager, mid, sid]);
   // A card belongs to the visible child pane, To Decide, or the stack. A task request must not appear in two places.
   const turnSplit = useMemo(() => (assistant ? splitTurnAsks(docked, mid, sid) : { turn: [], rest: docked }), [assistant, docked, mid, sid]);
+  const permissionSource = useMemo(() => {
+    if (readOnlySession || viewingHistory || session?.capabilities?.read !== true ||
+        !turnSplit.turn.some((ask) => ask.kind === "permission")) return;
+    return { machine: mid, visible: new Set(lines.flatMap(lineItemIds)) };
+  }, [turnSplit.turn, session?.capabilities?.read, readOnlySession, viewingHistory, lines, mid]);
   const decisionPlans = useFeed((s) => assistant ? s.plans : undefined);
   const decisionSlots = useFeed((s) => assistant ? s.taskCards[sid] : undefined);
   const allTaskDecisions = useStoreRows((s) => assistant && decisionPlans && s.interactions.length ? taskDecisionCards({
@@ -3576,7 +3581,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
           <>
             <AssistantActionBar key={sid} conversation={sid} ownAsks={actionBarAsks} turnAsks={turnSplit.turn} taskDecisions={taskDecisions} onPagerChange={setPagerOpen}
               focusDecision={commandReveal?.pending ? commandReveal.id : focusedCard()}
-              inCall={takeover} turnItems={turnSplit.turn.length ? tr.items : undefined} openDecisionSource={openDecisionSource} sourceOpen={decisionDrill !== null} />
+              inCall={takeover} turnItems={turnSplit.turn.length ? tr.items : undefined} permissionSource={permissionSource}
+              openDecisionSource={openDecisionSource} sourceOpen={decisionDrill !== null} />
             {!takeover && <RouteChip conversation={sid} />}
             {/* items handed to this conversation that are still open: "Wrap up" asks it for the final write-back (#5932) */}
             {!takeover && isMain && <Suspense fallback={null}><LazyWrapUpChips conversation={sid} /></Suspense>}

@@ -522,10 +522,11 @@ const LazyDecisionEntry = lazyPage(() => import("./DecisionPager").then((module)
 const LazyAssistantTray = lazyPage(() => import("./AssistantTrayContents").then((module) => module.AssistantTrayContents));
 
 export const AssistantActionBar = memo(function AssistantActionBar({ conversation, ownAsks = NO_ASKS, turnAsks = NO_ASKS,
-  taskDecisions = NO_DECISIONS, turnItems, focusDecision, inCall = false, openDecisionSource = () => {}, sourceOpen = false, onPagerChange }: {
+  taskDecisions = NO_DECISIONS, turnItems, permissionSource, focusDecision, inCall = false, openDecisionSource = () => {}, sourceOpen = false, onPagerChange }: {
   onPagerChange?: (open: boolean) => void;
   conversation: string; ownAsks?: Interaction[]; turnAsks?: readonly Interaction[]; taskDecisions?: readonly DecisionCard[]; focusDecision?: string; inCall?: boolean;
   turnItems?: readonly Item[]; openDecisionSource?: (card: DecisionCard, target?: string) => void; sourceOpen?: boolean;
+  permissionSource?: { machine: string; visible: ReadonlySet<string> };
 }) {
   const [tray, setTrayNow] = useState<AssistantTray | null>(null);
   // the open tray filling the chat column (#4656), for going through many cards; closing or switching trays undoes it
@@ -568,7 +569,7 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
   }, [showPager, onPagerChange]);
   const decisionPanel = showPager && (
     <Suspense fallback={<div className="flex h-11 shrink-0 items-center justify-center"><Loading /></div>}>
-      <LazyDecisionPager pager={pager} id={decisionId} items={turnItems} openSource={(card, target) => {
+      <LazyDecisionPager pager={pager} id={decisionId} conversation={conversation} permissionSource={permissionSource} items={turnItems} openSource={(card, target) => {
         if (card.taskTitle === undefined && !inCall) pager.collapse();
         openDecisionSource(card, target);
       }} inCall={inCall} />

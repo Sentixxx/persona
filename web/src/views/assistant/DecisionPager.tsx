@@ -2,6 +2,8 @@ import { useRef } from "react";
 import { t } from "../../i18n";
 import { blockedDecisionSkip, decisionSource } from "../../lib/decision-details";
 import { decisionDots, type DecisionCard } from "../../lib/decision-pager";
+import { permissionContext } from "../../lib/permission-context";
+import { getSession, useStore } from "../../lib/store";
 import type { Item } from "../../lib/types";
 import { cx, IconButton } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
@@ -9,18 +11,30 @@ import { InteractionCard } from "../chat/Interactions";
 import { DecisionCardContext } from "../chat/decision-card";
 import type { Pager } from "./decision-dock";
 
-export function DecisionPager({ pager, id, openSource, items = [], inCall = false }: {
+export function DecisionPager({ pager, id, conversation, permissionSource, openSource, items = [], inCall = false }: {
+  conversation?: string;
+  permissionSource?: { machine: string; visible: ReadonlySet<string> };
   pager: Pager; id: string; inCall?: boolean; items?: readonly Item[]; openSource: (card: DecisionCard, target?: string) => void;
 }) {
   const start = useRef<{ x: number; y: number; id: number } | null>(null);
   const card = pager.card;
+  const readable = useStore((state) => {
+    const ix = card?.interaction;
+    if (ix?.kind !== "permission" || state.readOnlySession) return false;
+    const session = getSession(ix.machine_id, ix.session_id);
+    return session?.capabilities?.read === true && (!ix.manager || ix.manager === session.manager);
+  });
   if (!card) return null;
   const task = card.taskTitle !== undefined;
-  const target = task ? undefined : decisionSource(card.interaction, items, false);
+  const permission = card.interaction.kind === "permission";
+  const background = readable && !task && conversation === card.interaction.session_id && permissionSource?.machine === card.interaction.machine_id
+    ? permissionContext(card.interaction, items, permissionSource.visible) : undefined;
+  const target = task ? undefined : permission ? background?.sourceItemId : decisionSource(card.interaction, items, false);
+  const viewSource = target ? () => openSource(card, target) : undefined;
   const blocked = blockedDecisionSkip(card.interaction);
   const skipHint = blocked && t(`chat-interactions.decision_skip_${blocked}`);
   const navigation = <>
-    {(task || target) && <button type="button" onClick={() => openSource(card, target)} className="touch-hit hover:text-ink">{t("chat-interactions.decision_view_source")}</button>}
+    {(permission ? task && readable : task || target) && <button type="button" onClick={() => openSource(card, target)} className="touch-hit hover:text-ink">{t("chat-interactions.decision_view_source")}</button>}
     {!inCall && <button type="button" onClick={pager.collapse} className="touch-hit hover:text-ink">{t("chat-interactions.decision_collapse")}</button>}
   </>;
   return (
@@ -58,7 +72,7 @@ export function DecisionPager({ pager, id, openSource, items = [], inCall = fals
       )}
       {card.taskTitle && <p className="shrink-0 truncate px-1 text-label text-ink-3">{card.taskTitle}</p>}
       <div className="min-h-0 shrink overflow-y-auto overscroll-contain p-1" data-scroll-box>
-        <DecisionCardContext.Provider key={pager.key} value={{ interaction: card.interaction, task, drafts: pager.drafts, navigation, skipHint }}>
+        <DecisionCardContext.Provider key={pager.key} value={{ interaction: card.interaction, task, drafts: pager.drafts, navigation, skipHint, permissionContext: background, viewSource }}>
           <InteractionCard ix={card.interaction} />
         </DecisionCardContext.Provider>
       </div>

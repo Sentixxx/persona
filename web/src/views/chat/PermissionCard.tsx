@@ -1,12 +1,13 @@
 // Tool approval is not part of the chat's first screen: load the complete card with the first permission interaction,
 // as CommandScreenCard does. Its optional question editor is a further chunk loaded only when that action opens.
-import { Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { Suspense, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { formatList, t } from "../../i18n";
 import { ApprovalImpactLine, useApprovalReview } from "./ApprovalReview";
 import { alwaysScope, offersAlways } from "../../lib/always-scope";
 import { gatedCommandRiskLabel } from "../../lib/inbox";
 import { lazyPage } from "../../lib/lazy-page";
 import { ownerApprovalAttempt, replyOwnerApproval } from "../../lib/owner-approval";
+import { stripPermissionProtocol } from "../../lib/permission-context";
 import type { GatedCommandSummary, Interaction } from "../../lib/types";
 import { Button, cx, Kbd, SECRET_INPUT, toast } from "../../ui/atoms";
 import { useClamped } from "../../ui/use-clamped";
@@ -16,6 +17,7 @@ import { isCommandInput, permissionDetail, permissionReason, summaryExtra } from
 import { DIFF_TOOLS, DiffBlocks, diffStats, editDiffs, lineDiff } from "./ActionRow";
 import { useChatCardTapGuard } from "./card-tap-guard";
 import { CommandInputCard } from "./CommandInputCard";
+import { DecisionCardContext } from "./decision-card";
 import { RowConfirm } from "../settings/SettingsParts";
 import { Card, CODE_BOX, permissionFrom, permissionTitle, resolve, useCardKeys } from "./Interactions";
 import { usePermissionSender } from "./permission-sender";
@@ -251,6 +253,11 @@ function settingsTextChange(ix: Interaction): SettingsTextChange | null {
 
 /** The card's source and details. Gated commands have their own node-derived summary and command disclosure. */
 export function PermissionBody({ ix, sourceLabel, sourceHref, onOpenSource }: { ix: Interaction } & SourceLink) {
+  const card = useContext(DecisionCardContext);
+  const context = card?.interaction === ix ? card.permissionContext : undefined;
+  const agentText = context?.rationale?.text || stripPermissionProtocol(ix.context_text ?? "");
+  const hideContext = ix.secret || ix.fields?.some((field) => field.secret) || (isCommandApproval(ix) && !approvalCommand(ix));
+  const text = hideContext ? undefined : agentText || context?.request?.text;
   // a subagent's call (Claude Code sends its parent's session with agent_id and agent_type): say which one asks
   // (#4376); the main session's own cards (agent_type alone, as `claude --agent x` sets it, or "main") say nothing
   const from = sourceLabel ?? permissionFrom(ix);
@@ -277,13 +284,42 @@ export function PermissionBody({ ix, sourceLabel, sourceHref, onOpenSource }: { 
         ) : (
           <p data-permission-from title={from} className="truncate text-[12px] leading-snug text-ink-3">{from}</p>
         ))}
-      {ix.gated_command ? <GatedPermissionDetails ix={ix} summary={ix.gated_command} /> : <ToolPermissionDetails ix={ix} />}
+      {ix.gated_command
+        ? <GatedPermissionDetails ix={ix} summary={ix.gated_command} fullCommand={!!text} />
+        : <ToolPermissionDetails ix={ix} fullCommand={!!text} />}
+      {text && <PermissionContextBlock key={ix.id} text={text} agent={!!agentText} viewSource={context?.sourceItemId ? card?.viewSource : undefined} />}
     </div>
   );
 }
 
+function PermissionContextBlock({ text, agent, viewSource }: { text: string; agent: boolean; viewSource?: () => void }) {
+  const [expanded, setExpanded] = useState(false);
+  const clamp = useClamped<HTMLDivElement>(expanded, "y", text);
+  return (
+    <div data-permission-context="" className="flex min-w-0 flex-col gap-1 rounded-control bg-inset px-2.5 py-2 shadow-hairline">
+      <div className="flex min-w-0 flex-wrap items-center gap-1 text-submeta font-medium text-ink-3">
+        <span className="[overflow-wrap:anywhere]">{t(agent ? "chat-interactions.permission_context_label" : "chat-interactions.permission_context_request")}</span>
+        {viewSource && (
+          <button type="button" data-permission-context-jump="" onClick={viewSource}
+            className="touch-hit ml-auto inline-flex items-center gap-1 rounded-sm hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2">
+            <Icon name="cornerDownRight" size={12} />
+            {t("chat-interactions.permission_context_jump")}
+          </button>
+        )}
+      </div>
+      <div ref={clamp.ref} className={cx("text-meta whitespace-pre-wrap [overflow-wrap:anywhere]", expanded ? "max-h-32 overflow-y-auto" : "line-clamp-3")}>{text}</div>
+      {(expanded || clamp.cut) && <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}
+        className="touch-hit self-start text-submeta text-ink-3 hover:text-ink">{t(expanded ? "chat-report.collapse" : "chat-report.expand")}</button>}
+    </div>
+  );
+}
+
+function isCommandApproval(ix: Interaction) {
+  return !!ix.gated_command || ["Bash", "exec_command", "shell"].includes(ix.tool_name ?? "");
+}
+
 function approvalCommand(ix: Interaction): string | undefined {
-  if (!ix.gated_command && !["Bash", "exec_command", "shell"].includes(ix.tool_name ?? "")) return;
+  if (!isCommandApproval(ix)) return;
   const input = ix.tool_input;
   if (input?.command !== undefined && input.cmd !== undefined) return;
   const value = input?.command ?? input?.cmd;
@@ -291,7 +327,14 @@ function approvalCommand(ix: Interaction): string | undefined {
   if (Array.isArray(value) && value.length && value.every((arg) => typeof arg === "string")) return JSON.stringify(value);
 }
 
-function CommandPreview({ command }: { command: string }) {
+function CommandPreview({ command, full }: { command: string; full: boolean }) {
+  if (!full) return <CollapsibleCommand command={command} />;
+  return (
+    <pre data-approval-command-preview="" className="min-w-0 rounded-control bg-inset px-2.5 py-1.5 font-mono text-submeta leading-relaxed whitespace-pre-wrap text-ink shadow-hairline [overflow-wrap:anywhere]">{command}</pre>
+  );
+}
+
+function CollapsibleCommand({ command }: { command: string }) {
   const [expanded, setExpanded] = useState(false);
   const bodyId = useId();
   const full = command.trimEnd();
@@ -320,7 +363,7 @@ function CommandPreview({ command }: { command: string }) {
   );
 }
 
-function GatedPermissionDetails({ ix, summary }: { ix: Interaction; summary: GatedCommandSummary }) {
+function GatedPermissionDetails({ ix, summary, fullCommand }: { ix: Interaction; summary: GatedCommandSummary; fullCommand: boolean }) {
   const [open, setOpen] = useState(false);
   const detailsID = useId();
   const disclosure = useRef<HTMLDivElement>(null);
@@ -361,7 +404,7 @@ function GatedPermissionDetails({ ix, summary }: { ix: Interaction; summary: Gat
           {summary.local_files && <> · {t("chat-interactions.gated_local_files")}</>}
         </p>
       )}
-      {command && !ix.secret && <CommandPreview key={`${ix.id}:${command}`} command={command} />}
+      {command && !ix.secret && <CommandPreview key={`${ix.id}:${command}`} command={command} full={fullCommand} />}
       {hasInput && (
         <div ref={disclosure} className="flex min-w-0 scroll-mb-12 flex-col gap-1">
           <button type="button" aria-expanded={open} aria-controls={detailsID} onClick={() => setOpen((value) => !value)}
@@ -391,7 +434,7 @@ function GatedPermissionDetails({ ix, summary }: { ix: Interaction; summary: Gat
 }
 
 /** Regular tools keep their field-by-field preview and their raw parameter disclosure. */
-function ToolPermissionDetails({ ix }: { ix: Interaction }) {
+function ToolPermissionDetails({ ix, fullCommand }: { ix: Interaction; fullCommand: boolean }) {
   const input = ix.tool_input ?? {};
   const hasInput = Object.keys(input).length > 0;
   const detail = permissionDetail(ix.tool_name, input);
@@ -417,7 +460,7 @@ function ToolPermissionDetails({ ix }: { ix: Interaction }) {
       {command && (
         <div>
           <div className="mb-1 text-[11px] font-medium text-ink-3">{t("chat-interactions.field_command")}</div>
-          <CommandPreview key={`${ix.id}:${command}`} command={command} />
+          <CommandPreview key={`${ix.id}:${command}`} command={command} full={fullCommand} />
         </div>
       )}
       {!command && detail?.fields.map((f) => (

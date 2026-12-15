@@ -1,4 +1,5 @@
 import { createContext, type ReactNode } from "react";
+import type { PermissionContext } from "../../lib/permission-context";
 import type { Interaction } from "../../lib/types";
 
 export type QuestionDraft = { version: string; page: number; picks: Record<number, string[]>; custom: Record<number, string> };
@@ -9,5 +10,7 @@ export const DecisionCardContext = createContext<{
   task: boolean;
   drafts: Map<string, QuestionDraft>;
   navigation?: ReactNode;
+  permissionContext?: PermissionContext;
+  viewSource?: () => void;
   skipHint?: string;
 } | null>(null);
