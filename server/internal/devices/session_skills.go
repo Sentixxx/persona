@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
@@ -43,23 +44,47 @@ func (d *Devices) getSessionSkills(w http.ResponseWriter, r *http.Request, m *Ma
 
 // Only explicit selections need a catalog-capable node. Plain text remains independent of skill availability.
 func (d *Devices) prepareSessionSkills(params json.RawMessage) (json.RawMessage, error) {
+	changed := false
+	p, err := decodeNodeParams(params, func(key string) bool {
+		if !strings.EqualFold(key, "prompt_language") {
+			return false
+		}
+		changed = true
+		return true
+	})
+	if err != nil {
+		return nil, err
+	}
+	// Strip any non-canonical case/Unicode-folded skill_owner key so callers cannot smuggle "Skill_Owner".
+	for k := range p {
+		if strings.EqualFold(k, "skill_owner") && k != "skill_owner" {
+			delete(p, k)
+			changed = true
+		}
+	}
 	var fields struct {
 		Text  string `json:"text"`
 		Owner string `json:"skill_owner"`
 	}
-	if err := json.Unmarshal(params, &fields); err != nil {
-		return nil, err
+	if rawText, ok := jsonFieldFold(p, "text"); ok {
+		if err := json.Unmarshal(rawText, &fields.Text); err != nil {
+			return nil, err
+		}
+	}
+	if rawOwner, ok := p["skill_owner"]; ok {
+		if err := json.Unmarshal(rawOwner, &fields.Owner); err != nil {
+			return nil, err
+		}
 	}
 	refs, err := assistantskills.References(fields.Text)
 	if err != nil {
 		return nil, &rpc.Error{Code: "skill_unavailable", Message: err.Error(), Data: json.RawMessage(`{"delivered":"none"}`)}
 	}
 	if len(refs) == 0 || fields.Owner != "" {
+		if changed {
+			return json.Marshal(p)
+		}
 		return params, nil
-	}
-	var p map[string]json.RawMessage
-	if err := json.Unmarshal(params, &p); err != nil {
-		return nil, err
 	}
 	p["skill_owner"], _ = json.Marshal(d.sessionSkillOwner())
 	return json.Marshal(p)

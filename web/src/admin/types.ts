@@ -134,6 +134,39 @@ export interface LinkPair {
   command: string;
 }
 
+export type DeviceSharingIneligibleReason =
+  | "answer_only_credential"
+  | "link_credential"
+  | "peer_credential"
+  | "extension_credential"
+  | "pair_credential"
+  | "master_credential"
+  | "restricted_credential"
+  | "other_authority"
+  | "revoked"
+  | string;
+
+export interface DeviceSharingOwner {
+  owner_subject: string | null;
+  binding_revision: number;
+  revoked: boolean;
+  enrollable: boolean;
+  ineligible_reason?: DeviceSharingIneligibleReason;
+}
+
+export interface OwnerSubject {
+  owner_subject: string;
+  label: string;
+  revision: number;
+}
+
+export interface DeviceOwnerBinding {
+  credential_id: string;
+  owner_subject: string | null;
+  binding_revision: number;
+  revoked: boolean;
+}
+
 export interface Device {
   id: string;
   name: string;
@@ -143,6 +176,7 @@ export interface Device {
   last_seen?: string;
   revoked_at?: string;
   machine_id?: string;
+  sharing_owner?: DeviceSharingOwner;
 }
 
 export interface PhonePair {

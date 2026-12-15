@@ -273,7 +273,7 @@ func (h *Hub) messageSendState(mid, sid, id string, status int, body []byte) pro
 
 func stripReservedSendFields(params map[string]any) {
 	for key := range params {
-		for _, reserved := range []string{"creation_id", "incarnation", "caller", "submission", "share_authority", "skill_owner", "relay_from"} {
+		for _, reserved := range []string{"creation_id", "incarnation", "caller", "submission", "share_authority", "skill_owner", "relay_from", "owner_subject", "owner_approval_handled", "launcher_note"} {
 			if strings.EqualFold(key, reserved) {
 				delete(params, key)
 				break

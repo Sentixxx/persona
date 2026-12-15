@@ -94,3 +94,45 @@ func TestOrdinarySkillsRequireCapableNodeButPlainChatDoesNot(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionSkillsRefusesNonStringFields(t *testing.T) {
+	devices := newTestDevices(t)
+	for _, params := range []string{
+		`{"session_id":"s1","text":5}`,
+		`{"session_id":"s1","Text":5}`,
+		`{"session_id":"s1","TEXT":{"a":1}}`,
+		`{"session_id":"s1","text":"hi","skill_owner":5}`,
+	} {
+		if out, err := devices.prepareSessionSkills(json.RawMessage(params)); err == nil {
+			t.Fatalf("prepareSessionSkills(%s) = %s, want refused", params, out)
+		}
+	}
+	for _, params := range []string{`{"session_id":"s1","text":null}`, `{"session_id":"s1","text":"hi","skill_owner":null}`} {
+		if _, err := devices.prepareSessionSkills(json.RawMessage(params)); err != nil {
+			t.Fatalf("prepareSessionSkills(%s): %v", params, err)
+		}
+	}
+}
+
+func TestSessionSkillsDiscardsOnlyCallerLanguageBeforeCheckingDuplicates(t *testing.T) {
+	devices := newTestDevices(t)
+	const prefix = `{"PROMPT_LANGUAGE":"forged","prompt_language":"other",`
+	prepared, err := devices.prepareSessionSkills(json.RawMessage(prefix + `"text":"hello"}`))
+	if err != nil || string(prepared) != `{"text":"hello"}` {
+		t.Fatalf("caller language survived preparation: %s, %v", prepared, err)
+	}
+	for _, fields := range []string{
+		`"session_id":"s1","session_id":"s2"`,
+		`"text":"first","Text":"second"`,
+		`"skill_owner":"one","\u017fkill_owner":"two"`,
+		`"creation_id":"one","Creation_ID":"two"`,
+		`"caller":{},"CALLER":{}`,
+		`"share_mode":"one","Share_Mode":"two"`,
+		`"owner_input":false,"OWNER_INPUT":true`,
+		`"text":"hello"}{`,
+	} {
+		if out, err := devices.prepareSessionSkills(json.RawMessage(prefix + fields + `}`)); err == nil {
+			t.Fatalf("accepted ambiguous or malformed fields %s: %s", fields, out)
+		}
+	}
+}
