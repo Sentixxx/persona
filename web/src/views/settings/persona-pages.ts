@@ -52,6 +52,7 @@ const PAGE_OF_ANCHOR: Record<string, PersonaPage> = {
   "default-permissions": "security",
   "readonly-mode": "security",
   "approval-mirror-main": "security",
+  "approval-inline-preview": "security",
   "outbound-messages": "security",
   "standing-authorizations": "security",
   "owner-reply-approval": "security",

@@ -16,6 +16,8 @@ export interface AssistantState extends AgentAutoNamingState, CacheKeepaliveStat
   notes_effective?: string;
   main_tasks_quiet?: boolean;
   approval_mirror_main?: boolean;
+  approval_inline_preview?: boolean;
+  approval_inline_preview_max_chars?: number;
   start_requested_tasks?: boolean;
   workspace_naming_version?: string;
   task_workspace_preference?: "prefer-existing" | "prefer-new";

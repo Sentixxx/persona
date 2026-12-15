@@ -54,6 +54,29 @@ async function render() { await act(async () => root.render(<AssistantSettings r
 const toggle = () => [...host.querySelectorAll<HTMLElement>("[role='switch']")].find((s) => s.getAttribute("aria-label") === "Show approvals in the main chat");
 
 describe("Settings › Assistant › approval mirroring", () => {
+  it("saves the preview cap and switch independently and keeps the last confirmed value", async () => {
+    Object.assign(assistant, { approval_inline_preview: true, approval_inline_preview_max_chars: 8000 });
+    await render();
+    const limit = () => host.querySelector<HTMLInputElement>('input[aria-label="Preview length"]')!;
+    const preview = () => host.querySelector<HTMLElement>('[aria-label="Preview outgoing messages"]')!;
+    expect(limit().value).toBe("8000");
+    await act(async () => { limit().focus(); limit().value = "8001"; limit().blur(); });
+    expect(limit().value).toBe("8000");
+    expect(puts).toEqual([]);
+    await act(async () => { limit().focus(); limit().value = "500"; limit().blur(); });
+    await flush();
+    expect(limit().value).toBe("500");
+    await act(async () => preview().click());
+    await flush();
+    expect(limit()).toBeNull();
+    expect(puts).toEqual([{ approval_inline_preview_max_chars: 500 }, { approval_inline_preview: false }]);
+    rejectWrite = true;
+    await act(async () => preview().click());
+    await flush();
+    expect(preview().getAttribute("aria-checked")).toBe("false");
+    expect(toggle()?.getAttribute("aria-checked")).toBe("true");
+  });
+
   it("defaults on, explains the shared request and saves the reversible choice", async () => {
     await render();
     expect(toggle()?.getAttribute("aria-checked")).toBe("true");

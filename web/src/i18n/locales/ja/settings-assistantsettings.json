@@ -1,4 +1,9 @@
 {
+  "approval_inline_preview": "送信するメッセージをプレビュー",
+  "approval_inline_preview_hint": "宛先と本文を特定できる場合は、新しい承認カードに表示します。承認が必要な送信の条件は変わりません。",
+  "approval_inline_preview_max_chars": "プレビューの最大文字数",
+  "approval_inline_preview_max_chars_hint": "200〜8000 文字で指定します。既定は 8000 文字です。長い本文には省略したことを表示します。",
+  "approval_inline_preview_max_chars_invalid": "200〜8000 の整数を入力してください。",
   "auto_naming": "分かりにくいセッション名を修正",
   "auto_naming_hint": "デフォルトでは明らかに使えない名前だけを、セッションごとに1回修正します。情報整理用のモデルを使います。自分で付けた名前は上書きしません。",
   "auto_naming_max": "自動改名の上限",

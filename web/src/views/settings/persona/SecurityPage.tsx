@@ -25,6 +25,7 @@ export function SecurityPage({ manager, info, scopedApi, setInfo }: SecurityPage
   const [permissionBusy, setPermissionBusy] = useState(false);
   const [readonlyBusy, setReadonlyBusy] = useState(false);
   const [mirrorBusy, setMirrorBusy] = useState(false);
+  const [previewBusy, setPreviewBusy] = useState(false);
   const [ownerApprovalBusy, setOwnerApprovalBusy] = useState(false);
 
   const setPermission = async (mode: string) => {
@@ -64,6 +65,23 @@ export function SecurityPage({ manager, info, scopedApi, setInfo }: SecurityPage
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
     } finally {
       setMirrorBusy(false);
+    }
+  };
+
+  const savePreview = async (change: { approval_inline_preview: boolean } | { approval_inline_preview_max_chars: number }) => {
+    setPreviewBusy(true);
+    try {
+      const response = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: change });
+      if (response.manager !== manager || ("approval_inline_preview" in change
+        ? response.approval_inline_preview !== change.approval_inline_preview
+        : response.approval_inline_preview_max_chars !== change.approval_inline_preview_max_chars)) {
+        throw new Error(t("settings-assistantsettings.owner_approval_unconfirmed"));
+      }
+      setInfo((current) => current?.manager === manager ? { ...current, ...change } : current);
+    } catch (error) {
+      toast(t("settings-assistantsettings.save_failed", { error: errorText(error) }), "error");
+    } finally {
+      setPreviewBusy(false);
     }
   };
 
@@ -129,6 +147,33 @@ export function SecurityPage({ manager, info, scopedApi, setInfo }: SecurityPage
         {typeof info?.approval_mirror_main === "boolean" && (
           <Row label={t("settings-assistantsettings.approval_mirror_main")} hint={t("settings-assistantsettings.approval_mirror_main_hint")} wrapHint stackOnNarrow anchor="approval-mirror-main">
             <Switch on={info.approval_mirror_main} onChange={(v) => void setApprovalMirror(v)} disabled={mirrorBusy || info.manager !== manager} label={t("settings-assistantsettings.approval_mirror_main")} />
+          </Row>
+        )}
+        {typeof info?.approval_inline_preview === "boolean" && (
+          <Row label={t("settings-assistantsettings.approval_inline_preview")} hint={t("settings-assistantsettings.approval_inline_preview_hint")} wrapHint stackOnNarrow anchor="approval-inline-preview">
+            <Switch on={info.approval_inline_preview} onChange={(on) => void savePreview({ approval_inline_preview: on })}
+              disabled={previewBusy || info.manager !== manager} label={t("settings-assistantsettings.approval_inline_preview")} />
+          </Row>
+        )}
+        {info?.approval_inline_preview && typeof info.approval_inline_preview_max_chars === "number" && (
+          <Row label={t("settings-assistantsettings.approval_inline_preview_max_chars")} hint={t("settings-assistantsettings.approval_inline_preview_max_chars_hint")} wrapHint stackOnNarrow>
+            <input key={`${manager}:${info.approval_inline_preview_max_chars}:${previewBusy}`}
+              type="number" min={200} max={8000} step={1} required defaultValue={info.approval_inline_preview_max_chars}
+              aria-label={t("settings-assistantsettings.approval_inline_preview_max_chars")}
+              className="w-24 rounded-control bg-field px-3 py-2 text-meta text-ink shadow-inset-field"
+              disabled={previewBusy || info.manager !== manager}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") event.currentTarget.blur();
+                if (event.key === "Escape") event.currentTarget.value = String(info.approval_inline_preview_max_chars);
+              }}
+              onBlur={({ currentTarget }) => {
+                if (!currentTarget.validity.valid) {
+                  currentTarget.value = String(info.approval_inline_preview_max_chars);
+                  toast(t("settings-assistantsettings.approval_inline_preview_max_chars_invalid"), "error");
+                } else if (currentTarget.valueAsNumber !== info.approval_inline_preview_max_chars) {
+                  void savePreview({ approval_inline_preview_max_chars: currentTarget.valueAsNumber });
+                }
+              }} />
           </Row>
         )}
       </Group>

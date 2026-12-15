@@ -284,10 +284,38 @@ export function PermissionBody({ ix, sourceLabel, sourceHref, onOpenSource }: { 
         ) : (
           <p data-permission-from title={from} className="truncate text-[12px] leading-snug text-ink-3">{from}</p>
         ))}
+      {!hideContext && ix.kind === "permission" && ix.gated_command && ix.outward_write && ix.message_preview &&
+        <MessagePreviewBlock preview={ix.message_preview} />}
       {ix.gated_command
         ? <GatedPermissionDetails ix={ix} summary={ix.gated_command} fullCommand={!!text} />
         : <ToolPermissionDetails ix={ix} fullCommand={!!text} />}
       {text && <PermissionContextBlock key={ix.id} text={text} agent={!!agentText} viewSource={context?.sourceItemId ? card?.viewSource : undefined} />}
+    </div>
+  );
+}
+
+function MessagePreviewBlock({ preview }: { preview: NonNullable<Interaction["message_preview"]> }) {
+  const target = preview.target_name?.trim();
+  const id = preview.target_id?.trim();
+  if (!id || !preview.body?.trim()) return null;
+  return (
+    <div data-message-preview="" className="flex min-w-0 flex-col gap-1.5 rounded-control bg-inset px-2.5 py-2 shadow-hairline">
+      <p data-message-preview-target={preview.target_kind ?? ""} className="text-label text-ink [overflow-wrap:anywhere]">
+        <span className="text-submeta text-ink-3">{t("chat-interactions.message_preview_to")}</span>{" "}
+        {target && target !== id && <bdi className="font-medium">{target} </bdi>}
+        <bdi>{id}</bdi>
+      </p>
+      {!!preview.mentions?.length && (
+        <p data-message-preview-mentions="" className="flex flex-wrap gap-1 text-submeta text-ink-2">
+          {t("chat-interactions.message_preview_mentions")}
+          {preview.mentions.map((label) => <span key={label} className="rounded-control bg-surface px-1.5 [overflow-wrap:anywhere]">@{label}</span>)}
+        </p>
+      )}
+      <div data-message-preview-body="" role="group" aria-label={t("chat-interactions.message_preview_body")}
+        className="max-h-56 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] text-meta leading-relaxed text-ink">
+        {preview.body}
+      </div>
+      {preview.truncated && <p data-message-preview-truncated="" className="text-submeta font-medium text-attention">{t("chat-interactions.message_preview_truncated")}</p>}
     </div>
   );
 }

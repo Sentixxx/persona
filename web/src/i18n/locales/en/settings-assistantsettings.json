@@ -1,4 +1,9 @@
 {
+  "approval_inline_preview": "Preview outgoing messages",
+  "approval_inline_preview_hint": "Show the recipient and text on new approval cards when both are clear. This does not change which messages need approval.",
+  "approval_inline_preview_max_chars": "Preview length",
+  "approval_inline_preview_max_chars_hint": "Show 200–8000 characters. The default is 8000. Longer messages are marked as shortened.",
+  "approval_inline_preview_max_chars_invalid": "Enter a whole number between 200 and 8000.",
   "auto_naming": "Fix unhelpful session names",
   "auto_naming_hint": "By default, fixes only clearly unusable names, once per session. Uses your information sorting model. Names you set yourself are never replaced.",
   "auto_naming_max": "Maximum name changes",

@@ -1180,6 +1180,14 @@ export interface Interaction {
   plan_then?: string;
   tool_input?: Record<string, unknown>;
   gated_command?: GatedCommandSummary;
+  message_preview?: {
+    target_name?: string;
+    target_id?: string;
+    target_kind?: "group" | "dm" | "topic" | "";
+    mentions?: string[];
+    body?: string;
+    truncated?: boolean;
+  };
   /** The manager proved this shell card's command only reads (`docs/protocol/protocol.md`, "Read-only commands"). */
   read_only_command?: boolean;
   /** A trusted connector gate marked this as an outward write on behalf of the owner. */

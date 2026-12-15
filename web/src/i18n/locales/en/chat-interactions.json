@@ -1,4 +1,8 @@
 {
+  "message_preview_to": "To",
+  "message_preview_mentions": "Mentions",
+  "message_preview_body": "Message",
+  "message_preview_truncated": "Preview shortened. Review the full command before approving.",
   "bash_source": "From {origin} · {session}",
   "decision_view_source": "View in Chat",
   "decision_skip_label": "Skip",

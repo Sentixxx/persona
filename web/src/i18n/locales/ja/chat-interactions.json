@@ -1,4 +1,8 @@
 {
+  "message_preview_to": "送信先",
+  "message_preview_mentions": "メンション",
+  "message_preview_body": "メッセージ",
+  "message_preview_truncated": "本文の一部を省略しています。承認前にコマンド全文を確認してください。",
   "bash_source": "送信元：{origin} · {session}",
   "decision_view_source": "チャットで表示",
   "decision_skip_label": "スキップ",

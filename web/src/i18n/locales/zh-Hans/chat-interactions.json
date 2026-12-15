@@ -1,4 +1,8 @@
 {
+  "message_preview_to": "发送给",
+  "message_preview_mentions": "提及",
+  "message_preview_body": "消息正文",
+  "message_preview_truncated": "预览已截断，请在批准前查看完整命令。",
   "bash_source": "来自 {origin} · {session}",
   "decision_view_source": "在对话中查看",
   "decision_skip_label": "跳过",
