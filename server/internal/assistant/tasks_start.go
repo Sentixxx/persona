@@ -65,6 +65,14 @@ func (s *Service) startPlanWithRelease(ctx context.Context, id string, edits []P
 	if from != planOpen && (automatic == nil || automatic.replacement == nil || !failedAutomaticRelease(p)) {
 		return nil, errPlanNotOpen
 	}
+	irreversible := planOwnerStep(p.Tasks) == ownerStepIrreversible
+	if irreversible && (!ownerStarts(ctx) || automatic != nil) ||
+		automatic != nil && automatic.replacement != nil && planOwnerStep(automatic.replacement.Tasks) == ownerStepIrreversible {
+		return nil, planInvalid{i18n.Err("assistant-tasks.irreversible_plan_owner_start")}
+	}
+	if irreversible && len(edits) > len(p.Tasks) {
+		return nil, planInvalid{i18n.Err("assistant-tasks.irreversible_plan_scope_changed")}
+	}
 	var retryVersion *time.Time
 	admitted := false
 	if automatic != nil && automatic.replacement != nil {
@@ -87,9 +95,14 @@ func (s *Service) startPlanWithRelease(ctx context.Context, id string, edits []P
 		}()
 	}
 	supervisors := make([]string, len(p.Tasks))
-	for i := range p.Tasks {
-		if i < len(edits) {
-			applyPlanEdit(&p.Tasks[i], edits[i])
+	for i := range min(len(p.Tasks), len(edits)) {
+		before := p.Tasks[i]
+		applyPlanEdit(&p.Tasks[i], edits[i])
+		if irreversible {
+			if irreversibleScopeChanged(before, p.Tasks[i], edits[i]) {
+				return nil, planInvalid{i18n.Err("assistant-tasks.irreversible_plan_scope_changed")}
+			}
+			p.Tasks[i].Workspace, p.Tasks[i].WorkspaceResolved, p.Tasks[i].WorkspaceInferred = before.Workspace, before.WorkspaceResolved, before.WorkspaceInferred
 		}
 	}
 	// A waiting card can gain a matching task or repository link after planning.
@@ -98,6 +111,13 @@ func (s *Service) startPlanWithRelease(ctx context.Context, id string, edits []P
 	}
 	for i := range p.Tasks {
 		task := &p.Tasks[i]
+		reviewed := *task
+		if task.OwnerStep == ownerStepIrreversible {
+			if task.Machine == "" {
+				return nil, planInvalid{i18n.Err("assistant-tasks.irreversible_plan_scope_changed")}
+			}
+			task.MachinePolicy = machineFixed
+		}
 		var request *BriefRequest
 		if task.Brief != nil {
 			request = task.Brief.Request
@@ -219,6 +239,10 @@ func (s *Service) startPlanWithRelease(ctx context.Context, id string, edits []P
 				return nil, planInvalid{err}
 			}
 			s.resolveTaskRepo(ctx, &p.Tasks[i]) // where it runs after the card's edits (its workspace, not the plan's cwd)
+			if task.OwnerStep == ownerStepIrreversible && (task.Machine != reviewed.Machine || task.Cwd != reviewed.Cwd ||
+				task.Repo != reviewed.Repo || taskRunDir(*task) != taskRunDir(reviewed)) {
+				return nil, planInvalid{i18n.Err("assistant-tasks.irreversible_plan_scope_changed")}
+			}
 		} else if p.Tasks[i].ReservedTodoID == "" {
 			p.Tasks[i].ReservedTodoID = firstNonEmpty(p.Tasks[i].ReuseTodo, p.Tasks[i].TodoID, "todo_"+randomHex(8))
 		}
@@ -248,6 +272,9 @@ func (s *Service) startPlanWithRelease(ctx context.Context, id string, edits []P
 	p.State = planStarted
 	for i := range p.Tasks {
 		p.Tasks[i].OwnerStarted = ownerStarts(ctx)
+		if irreversible {
+			continue
+		}
 		// Remembered by startTaskAgent once admission fixed the folder that runs: its repository is the kind, never
 		// the one the plan was made from when the workspace is in another (#8259).
 		p.Tasks[i].rememberKind = remember

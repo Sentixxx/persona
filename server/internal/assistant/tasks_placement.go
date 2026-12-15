@@ -293,6 +293,12 @@ func appendDeferredPromptSection(prompt, section string) string {
 func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (mid, sid string, err error) {
 	shareDel := t.shareDelegation
 	t.shareDelegation = nil
+	if t.OwnerStep == ownerStepIrreversible {
+		if !t.OwnerStarted {
+			return "", "", i18n.Err("assistant-tasks.irreversible_plan_owner_start")
+		}
+		t.MachinePolicy = machineFixed
+	}
 	p := newPlacement(t.Machine, "enforce")
 	if prev := t.Placement; prev != nil && (prev.TaskID == "" && t.Reroute != nil || prev.ReasonKey == placementReasonExtension || prev.ReasonKey == placementReasonFallback) {
 		// Start on the landing shown on the plan card or chosen by automatic placement, retaining its audit evidence.
@@ -581,6 +587,8 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	}
 	if t.Readonly {
 		prompt += "\n\n" + prompts.RenderReadonlyTaskConstraint(answerLanguage(s.hello(ctx).Locale))
+	} else if t.OwnerStep == ownerStepIrreversible {
+		prompt += "\n\n" + prompts.RenderIrreversibleTaskConstraint(answerLanguage(s.hello(ctx).Locale))
 	}
 	if t.planFirst {
 		prompt += "\n\n" + prompts.RenderPlanFirstTaskConstraint()

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 )
@@ -124,8 +125,17 @@ func (s *Service) planWithSpace(ctx context.Context, p *TaskPlan) *TaskPlan {
 	}
 	cp := *p
 	copied := false
+	if p.State == planOpen && planOwnerStep(p.Tasks) == ownerStepIrreversible {
+		cp.Tasks = slices.Clone(p.Tasks)
+		copied = true
+		cp.Suggestion = nil
+		for index := range cp.Tasks {
+			task := &cp.Tasks[index]
+			task.Schedule, task.ScheduleTitle, task.ScheduleBasis = "", "", ""
+		}
+	}
 	s.todos.mu.RLock()
-	for i, task := range p.Tasks {
+	for i, task := range cp.Tasks {
 		if task.TodoID == "" || task.Error == "" && task.ErrorCode == "" && task.WorkspaceError == nil && task.Start == nil {
 			continue
 		}
@@ -156,41 +166,17 @@ func (s *Service) planStartPresentation(ctx context.Context, p *TaskPlan) *assis
 		return nil
 	}
 	orchestrates := s.isLeader(ctx, p.Conversation) || (s.isMain(ctx, p.Conversation) && !s.mainPlansWait)
-	outbound := s.trackPolicy(ctx, p.Space).ConfirmOutbound || slices.ContainsFunc(p.Tasks, func(task PlanTask) bool {
-		return len(task.MemoryTopic) > 0
-	})
-	legacy := false
-	for _, task := range p.Tasks {
-		if task.ConfirmOutbound == nil {
-			legacy = true
-		} else if *task.ConfirmOutbound {
-			outbound = true
+	tasks := make([]cardpolicy.PlanStartTask, len(p.Tasks))
+	for index, task := range p.Tasks {
+		tasks[index] = cardpolicy.PlanStartTask{
+			Readonly: task.Readonly, Sensitive: len(task.MemoryTopic) != 0, ConfirmOutbound: task.ConfirmOutbound,
+			OwnerStep: task.OwnerStep != "", RequestGate: task.RequestGate != "", Continuation: task.continuationNeedsOwner(orchestrates),
 		}
 	}
-	reason := assistantwire.PlanStartReasonStartAuthorization
-	switch {
-	case outbound:
-		reason = assistantwire.PlanStartReasonOutboundConfirmation
-	case planOwnerStep(p.Tasks) != "":
-		reason = assistantwire.PlanStartReasonOwnerStep
-	case slices.ContainsFunc(p.Tasks, func(task PlanTask) bool { return task.RequestGate != "" }):
-		reason = assistantwire.PlanStartReasonRequestGate
-	case slices.ContainsFunc(p.Tasks, func(task PlanTask) bool { return task.continuationNeedsOwner(orchestrates) }):
-		reason = assistantwire.PlanStartReasonContinuation
-	case legacy:
-		// An old plan without the decision cannot be classified without calling the tagging model on every read. Keep its
-		// previous client behavior rather than claiming a known gate or a useful trust offer.
-		return nil
-	}
-	start := &assistantwire.PlanStartView{Reason: reason}
-	if reason != assistantwire.PlanStartReasonStartAuthorization {
-		return start
-	}
-	covered := s.trustCover(ctx)
-	for i, task := range p.Tasks {
-		if !task.Readonly && !trustedTask(covered, task) {
-			start.Remember = append(start.Remember, i)
-		}
+	start := cardpolicy.PlanStartView(tasks, s.trackPolicy(ctx, p.Space).ConfirmOutbound)
+	if start != nil && len(start.Remember) != 0 {
+		covered := s.trustCover(ctx)
+		start.Remember = slices.DeleteFunc(start.Remember, func(index int) bool { return trustedTask(covered, p.Tasks[index]) })
 	}
 	return start
 }

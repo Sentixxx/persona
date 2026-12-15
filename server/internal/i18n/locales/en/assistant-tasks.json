@@ -1,4 +1,6 @@
 {
+  "irreversible_plan_owner_start": "Approve this irreversible task using its Start card.",
+  "irreversible_plan_scope_changed": "These changes need a new Start card. Ask the Assistant to show the updated plan.",
   "placement_hit_unresponsive": "unresponsive (no recent report)",
   "placement_hit_pending": "connection pending",
   "placement_hit_blocked": "blocked by placement scheduler",

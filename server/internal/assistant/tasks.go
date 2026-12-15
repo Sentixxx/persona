@@ -852,6 +852,9 @@ func (s *Service) planStartsAtOnce(ctx context.Context, tasks []PlanTask) bool {
 // planAutoStartReasons gives each task's reason in plan order, or nil if the whole plan must wait. A scheduled
 // round's grant is read only if a task needs it (schedule_grant.go).
 func (s *Service) planAutoStartReasons(ctx context.Context, tasks []PlanTask, granted func() func(PlanTask) bool) []string {
+	if planOwnerStep(tasks) == ownerStepIrreversible {
+		return nil
+	}
 	trusted := s.trustCover(ctx)
 	requested := s.startRequestedTasks(ctx)
 	reasons := make([]string, len(tasks))

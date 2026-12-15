@@ -311,6 +311,35 @@ func TestBriefingNoticeFirstTurnAndRestart(t *testing.T) {
 	}
 }
 
+func TestInventoryCleanupApprovalCannotBeRemembered(t *testing.T) {
+	fixture := newGrantFixture(t)
+	machine, session := fixture.round("deps", nil)
+	id, out := fixture.plan(machine, session, "/wt/app/deps-1", map[string]any{
+		"owner_step": ownerStepIrreversible, "title": "Remove sample cache entries", "prompt": inventoryCleanupPrompt,
+	})
+	if !waitsForStart(out) || id == "" {
+		t.Fatalf("cleanup did not wait: %s", out)
+	}
+	path := "/api/v1/task-plans/" + id
+	var card struct{ Plan TaskPlan }
+	if err := json.Unmarshal(request(fixture.s, http.MethodGet, path, "").Body.Bytes(), &card); err != nil {
+		t.Fatal(err)
+	}
+	if card.Plan.Tasks[0].Schedule != "" || card.Plan.Tasks[0].ScheduleBasis != "" {
+		t.Fatalf("offered a schedule grant: %+v", card.Plan.Tasks[0])
+	}
+	if response := request(fixture.s, http.MethodPost, path+"/start", `{"remember":true,"schedule_grant":true}`); response.Code != http.StatusOK {
+		t.Fatalf("Start failed: %s", response.Body)
+	}
+	waitFor(t, "approved cleanup", func() bool { return fakeStarts(fixture.f) == 1 })
+	if kinds := storedTrust(t, fixture.s.store().(*profileTaskStore).memStore); len(kinds) != 0 {
+		t.Fatalf("remembered a general rule: %v", kinds)
+	}
+	if task, _ := taskByID(fixture.s, "deps"); task.liveGrant() != nil {
+		t.Fatalf("remembered a schedule rule: %+v", task.StartGrant)
+	}
+}
+
 // The owner asked for a schedule that updates the dependencies; the first round's task waits on its card, which names
 // the schedule. The owner starts it and lets the schedule start these by itself: the next round, a clean one, starts
 // its task at once (#8045). On main the second round waited for Start too.

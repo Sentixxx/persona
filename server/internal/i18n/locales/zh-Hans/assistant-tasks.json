@@ -1,4 +1,6 @@
 {
+  "irreversible_plan_owner_start": "请在计划卡片上点击「开始」，确认执行这项不可逆操作。",
+  "irreversible_plan_scope_changed": "修改后的计划需要重新确认。请让助手发一张新的「开始」卡。",
   "placement_hit_unresponsive": "无响应（长时间未上报）",
   "placement_hit_pending": "连接中",
   "placement_hit_blocked": "被调度器屏蔽",

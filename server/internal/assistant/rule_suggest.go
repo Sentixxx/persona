@@ -206,7 +206,7 @@ func (s *Service) ruleEvidence() ruleEvidenceStore {
 // ruleStartable: Start on a plan with t in it is an answer about t's kind: a task of its own that changes files. A
 // read-only task never waits for Start, and a task leader's worker is started by its leader.
 func ruleStartable(t PlanTask) bool {
-	return !t.Readonly && t.Parent == "" && t.Machine != "" && t.Cwd != ""
+	return !t.Readonly && t.Parent == "" && t.Machine != "" && t.Cwd != "" && t.OwnerStep != ownerStepIrreversible
 }
 
 // rulePlanRuns counts, per kind (trustKey), the plans (oldest first) the owner started in a row up to the latest; a
@@ -215,6 +215,9 @@ func ruleStartable(t PlanTask) bool {
 func rulePlanRuns(plans []*TaskPlan) (runs map[string]int, task map[string]PlanTask) {
 	runs, task = map[string]int{}, map[string]PlanTask{}
 	for _, p := range plans {
+		if planOwnerStep(p.Tasks) == ownerStepIrreversible {
+			continue
+		}
 		seen := map[string]bool{} // a plan counts once for a kind, however many of its tasks are of it
 		for _, t := range p.Tasks {
 			k := trustKey(t)
@@ -661,7 +664,7 @@ func (s *Service) ruleFor(ctx context.Context, id string, l i18n.Lang) *proto.Ru
 // Start and the owner started that kind ruleSuggestAfter times. p itself is not changed (the suggestion is never kept
 // with the plan). A plan of a space that confirms what leaves it gets none: it waits for Start whatever is trusted.
 func (s *Service) planWithSuggestion(ctx context.Context, p *TaskPlan, l i18n.Lang) *TaskPlan {
-	if p == nil || p.State != planOpen {
+	if p == nil || p.State != planOpen || planOwnerStep(p.Tasks) == ownerStepIrreversible {
 		return p
 	}
 	for _, t := range p.Tasks {
