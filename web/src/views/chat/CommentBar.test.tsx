@@ -12,7 +12,7 @@ import { CommentBar, placeCommentBar, placePaneDockedBar, type CommentBarBounds 
 import { preloadCommentBar } from "./CommentBarOverlay";
 import { CommentMarks } from "./CommentMarks";
 import { preloadCommentsPopover } from "./CommentCard";
-import { QuoteBars } from "./Quote";
+import { QuoteBars } from "./ComposerQuoteBars";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

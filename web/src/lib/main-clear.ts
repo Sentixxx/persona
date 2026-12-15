@@ -8,7 +8,7 @@ import { t } from "../i18n";
 import { toast } from "../ui/atoms";
 import { api, ApiError, credentialOwner, errorText } from "./api";
 import { getComposerFiles } from "./composer-files";
-import { getComposerImages } from "./composer-images";
+import { getComposerImages, getComposerPreparingImages } from "./composer-images";
 import { hasImageDraft } from "./composer-images-index";
 import { conversationPage } from "./conversation-page";
 import type { ComposerCommand } from "./extension-prompts";
@@ -138,6 +138,7 @@ function currentMainClearRisk(sid: string): MainClearRisk {
     attachments: Boolean(mid && (
       hasImageDraft(key) ||
       getComposerImages(key).length > 0 ||
+      getComposerPreparingImages(key).length > 0 ||
       getComposerFiles(key).length > 0
     )),
   };

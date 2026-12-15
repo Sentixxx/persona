@@ -1,8 +1,10 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { loadPages } from "../../lib/lazy-page";
 import type { UserMessage } from "../../lib/turns";
 import { Composer } from "./Composer";
-import { QuoteBar, QuoteBlock, quoteSource } from "./Quote";
+import { QuoteBar, quoteSource } from "./ComposerQuoteBars";
+import { QuoteBlock } from "./Quote";
 import { UserBubble } from "./SegmentView";
 
 vi.mock("../../lib/links", async (orig) => ({ ...(await orig<typeof import("../../lib/links")>()), useContexts: () => [] }));
@@ -24,7 +26,8 @@ describe("引用 above the composer", () => {
     expect(html).toContain('aria-label="取消引用"');
   });
 
-  it("keeps the input empty: the quote waits in the bar, not as > lines", () => {
+  it("keeps the input empty: the quote waits in the bar, not as > lines", async () => {
+    await loadPages();
     const store = new Map([["quote:t", JSON.stringify({ text: "第一行\n第二行", from: "Persona" })]]);
     vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null });
     const html = renderToStaticMarkup(<Composer draftKey="t" placeholder="…" onSend={async () => true} />);
