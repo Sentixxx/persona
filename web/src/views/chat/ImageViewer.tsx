@@ -359,6 +359,7 @@ export function ImageViewer({
     <div
       ref={box}
       role="dialog"
+      data-viewer-backdrop
       aria-modal="true"
       aria-label={[cur.label || t("chat-imageviewer.image"), many ? `${index + 1} / ${images.length}` : ""].filter(Boolean).join(" ")}
       tabIndex={-1}
