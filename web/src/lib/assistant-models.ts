@@ -10,6 +10,7 @@ import { agentId, isMarked, providerAgent, sessionAgent } from "./agent-kind";
 import { explicitLauncherModel } from "./compatibility";
 import { conversationKey, launcherOffered, NEW_CONVERSATION, pickedExecutionRoute, pickedEffort, pickedLauncher, pickedModel, pickedServiceTier, type AssistantLauncher } from "./assistant-chat";
 import { effortOfModel, type LauncherDefault } from "./launcher-models";
+import { resolveAgyEffortVariant } from "./model-variant-groups";
 import { providerTitle } from "./provider-names";
 import { currentModelRow, pillModel, sessionModelHost, type AssistantLaunchers, type ModelList, type PillView } from "./session-models";
 import { speedId, startSpeedTier } from "./session-speed";
@@ -187,7 +188,11 @@ export function assistantSetup(c: AssistantChat, info: AssistantLaunchers | unde
   const speed = tier ? { speed: speedId(tier) } : {};
   // An Antigravity variant pick carries its effort in the new model ID.
   const sessionEffort = (model?: string) => s?.agent === "agy" && model && model !== s.model ? undefined : s?.effort;
-  if (pick) return { provider: pick.launcher || (pick.runtime && pick.channel ? `execution:${encodeURIComponent(pick.channel)}:${encodeURIComponent(pick.runtime)}` : pick.channel || pick.runtime || ""), model: pick.model, effort: pick.effort ?? sessionEffort(pick.model), ...speed, source: "pick" };
+  if (pick) {
+    const variant = s?.agent === "agy" || pick.runtime === "agy" || pick.launcher === "agy" ? resolveAgyEffortVariant(pick.model, pick.effort) : undefined;
+    const changed = variant && !sameId(variant, pick.model);
+    return { provider: pick.launcher || (pick.runtime && pick.channel ? `execution:${encodeURIComponent(pick.channel)}:${encodeURIComponent(pick.runtime)}` : pick.channel || pick.runtime || ""), model: changed ? variant : pick.model, effort: changed ? undefined : pick.effort ?? sessionEffort(pick.model), ...speed, source: "pick" };
+  }
   const def = c.def === undefined ? info?.def : c.def;
   const mismatch = mainChatAgentMismatch(c, info);
   if (s && mismatch) return { provider: mismatch.actualLauncher, model: s.model || s.requested_model || undefined, effort: s.effort, ...speed, source: "own" };

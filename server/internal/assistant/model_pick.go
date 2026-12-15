@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -323,10 +324,14 @@ func (s *Service) pickEffortSet(ctx context.Context, machine, sid, effort string
 		return
 	}
 	err := s.updateModelPick(ctx, sid, func(p modelPick, had bool) (*modelPick, bool) {
-		if !had || p.MachineID != machine || p.Effort == effort {
+		if !had || p.MachineID != machine {
 			return nil, false
 		}
-		p.Effort, p.At = effort, time.Now().UTC()
+		nextModel, nextEffort := s.normalizeAgyVariantOn(ctx, machine, p.Launcher, p.Runtime, p.Model, effort, false)
+		if nextModel == p.Model && nextEffort == p.Effort {
+			return nil, false
+		}
+		p.Model, p.Effort, p.At = nextModel, nextEffort, time.Now().UTC()
 		return &p, true
 	})
 	if err != nil {
@@ -556,9 +561,13 @@ func fillRequestedModel(sess *proto.Session) {
 	if sess == nil || sess.ModelPick == nil || sess.ModelPick.Model == "" {
 		return
 	}
-	if sess.RequestedModel == nil || (*sess.RequestedModel == "" && sess.Model == "") {
-		m := sess.ModelPick.Model
-		sess.RequestedModel = &m
+	model := effectiveRequestedModel(sess.Agent, sess.Model, sess.ModelPick)
+	if model == "" {
+		return
+	}
+	if sess.RequestedModel == nil || (*sess.RequestedModel == "" && sess.Model == "") ||
+		(sess.ModelPick.Effort != "" && strings.EqualFold(strings.TrimSpace(*sess.RequestedModel), strings.TrimSpace(sess.ModelPick.Model))) {
+		sess.RequestedModel = &model
 	}
 }
 
@@ -646,6 +655,7 @@ func (s *Service) keepStartPick(ctx context.Context, sess *proto.Session, launch
 	if !hasRoute && (!allowEffortOnly || !validPickEffort(effort)) {
 		return // an effort alone without a purpose (iOS sends its last one with every start) is no pick: Model configuration still holds
 	}
+	model, effort = s.normalizeAgyVariantOn(ctx, sess.MachineID, sess.Launcher, cmp.Or(runtime, sess.Agent), model, effort, false)
 	ranModel := sess.Model
 	if ranModel == "" && sess.RequestedModel != nil {
 		ranModel = *sess.RequestedModel
@@ -678,6 +688,10 @@ func startModelMatches(asked, effort, ran string) bool {
 	}
 	if ran == "" {
 		return false
+	}
+	if resolved, ok := proto.ResolveEffortVariantModel(asked, effort); ok &&
+		strings.EqualFold(proto.TrimModelWindow(resolved), proto.TrimModelWindow(ran)) {
+		return true
 	}
 	if base, suffixEffort, ok := splitEffortSuffix(proto.TrimModelWindow(ran)); ok {
 		if base == proto.TrimModelWindow(asked) && (effort == "" || effort == suffixEffort) {
@@ -805,4 +819,202 @@ func (s *Service) modelPickRoutes() {
 		}
 		apierr.WriteJSON(w, map[string]any{"ok": true})
 	})
+}
+
+func isAgyRuntime(runtimeOrEngine string) bool {
+	s := strings.TrimSpace(runtimeOrEngine)
+	if s == "" {
+		return false
+	}
+	return proto.AssistantEngineKind(s) == "agy" || assistantKind(s) == "agy"
+}
+
+func (c *Service) launcherIsAgy(ctx context.Context, machine, launcher, runtime string) bool {
+	if isAgyRuntime(runtime) {
+		return true
+	}
+	if strings.TrimSpace(runtime) != "" {
+		return false
+	}
+	launcher = strings.TrimSpace(launcher)
+	if launcher == "" {
+		return false
+	}
+	if isAgyRuntime(launcher) {
+		return true
+	}
+	if l, ok := c.configuredLauncher(ctx, machine, launcher); ok {
+		if agent := cmp.Or(l.AgentType, l.Agent); agent != "" {
+			return isAgyRuntime(agent)
+		}
+	}
+	if m, ok := c.managedNamed(ctx, launcher); ok {
+		return isAgyRuntime(m.AgentType())
+	}
+	st := &c.models
+	st.zshrcMu.Lock()
+	seen := st.zshrc
+	st.zshrcMu.Unlock()
+	if seen == nil {
+		if store := c.store(); store != nil {
+			_, _ = memoSetting(ctx, store, launchersZshrcKey, &seen)
+		}
+	}
+	if machine != "" {
+		for _, l := range seen[machine] {
+			if l.Name == launcher {
+				return isAgyRuntime(l.Agent)
+			}
+		}
+	} else {
+		for _, list := range seen {
+			for _, l := range list {
+				if l.Name == launcher {
+					return isAgyRuntime(l.Agent)
+				}
+			}
+		}
+	}
+	return false
+}
+
+// normalizeAgyVariantOn folds an explicit effort level into a concrete Antigravity effort-variant model ID so callers
+// never persist or dispatch a misaligned pair such as model="...-medium" + effort="xhigh".
+//
+// When assistant-purpose cached catalog rows are present for (machine, launcher), only models belonging to a real
+// variant group are rewritten so lone models whose IDs happen to end in an effort word (for example "solo-max") stay
+// untouched. With clampUnsupported=true (cross-engine switches), an effort missing from the variant group clamps into
+// the catalog's supported levels for that family. When the catalog is cold/empty, only models already carrying a
+// recognized effort suffix are resolved via proto.ResolveEffortVariantModel.
+func (c *Service) normalizeAgyVariantOn(ctx context.Context, machine, launcher, runtime, model, effort string, clampUnsupported bool) (string, string) {
+	model = strings.TrimSpace(model)
+	effort = strings.TrimSpace(effort)
+	if model == "" || effort == "" || strings.EqualFold(effort, "auto") || proto.IsOrchestratorModelID(model) {
+		return model, effort
+	}
+	if !c.launcherIsAgy(ctx, machine, launcher, runtime) {
+		return model, effort
+	}
+	eff := strings.ToLower(effort)
+	if !slices.Contains(proto.EffortLevels, eff) {
+		return model, effort
+	}
+
+	modelCore := proto.TrimModelWindow(model)
+	window := model[len(modelCore):]
+	resolvedSuffix, hasSuffix := proto.ResolveEffortVariantModel(model, eff)
+	base := modelCore
+	if hasSuffix {
+		if splitBase, _, ok := splitEffortSuffix(strings.ToLower(modelCore)); ok {
+			base = modelCore[:len(splitBase)]
+		}
+	}
+
+	var rows []proto.AgentModel
+	if machine != "" && launcher != "" {
+		rows = c.cachedLauncherModelRows(withLauncherPurpose(ctx, "assistant"), machine, launcher)
+	}
+	if len(rows) > 0 {
+		variants := map[string]string{}
+		for _, row := range rows {
+			id := strings.TrimSpace(row.ID)
+			if row.Custom || id == "" || proto.IsOrchestratorModelID(id) {
+				continue
+			}
+			idCore := proto.TrimModelWindow(id)
+			rb, rl, ok := splitEffortSuffix(strings.ToLower(idCore))
+			if !ok || !slices.Contains(proto.EffortLevels, rl) || !strings.EqualFold(rb, base) {
+				continue
+			}
+			if _, exists := variants[rl]; !exists {
+				variants[rl] = id
+			}
+		}
+		isVariantGroup := len(variants) > 1 || (!hasSuffix && len(variants) >= 1)
+		if !isVariantGroup {
+			return model, effort
+		}
+		targetLevel := eff
+		if _, ok := variants[targetLevel]; !ok {
+			if !clampUnsupported {
+				return model, effort
+			}
+			supported := make([]string, 0, len(variants))
+			for _, lvl := range proto.EffortLevels {
+				if _, ok := variants[lvl]; ok {
+					supported = append(supported, lvl)
+				}
+			}
+			if len(supported) == 0 {
+				return model, effort
+			}
+			targetLevel = clampEffort(eff, supported)
+		}
+		target := variants[targetLevel]
+		if target == "" {
+			return model, effort
+		}
+		if window != "" && !strings.HasSuffix(strings.ToLower(target), proto.OneMillionSuffix) {
+			target += window
+		}
+		return target, ""
+	}
+
+	if hasSuffix {
+		return resolvedSuffix, ""
+	}
+	return model, effort
+}
+
+// effectiveRequestedModel projects a conversation's persisted pick into the effective requested model ID used for
+// reply-model attribution. It folds legacy misaligned Antigravity picks (for example model="...-medium",
+// effort="xhigh" -> "...-xhigh") and canonical folded base picks ("gemini-4-neon" + "xhigh" when running a variant of
+// that base) using only pick.Effort, never session.Effort, so genuine model downgrades still surface as mismatches.
+func effectiveRequestedModel(agent, actualModel string, pick *proto.ModelPick) string {
+	if pick == nil {
+		return ""
+	}
+	model := strings.TrimSpace(pick.Model)
+	effort := strings.ToLower(strings.TrimSpace(pick.Effort))
+	if model == "" || effort == "" || !slices.Contains(proto.EffortLevels, effort) {
+		return model
+	}
+	if isAgyRuntime(agent) || isAgyRuntime(pick.Runtime) || isAgyRuntime(pick.Launcher) {
+		if resolved, ok := proto.ResolveEffortVariantModel(model, effort); ok {
+			return resolved
+		}
+	}
+	actualCore := proto.TrimModelWindow(strings.TrimSpace(actualModel))
+	modelCore := proto.TrimModelWindow(model)
+	if actualCore != "" && !proto.IsOrchestratorModelID(actualCore) && !proto.IsOrchestratorModelID(modelCore) {
+		if base, _, ok := splitEffortSuffix(strings.ToLower(actualCore)); ok && strings.EqualFold(base, modelCore) {
+			return modelCore + "-" + effort + model[len(modelCore):]
+		}
+	}
+	return model
+}
+
+// resolveSegmentModeUpdate normalizes session.modes updates written back to a logical conversation segment so an
+// effort change on an Antigravity variant segment advances the stored variant model ID instead of leaving a misaligned
+// (model="...-medium", effort="xhigh") row in Postgres.
+func (c *Service) resolveSegmentModeUpdate(ctx context.Context, machine, launcher, engine, currentModel string, reqModel, reqEffort *string) (*string, *string) {
+	if reqEffort == nil {
+		return reqModel, reqEffort
+	}
+	effort := strings.TrimSpace(*reqEffort)
+	if effort == "" {
+		return reqModel, reqEffort
+	}
+	baseModel := strings.TrimSpace(currentModel)
+	if reqModel != nil {
+		baseModel = strings.TrimSpace(*reqModel)
+	}
+	if baseModel == "" {
+		return reqModel, reqEffort
+	}
+	nextModel, nextEffort := c.normalizeAgyVariantOn(ctx, machine, launcher, cmp.Or(engine, launcher), baseModel, effort, false)
+	if nextModel == baseModel && nextEffort == effort {
+		return reqModel, reqEffort
+	}
+	return &nextModel, &nextEffort
 }

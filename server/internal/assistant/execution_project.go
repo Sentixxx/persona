@@ -124,6 +124,10 @@ func (s *Service) projectPick(ctx context.Context, sid, machine string, in proto
 	if err != nil {
 		return in, err
 	}
+	if on == "" {
+		on = machine
+	}
+	p.spec.Model, p.spec.Effort = s.normalizeAgyVariantOn(ctx, on, p.launcher, p.spec.Runtime, p.spec.Model, p.spec.Effort, false)
 	in.Launcher, in.Runtime, in.Channel, in.Model, in.Effort = p.launcher, p.spec.Runtime, p.spec.Channel, p.spec.Model, p.spec.Effort
 	return in, nil
 }
@@ -229,16 +233,34 @@ func (s *Service) specSwitchRequest(ctx context.Context, p logicalSwitchRequest)
 	if (proto.IsExternalLauncher(p.Launcher) && p.Runtime == "" && p.Channel == "") || p.Launcher == "" && p.Runtime == "" && p.Channel == "" {
 		return p, nil
 	}
-	on := ""
-	if p.Runtime != "" || p.Channel != "" {
-		on = p.MachineID
-	}
-	got, err := s.execDecl(ctx).projectSpec(p.Launcher, proto.ExecutionSpec{Runtime: p.Runtime, Channel: p.Channel, Model: p.Model, Effort: p.Effort}, on)
+	launcher, spec, err := s.projectSwitchSpec(ctx, p.MachineID, p.Launcher, proto.ExecutionSpec{Runtime: p.Runtime, Channel: p.Channel, Model: p.Model, Effort: p.Effort})
 	if err != nil {
 		return p, &rpc.Error{Code: CodeBadRequest, Message: err.Error(), Data: json.RawMessage(`{"delivered":"none"}`)}
 	}
-	p.Launcher, p.Runtime, p.Channel, p.Model, p.Effort = got.launcher, got.spec.Runtime, got.spec.Channel, got.spec.Model, got.spec.Effort
+	p.Launcher, p.Runtime, p.Channel, p.Model, p.Effort = launcher, spec.Runtime, spec.Channel, spec.Model, spec.Effort
 	return p, nil
+}
+
+func (s *Service) projectSwitchSpec(ctx context.Context, machine, launcher string, spec proto.ExecutionSpec) (string, proto.ExecutionSpec, error) {
+	got, err := s.execDecl(ctx).projectSpec(launcher, spec, machine)
+	if err != nil {
+		return launcher, spec, err
+	}
+	if got.spec.Effort != "" && s.launcherIsAgy(ctx, machine, got.launcher, got.spec.Runtime) {
+		got.spec.Effort = sanitizeSwitchEffort("agy", got.spec.Effort)
+		got.spec.Model, got.spec.Effort = s.normalizeAgyVariantOn(ctx, machine, got.launcher, "agy", got.spec.Model, got.spec.Effort, true)
+	}
+	return got.launcher, got.spec, nil
+}
+
+func sanitizeSwitchEffort(runtime, effort string) string {
+	if !isAgyRuntime(runtime) || !slices.Contains(proto.EffortWords, effort) {
+		return effort
+	}
+	if effort == "none" {
+		return ""
+	}
+	return clampEffort(effort, proto.EffortLevels)
 }
 
 // withSwitchExec puts the turn a switch's target segment runs into params (assistant.segment.prepare / receipt), as
@@ -391,6 +413,7 @@ func (s *Service) projectStartSpec(ctx context.Context, machine string, params m
 			pick.launcher = launcher
 		}
 	}
+	pick.spec.Model, pick.spec.Effort = s.normalizeAgyVariantOn(ctx, machine, pick.launcher, pick.spec.Runtime, pick.spec.Model, pick.spec.Effort, false)
 	params["launcher"], params["runtime"], params["channel"] = pick.launcher, pick.spec.Runtime, pick.spec.Channel
 	params["agent_type"] = pick.spec.Runtime // a stale client launcher hint cannot select a different engine
 	if pick.spec.Model != "" {
@@ -417,7 +440,7 @@ func (s *Service) projectConversationStart(ctx context.Context, machine string, 
 		return p, err
 	}
 	p.Launcher, p.Runtime, p.Channel = pick.launcher, pick.spec.Runtime, pick.spec.Channel
-	p.Model, p.Effort = pick.spec.Model, pick.spec.Effort
+	p.Model, p.Effort = s.normalizeAgyVariantOn(ctx, machine, pick.launcher, pick.spec.Runtime, pick.spec.Model, pick.spec.Effort, false)
 	p.RequireLauncher = true
 	return p, nil
 }

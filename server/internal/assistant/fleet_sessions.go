@@ -771,12 +771,13 @@ func reconcileFoldedEffort(row *proto.Session) {
 	if row == nil || row.ModelPick == nil || row.ModelPick.Effort == "" || row.Model == "" {
 		return
 	}
-	base, suffixEffort, ok := splitEffortSuffix(proto.TrimModelWindow(row.Model))
-	if !ok || suffixEffort != row.ModelPick.Effort {
+	base, suffixEffort, ok := splitEffortSuffix(strings.ToLower(proto.TrimModelWindow(row.Model)))
+	if !ok || !strings.EqualFold(suffixEffort, row.ModelPick.Effort) {
 		return
 	}
-	pickModel := proto.TrimModelWindow(row.ModelPick.Model)
-	if pickModel == base || pickModel == proto.TrimModelWindow(row.Model) {
+	pickModel := strings.ToLower(proto.TrimModelWindow(row.ModelPick.Model))
+	pickBase, _, hasSuffix := splitEffortSuffix(pickModel)
+	if pickModel == base || hasSuffix && pickBase == base {
 		row.Effort = suffixEffort
 	}
 }

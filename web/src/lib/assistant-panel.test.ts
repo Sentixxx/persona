@@ -10,6 +10,7 @@ import { assistantPick, assistantPillView, assistantSetup, type AssistantChat } 
 import { assistantPanel, assistantPickOf } from "./assistant-panel";
 import type { LauncherModels } from "./launcher-models";
 import { panelSections } from "./model-panel";
+import { resolveAgyEffortVariant } from "./model-variant-groups";
 import type { AssistantLaunchers, ModelList } from "./session-models";
 import type { Session } from "./types";
 
@@ -500,5 +501,50 @@ describe("non-ID display names advertised in launcher.model (#18503)", () => {
     };
     expect(assistantPickOf({ provider: "agy", model: "Gemini 4 Neon (XHigh)" }, corrupted, null)).toBeNull();
     expect(assistantPickOf({ provider: "agy", model: "gemini-4-neon-xhigh" }, corrupted, null)).toEqual({ launcher: "agy", model: "gemini-4-neon-xhigh" });
+  });
+});
+
+it("resolves Antigravity effort siblings without changing the window or orchestrator", () => {
+  expect(resolveAgyEffortVariant("gemini-test-neon-medium[1m]", "xhigh")).toBe("gemini-test-neon-xhigh[1m]");
+  expect(resolveAgyEffortVariant("GEMINI-TEST-NEON-MEDIUM", "XHIGH")).toBe("GEMINI-TEST-NEON-xhigh");
+  expect(resolveAgyEffortVariant("gemini-test-neon-xhigh", "xhigh")).toBe("gemini-test-neon-xhigh");
+  expect(resolveAgyEffortVariant("gemini-test-neon-medium", "auto")).toBeUndefined();
+  expect(resolveAgyEffortVariant("gemini-test-neon-medium", "")).toBeUndefined();
+  expect(resolveAgyEffortVariant("gemini-test-neon", "xhigh")).toBeUndefined();
+  expect(resolveAgyEffortVariant("gemini-pro-orchestrator-high", "xhigh")).toBeUndefined();
+});
+
+it("resolves a legacy misaligned agy variant pick (medium + xhigh) in assistantSetup and assistantPillView", () => {
+  const agyInfo: AssistantLaunchers = {
+    launchers: [{ name: "agy", agent: "agy", source: "agy", assistant: true }],
+    unavailable: [],
+  };
+  const agyCatalog: ModelList = {
+    list: {
+      agent: "agy",
+      models: [
+        { id: "gemini-test-neon-medium", name: "Gemini Test Neon (Medium)", efforts: ["low", "medium", "high", "xhigh"], default_effort: "medium" },
+        { id: "gemini-test-neon-xhigh", name: "Gemini Test Neon (XHigh)", efforts: ["low", "medium", "high", "xhigh"], default_effort: "xhigh" },
+      ],
+    },
+  };
+  const c = chat({
+    session: session({
+      agent: "agy",
+      launcher: "agy",
+      model: "gemini-test-neon-xhigh",
+      requested_model: "gemini-test-neon-medium",
+      effort: "xhigh",
+      model_pick: { launcher: "agy", model: "gemini-test-neon-medium", effort: "xhigh" },
+    }),
+  });
+  const setup = assistantSetup(c, agyInfo);
+  expect(assistantPickOf({ provider: "agy", model: "gemini-test-neon-medium", effort: "xhigh" }, agyCatalog.list, null))
+    .toEqual({ launcher: "agy", model: "gemini-test-neon-xhigh" });
+  expect(setup).toEqual({ provider: "agy", model: "gemini-test-neon-xhigh", source: "pick" });
+  expect(assistantPillView(c, setup, agyInfo, agyCatalog)).toMatchObject({
+    engine: "agy",
+    model: "Gemini Test Neon",
+    effort: "xhigh",
   });
 });

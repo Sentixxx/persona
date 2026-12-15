@@ -15,6 +15,7 @@ import type { AssistantSetup } from "./assistant-models";
 import { ALL_EFFORTS, defaultModel, effortOfModel, modelName, typedModelOffered, type AgentModel, type LauncherModels } from "./launcher-models";
 import { launcherSupervisionPolicy } from "./launcher-supervision";
 import { validModelId } from "./model-id";
+import { resolveAgyEffortVariant } from "./model-variant-groups";
 import { cleanSetup, type PanelConfig, type PanelModel, type PanelProvider, type PanelState } from "./model-panel";
 import { providerTitle } from "./provider-names";
 import { currentModelRow, modelLabel, type AssistantLaunchers, type ModelList } from "./session-models";
@@ -123,6 +124,12 @@ export function assistantPanel(setup: AssistantSetup, info: AssistantLaunchers |
  *  null: nothing to keep (an ID the hub would refuse, or the setup the chat already keeps as `current`). */
 export function assistantPickOf(config: PanelConfig, list: LauncherModels | null | undefined, current: PanelConfig | null): ModelPick | null {
   if (!validModelId(config.model)) return null;
+  if (list?.agent === "agy" || (!list && config.provider === "agy")) {
+    const variant = resolveAgyEffortVariant(config.model, config.effort);
+    if (variant && (!list?.models.length || list.models.some((model) => model.id.toLowerCase() === variant.toLowerCase()))) {
+      config = { ...config, model: variant, effort: undefined };
+    }
+  }
   const row = list?.models.find((m) => m.id === config.model);
   if (current && current.provider === config.provider && current.model === config.model && (current.effort || "") === (config.effort || "")) return null;
   const pick: ModelPick = { launcher: config.provider };

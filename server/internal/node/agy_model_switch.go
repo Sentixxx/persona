@@ -227,21 +227,30 @@ func appendAgyModelWindow(target, window string) string {
 }
 
 func (n *Node) agyPaneEffortModel(launcher, model, effort string) string {
+	resolved, _ := n.agyRuntimeModelEffort(launcher, model, effort)
+	return resolved
+}
+
+func (n *Node) agyRuntimeModelEffort(launcher, model, effort string) (string, string) {
 	model = strings.TrimSpace(model)
-	eff := strings.ToLower(strings.TrimSpace(effort))
+	effort = strings.TrimSpace(effort)
+	eff := strings.ToLower(effort)
 	if model == "" || !slices.Contains(proto.EffortLevels, eff) || proto.IsOrchestratorModelID(model) {
-		return model
+		return model, effort
 	}
 	modelCore := proto.TrimModelWindow(model)
 	if catalog := n.agyCatalogModels(launcher); len(catalog) > 0 {
 		base := trimAgyEffortSuffix(modelCore)
 		variants := agyCatalogVariantGroup(catalog, cmp.Or(base, modelCore))
 		if target := variants[eff]; target != "" && (base == "" || len(variants) > 1) {
-			return appendAgyModelWindow(target, model[len(modelCore):])
+			return appendAgyModelWindow(target, model[len(modelCore):]), ""
 		}
-		return model
+		return model, effort
 	}
-	return agyEffortModel(model, eff)
+	if resolved, ok := proto.ResolveEffortVariantModel(model, eff); ok {
+		return resolved, ""
+	}
+	return model, effort
 }
 
 func agySameModel(a, b string) bool {

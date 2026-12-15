@@ -196,9 +196,25 @@ func (s *Service) finishModel(ctx context.Context, id string, params map[string]
 		}
 		return i18n.Err("assistant-models.err_not_launcher")
 	}
+	inheritedMainModel := id == purposeMain && params["model"] == nil
 	if externalProvider(b.Provider) {
 		if err := s.applyExternalScope(ctx, id, params, b); err != nil {
 			return err
+		}
+	} else if !inheritedMainModel && b.Model != "" && b.Effort != "" {
+		turn, hasTurn := params["exec"].(proto.ExecTurn)
+		machine, _ := params["machine_id"].(string)
+		model, effort := s.normalizeAgyVariantOn(ctx, machine, name, turn.Spec.Runtime, b.Model, b.Effort, false)
+		if model != b.Model {
+			b.Model, b.Effort = model, effort
+			if effort == "" {
+				delete(params, "effort")
+			}
+			if hasTurn {
+				turn.WireModel, turn.WireEffort = model, effort
+				turn.Spec.Model, turn.Spec.Effort = model, effort
+				params["exec"] = turn
+			}
 		}
 	}
 	if err := checkModelID(b.Model); err != nil {
