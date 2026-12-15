@@ -593,6 +593,9 @@ func (s *Service) startOn(ctx context.Context, machine string, p StartParams, ma
 		if d, ok := s.device(ctx, machine); ok {
 			err = apierr.OnMachine(err, d.Name) // claude_missing on a sample user's MacBook (docs/assistant/onboarding.md 4.6)
 		}
+		if p.Space == SpaceHealth && sendUnknown(err) {
+			return proto.Session{}, &healthStartError{error: err, launcher: used}
+		}
 		return proto.Session{}, err
 	}
 	if roleStart && (res.SessionID != p.NewSessionID || res.PermissionMode != proto.ModePlan) {

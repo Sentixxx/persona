@@ -190,6 +190,18 @@ func healthTellOffline(err error) bool {
 	return errors.Is(err, apierr.ErrOffline) || errors.Is(err, ErrNoDevice)
 }
 
+type healthStartError struct {
+	error
+	launcher string
+}
+
+func (failure *healthStartError) Unwrap() error { return failure.error }
+
+func (s *Service) healthStartWasClaude(ctx context.Context, machine string, err error) bool {
+	failure, ok := errors.AsType[*healthStartError](err)
+	return ok && failure.launcher != "" && s.launcherAgent(withUnhidden(ctx, failure.launcher), machine, failure.launcher) == "claude"
+}
+
 // deliverHealthTell reports whether later sentences may proceed and whether this row newly failed.
 func (s *Service) deliverHealthTell(ctx context.Context, st healthTellStore, r db.HealthTell) (advance, newFailure bool) {
 	if time.Since(r.CreatedAt) > 24*time.Hour {
@@ -262,9 +274,7 @@ func (s *Service) deliverHealthTell(ctx context.Context, st healthTellStore, r d
 		if healthTellOffline(err) {
 			return false, false
 		}
-		binding, bindErr := s.resolveModel(ctx, "assistant")
-		claude := bindErr == nil && s.launcherAgent(ctx, machine, strings.TrimPrefix(binding.Provider, "launcher.")) == "claude"
-		return s.healthTellAttempt(ctx, st, r, err, sendUnknown(err) && !claude)
+		return s.healthTellAttempt(ctx, st, r, err, sendUnknown(err) && !s.healthStartWasClaude(ctx, machine, err))
 	}
 	ref := SessionRef{MachineID: sess.MachineID, SessionID: sess.SessionID}
 	s.keepTrainingChat(ctx, day, ref, true)

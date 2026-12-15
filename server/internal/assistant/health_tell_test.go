@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 type healthTellMemStore struct {
@@ -215,5 +216,32 @@ func TestHealthTellRetryReceipt(t *testing.T) {
 	b := tellHealth(t, s, "retry-client", "different")
 	if a.ID != b.ID || a.Duplicate || !b.Duplicate || len(st.rows) != 1 || st.row(t, a.ID).Text != "first" {
 		t.Fatalf("receipts: %+v %+v", a, b)
+	}
+}
+
+func TestHealthTellUncertainStartUsesSelectedLauncher(t *testing.T) {
+	for _, test := range []struct {
+		launcher, channel, fallback string
+		claude                      bool
+	}{
+		{channel: proto.NativeChannel("claude"), fallback: "cx", claude: true},
+		{launcher: "cx", fallback: "claude"},
+		{launcher: "gw", fallback: "cx", claude: true},
+		{launcher: "codex-gw", fallback: "claude"},
+	} {
+		t.Run(test.channel+test.launcher, func(t *testing.T) {
+			service, hub := mainChatFixture(t)
+			ctx := t.Context()
+			hub.devices = []Device{{ID: "server", Name: "Server", Online: true, Reachable: true, ClaudeVersion: "2.1.322"}}
+			_ = service.modelProviders(ctx)
+			setModel(t, service, "assistant", ModelBinding{Provider: "launcher." + test.fallback})
+			hub.answerNode(DeviceAssistantSend, func(string, json.RawMessage) (any, error) {
+				return nil, context.DeadlineExceeded
+			})
+			_, err := service.startOn(ctx, "server", StartParams{Text: "Record a walk", Space: SpaceHealth, Launcher: test.launcher, Channel: test.channel}, false)
+			if !sendUnknown(err) || service.healthStartWasClaude(ctx, "server", err) != test.claude {
+				t.Fatalf("uncertain start on %+v: %v", test, err)
+			}
+		})
 	}
 }
