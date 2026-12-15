@@ -9,7 +9,8 @@ import { statusWord } from "../../lib/todo-wait-reason";
 import { TodoAskLine } from "../TodoAsk";
 import { decisionDismissed, reportText, reviewState } from "../../lib/supervision";
 import { VerificationReport } from "./VerificationReport";
-import { openPanel } from "../../lib/panel";
+import { getPanel, openPanel } from "../../lib/panel";
+import { leaveChat } from "../../lib/handoff";
 import { TaskWaitInfo } from "./TaskWaitInfo";
 import { LatestReport } from "./Supervision";
 import { useStore } from "../../lib/store";
@@ -104,7 +105,7 @@ export function TaskPanel({ todoId, onClose }: { todoId: string; onClose: () => 
           mid={chosen.machine_id}
           sid={chosen.session_id}
           // the bubble before × opens the Agent shown (the one ⌄ picked) as its own page
-          panel={{ kind: "task", onClose, page: { name: "session", mid: chosen.machine_id, sid: chosen.session_id }, title: todo.title, sub: subtitle, items: taskItems, beside: switcher.length > 1 ? <AgentSwitch agents={switcher} /> : undefined }}
+          panel={{ kind: "task", onClose, openPage: <OpenAgentPage page={{ name: "session", mid: chosen.machine_id, sid: chosen.session_id }} onClose={onClose} />, title: todo.title, sub: subtitle, items: taskItems, beside: switcher.length > 1 ? <AgentSwitch agents={switcher} /> : undefined }}
           // what the task's result waits on from the user (#2056), and what its agent last reported, as it wrote it (#3181),
           // over its agent's chat
           banner={waitInfo || ask || reportText(todo.supervision) || planned?.workspace ? (
@@ -180,9 +181,17 @@ function PanelMore({ items }: { items: MenuItem[] }) {
 /** An agent the main conversation's dock shows that no task stands for (#1113; iOS opens it in the task's sheet): its
  * own chat, whose header is the panel's (its state, title and machine; ⋯ opens it in a new window). */
 export function AgentPanel({ mid, sid, onClose }: { mid: string; sid: string; onClose: () => void }) {
+  const page: Route = { name: "session", mid, sid };
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <ChatView key={`${mid}/${sid}`} mid={mid} sid={sid} panel={{ kind: "agent", onClose, page: { name: "session", mid, sid }, items: [openInWindow({ name: "session", mid, sid })] }} />
+      <ChatView key={`${mid}/${sid}`} mid={mid} sid={sid} panel={{ kind: "agent", onClose, openPage: <OpenAgentPage page={page} onClose={onClose} />, items: [openInWindow(page)] }} />
     </div>
   );
+}
+
+function OpenAgentPage({ page, onClose }: { page: Route; onClose: () => void }) {
+  return <IconButton icon="chat" label={t("sidepanel.open_agent_page")} onClick={() => {
+    leaveChat(page, true, getPanel() ?? undefined);
+    onClose();
+  }} />;
 }

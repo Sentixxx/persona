@@ -135,7 +135,7 @@ describe("startupMatcher", () => {
       "chat-attachedphotos": attachedPhotoMessages,
       sidepanel: sidepanelMessages,
     };
-    // Prefix entries deliberately retain conversation_tasks_empty, agents_progress, agent_failed and background too.
+    // Prefix entries deliberately retain conversation_tasks_empty, agents_progress and agent_failed too.
     const eager: Record<string, Set<string>> = {
       "lib-engines": new Set(),
       "lib-workflows": new Set([
@@ -143,7 +143,8 @@ describe("startupMatcher", () => {
         "phase_untitled", "expand_run", "collapse_run",
       ]),
       "chat-attachedphotos": new Set(["photo"]),
-      sidepanel: new Set(["back", "background", "close", "conversation_tasks", "conversation_tasks_empty"]),
+      // The panel's header and its Back, Close and expand controls load with the panel.
+      sidepanel: new Set(["conversation_tasks", "conversation_tasks_empty"]),
     };
     for (const [namespace, messages] of Object.entries(catalogs)) {
       for (const name of Object.keys(messages)) {

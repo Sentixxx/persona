@@ -10,7 +10,7 @@ import type { TextAnchor } from "../../lib/comments";
 import { attentionReason, externalLink, failureReason, isStoppedAgent, resumeCommand, sessionCan, sessionCanRename, sessionDisplayTab, sessionMenuActions, sourceSubtitle, sessionTitle, sessionTitleDetail, shortPath, activityOf, stateOf, tabLabel, uuid, viewOf } from "../../lib/format";
 import { useHerdrTabName } from "../../lib/agents-display";
 import { conversationPage } from "../../lib/conversation-page";
-import { navigate, type Route, type SessionView } from "../../lib/router";
+import { navigate, type SessionView } from "../../lib/router";
 import { canShowTerminal, composerSlot, otherView, terminalJump, terminalWaits, useSessionView, viewOnlyRow } from "../../lib/session-view";
 import { invalidateOverviewPanel } from "../../lib/use-shortcuts";
 import { resumeInTerminal, terminalResume } from "../../lib/agent-resume";
@@ -152,7 +152,7 @@ import { PageBoundary } from "../PageBoundary";
 import { ViewLayer } from "../session/ViewLayer";
 import { conversationTitle } from "../assistant/conversations";
 import { useDirectionName } from "../../lib/direction-names";
-import { chatPlaceIn, dropChatPlace, firstLineInView, handoffFrom, leaveChat, openTask, type ChatPlace, type HandoffFrom } from "../../lib/handoff";
+import { chatPlaceIn, dropChatPlace, firstLineInView, handoffFrom, openTask, type ChatPlace, type HandoffFrom } from "../../lib/handoff";
 import { externalOpening, openerOf } from "../../lib/conversation-origins";
 import { usePersona } from "../assistant/Persona";
 import { agentLabel } from "../../lib/mentions";
@@ -406,12 +406,11 @@ function panelBelongsToAgent(panel: Panel | null, mid: string, sid: string): boo
 /** In a side panel (TaskPanel, AgentPanel; #3333, iOS #3255; opened while Agents open in the side panel, #5424): the
  *  chat's one-line header is the panel's only one. It closes the panel (× at its end), may stand for the task (its title,
  *  with `sub` in the title's tooltip), starts ⋯ with the panel's own actions and, beside the title, what the panel
- *  puts there (a task's ⌄ to switch between its agents); the same space's other agents are left out. With `page`, a chat
+ *  puts there (a task's ⌄ to switch between its agents); the same space's other agents are left out. With `openPage`, a chat
  *  bubble before × opens the Agent shown as its own page (`/s/…`, as from the Agents list) and the panel closes. */
 export type PanelChrome = {
   onClose: () => void;
-  /** The page of the Agent the panel shows: the header's "Open Agent page" button. */
-  page?: Route;
+  openPage?: React.ReactNode;
   title?: string;
   sub?: string;
   beside?: React.ReactNode;
@@ -4042,7 +4041,8 @@ export const Header = memo(function Header({
   }, [menu.anchor]);
   const tabs = useMenu();
   const panel = usePanel();
-  const { back: panelBack, openTerminal: openSideTerminal } = useSidePanelHeader();
+  const panelHeader = useSidePanelHeader();
+  const openSideTerminal = panelHeader.openTerminal;
   const mutes = useStore((s) => s.mutes);
   const features = useStore((s) => s.features);
   // archived (the Archived page listed it, or it was archived here): the menu offers Restore instead of archive / delete
@@ -4096,13 +4096,6 @@ export const Header = memo(function Header({
     if (openSideTerminal && session) return openSideTerminal(session.machine_id, session.session_id);
     onTerminal?.();
     chrome?.onClose();
-  };
-  // the panel's Agent as its own page, the page it has in the Agents list; leaveChat keeps the conversation's place for
-  // Back, as the "Full page" way of opening Agents does (lib/agent-open.ts). The panel closes, its chat being that page now.
-  const openAgentPage = () => {
-    if (!chrome?.page) return;
-    leaveChat(chrome.page, true, getPanel() ?? undefined);
-    chrome.onClose();
   };
   const showFiles = Boolean(session && !assistant && session.cwd);
   const flipView = () => view && onView?.(otherView(view));
@@ -4300,7 +4293,7 @@ export const Header = memo(function Header({
       <header className="@container flex h-14 shrink-0 items-center gap-2 border-b border-line bg-page/85 px-3 backdrop-blur-md sm:px-4">
       <div className={headerSlot(Boolean(topCenter), "start")}>
         {onToggleSidebar && <ChatSidebarButton session={session} counted={!topCenter} onClick={onToggleSidebar} />}
-        {chrome && panelBack && <IconButton icon="arrowLeft" label={t("sidepanel.back")} onClick={panelBack} />}
+        {chrome && panelHeader.backButton}
       </div>
       <div data-chat-title-row className={cx("flex min-w-0 flex-1 items-center gap-0.5", Boolean(topCenter) && "max-lg:hidden")}>
         {pinned && !assistant && <span role="img" aria-label={t("chat-chatview.pinned")} title={t("chat-chatview.pinned")} className="mr-1 flex shrink-0 text-ink-3"><Icon name="pin" size={13} /></span>}
@@ -4424,8 +4417,9 @@ export const Header = memo(function Header({
           {othersNeed && <span aria-hidden className="pointer-events-none absolute top-0.5 right-0.5 size-2 rounded-full bg-attention shadow-[0_0_0_2px_var(--page)]" />}
         </span>
       )}
-      {chrome?.page && <IconButton icon="chat" label={t("chat-chatview.open_agent_page")} onClick={openAgentPage} />}
-      {chrome && <IconButton icon="x" label={t("sidepanel.close")} onClick={chrome.onClose} />}
+      {chrome?.openPage}
+      {chrome && panelHeader.expandButton}
+      {chrome && panelHeader.closeButton}
       </div>
       {menu.anchor && (menuLayout || !isAgentMenu) && <Menu anchor={menu.anchor} onClose={menu.close} align={menuAlign} items={items} />}
       {tabs.anchor && (

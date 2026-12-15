@@ -3,7 +3,7 @@
 // One panel at a time: opening from outside replaces it and clears the back stack; drilling in from inside the active
 // side panel pushes the previous panel onto a bounded back stack. Session panels close when the page moves to another
 // conversation; a link, a task and an Agent stay until closed (they are not tied to the conversation they came from).
-import { createContext, useContext, useSyncExternalStore } from "react";
+import { createContext, useContext, useSyncExternalStore, type ReactNode } from "react";
 import type { DiffScope } from "./comments";
 import { followSubagentLink } from "./subagent-link";
 
@@ -22,6 +22,9 @@ export interface OpenPanelOptions {
 
 interface SidePanelHeaderControls {
   back?: () => void;
+  backButton?: ReactNode;
+  expandButton?: ReactNode;
+  closeButton?: ReactNode;
   openTerminal?: (mid: string, sid: string) => void;
 }
 
