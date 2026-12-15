@@ -392,6 +392,42 @@ func TestUnhandledAskGoesUp(t *testing.T) {
 	}
 }
 
+func TestAskTickMovesOnlyUndeliveredQuestionsBeforeExpiry(t *testing.T) {
+	env := newRouteEnv(t, nil, true)
+	ix := askQuestion("ix_chain_expiry", "worker-1")
+	done := env.raise(ix)
+	t.Cleanup(func() {
+		_ = env.s.resolve(ix.ID, proto.Resolution{Dismiss: true})
+		answerOf(t, done)
+	})
+	env.noticeWith("lead1", ix.ID)
+	env.settle()
+	env.supervisorState(proto.StatusIdle, proto.StatusWorking)
+	now := time.Now()
+	tick := func(delivered, claimed bool, remaining time.Duration, want string) {
+		t.Helper()
+		env.s.fleet.mu.Lock()
+		pending := env.s.fleet.interactions[ix.ID]
+		pending.route.delivered, pending.claimed = delivered, claimed
+		pending.ix.ExpiresAt = now.Add(remaining)
+		env.s.fleet.mu.Unlock()
+		env.s.askTick(now)
+		env.s.fleet.mu.Lock()
+		defer env.s.fleet.mu.Unlock()
+		if pending.told || pending.route.at() != want {
+			t.Fatalf("delivered=%v claimed=%v remaining=%s: got %+v, told=%v, want %s", delivered, claimed, remaining, pending.route, pending.told, want)
+		}
+	}
+	tick(false, false, 3*time.Minute, "lead1")
+	tick(true, false, time.Minute, "lead1")
+	tick(false, true, time.Minute, "lead1")
+	tick(false, false, time.Minute, "conv1")
+	env.noticeWith("conv1", ix.ID)
+	if env.pushesOf(ix.ID) != 0 {
+		t.Fatal("the owner was notified on timeout")
+	}
+}
+
 // A leader (and then the main conversation) on a long turn has not neglected the card: its hold does not count while
 // the conversation works, so a card does not climb merely because the turn is long; its time starts when the turn
 // ends. A conversation still on a turn askBusyMax after the card came is stuck instead, and the card moves on: past the

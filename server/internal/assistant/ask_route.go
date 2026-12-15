@@ -708,6 +708,11 @@ func (s *Service) routedTo(id, self string, main bool) (string, bool) {
 	return p.route.todo, true
 }
 
+func (r *askRoute) holdLocked(s *Service, now, expires time.Time) int {
+	undelivered := !r.delivered && !r.parked && r.step+1 < len(r.ladder) && now.Before(expires)
+	return cardpolicy.AskCardHold(now, r.held, r.since, expires, undelivered, false, r.busyLocked(s), false, askHoldFor, askBusyMax)
+}
+
 // askTick moves each card held past askHoldFor one rung up, to the next conversation. The time a card has spent with
 // a conversation on a turn does not count (busyLocked): it is being worked through, not waiting to be looked at. A
 // conversation still on a turn askBusyMax after the card came is stuck instead, and its time counts again. A permission
@@ -737,7 +742,7 @@ func (s *Service) askTick(now time.Time) {
 	s.fleet.mu.Lock()
 	for id, p := range s.fleet.interactions {
 		if r := p.route; r != nil && len(r.ladder) > 1 && !r.parked &&
-			p.ix.Kind == proto.IxQuestion && !p.claimed && !p.told && now.Sub(r.since) >= askHoldFor {
+			p.ix.Kind == proto.IxQuestion && !p.claimed && !p.told && r.holdLocked(s, now, p.ix.ExpiresAt) == cardpolicy.HoldMove {
 			questions[id] = questionRungs{ix: p.ix, route: *r}
 		}
 	}
@@ -771,11 +776,11 @@ func (s *Service) askTick(now time.Time) {
 		ownerOnly := p.ix.Kind == proto.IxPermission || p.ix.Kind == proto.IxPlan
 		release := ownerOnly && !r.parked && r.step+1 < len(r.ladder) && r.needsYouLocked(s)
 		if !release {
-			if r.busyLocked(s) && now.Sub(r.held) < askBusyMax {
+			switch r.holdLocked(s, now, p.ix.ExpiresAt) {
+			case cardpolicy.HoldPause:
 				r.since = now // its conversation is on a turn: the hold starts again once the turn ends
 				continue
-			}
-			if now.Sub(r.since) < askHoldFor {
+			case cardpolicy.HoldWait:
 				continue
 			}
 		}
@@ -797,18 +802,24 @@ func (s *Service) askTick(now time.Time) {
 		}
 		next := r.nextStep(r.step+1, eligible)
 		park := next == len(r.ladder)
+		early := !release && now.Sub(r.since) < askHoldFor
 		if park {
+			if early {
+				continue
+			}
 			next = r.nextStep(0, eligible)
 			if next == len(r.ladder) {
 				continue // the revocation sweep settles questions with a disallowed reviewer
 			}
 		}
-		r.step = next
+		r.step, r.delivered = next, false
 		r.since, r.held = now, now
 		if !park {
 			reason := fmt.Sprintf("not handled in %v", askHoldFor)
 			if release {
 				reason = "its supervisor needs the user"
+			} else if early {
+				reason = "undelivered and about to expire"
 			}
 			ups = append(ups, up{r.todo, r.at(), p.ix, r.step, reason})
 			continue
