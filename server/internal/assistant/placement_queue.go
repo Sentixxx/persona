@@ -511,7 +511,7 @@ func (s *Service) placementNoMatchReason(ctx context.Context, pl *placement, sco
 			}
 			hits = append(hits, placementHitText(lang, h))
 		}
-		entry := fmt.Sprintf("%s: %s", name, strings.Join(hits, ", "))
+		entry := fmt.Sprintf("%s: %s", name, strings.Join(hits, i18n.T(lang, "assistant-tasks.placement_part_sep")))
 		if onlyOffline {
 			offlineParts = append(offlineParts, entry)
 		} else {
