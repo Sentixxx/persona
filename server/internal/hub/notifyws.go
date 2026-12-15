@@ -395,10 +395,94 @@ func notifyMessage(kind string, payload map[string]any) map[string]any {
 		"machine_id": payload["machine_id"], "session_id": payload["session_id"],
 		"title": alert["title"], "subtitle": alert["subtitle"], "body": alert["body"],
 	}
-	for _, key := range [...]string{"interaction_id", "interaction_created_at", "id", "extension_notification", "todo", "todo_id", "health", "recording_id", "link", "route"} {
+	for _, key := range [...]string{"interaction_id", "interaction_created_at", "id", "extension_notification", "todo", "todo_id", "health", "recording_id", "link", "route", "share_id", "target_kind"} {
 		if value, ok := payload[key]; ok {
 			msg[key] = value
 		}
 	}
 	return msg
+}
+
+// notifyWSForCredentials delivers a security notification across live WebSocket
+// clients, offline notify rings, and Web Push strictly to enrolled credentials in allowed.
+func (h *Hub) notifyWSForCredentials(kind string, build localized, allowed map[string]bool) wsReach {
+	if len(allowed) == 0 {
+		return wsReach{}
+	}
+	msgs := map[i18n.Lang]map[string]any{}
+	msgIn := func(l i18n.Lang) map[string]any {
+		if m, ok := msgs[l]; ok {
+			return m
+		}
+		m := notifyMessage(kind, build(l))
+		msgs[l] = m
+		return m
+	}
+	encoded := map[i18n.Lang][]byte{}
+	msgFor := func(l i18n.Lang) []byte {
+		if b, ok := encoded[l]; ok {
+			return b
+		}
+		b, _ := json.Marshal(msgIn(l))
+		encoded[l] = b
+		return b
+	}
+	var reach wsReach
+	var web *webPusher
+	if h.push != nil {
+		web = h.push.webPusher()
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	live := map[string]bool{}
+	for c := range h.clients {
+		if c.role != roleFull || !c.has("ws_notify") || !allowed[c.device] {
+			continue
+		}
+		reach.reachable++
+		if b := msgFor(c.lang()); b != nil && c.queue(b) {
+			live[c.device] = true
+		}
+		reach.selected++
+	}
+	for device, ring := range h.rings.devices {
+		if !allowed[device] || live[device] {
+			continue
+		}
+		if msg := msgFor(ring.lang); msg != nil {
+			ring.add(ringedNotify{at: h.rings.clock(), msg: msg})
+			reach.kept++
+		}
+	}
+	if web == nil {
+		reach.liveDelivered = len(live) != 0
+		return reach
+	}
+	browsers := web.list()
+	var open map[string]bool
+	if len(browsers) != 0 {
+		open = h.openWebDevicesLocked()
+	}
+	reach.liveDelivered = len(live) != 0
+	for _, s := range browsers {
+		if s.Credential == "" || !allowed[s.Credential] {
+			continue
+		}
+		if open[s.Device] || open[credentialKey(s.Credential)] {
+			continue
+		}
+		reach.reachable++
+		msg := webPushMessage(kind, msgIn(webPushLang(s, h.userLang)), false)
+		plain, err := fitWebPush(msg)
+		if err != nil {
+			h.logf("web push %s: %v", cmp.Or(s.Browser, s.Device), err)
+			continue
+		}
+		if !web.dispatchCurrent(s, plain, webpush.Message{TTL: webPushTTL, Urgency: webPushUrgency(kind), Topic: webpush.TopicFor(webPushTag(msg))}) {
+			continue
+		}
+		reach.selected++
+		reach.liveDelivered = true
+	}
+	return reach
 }

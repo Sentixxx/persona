@@ -177,6 +177,9 @@ func (s *Service) setArchived(ctx context.Context, machine, id string, on bool, 
 		recordSessionSeenAt(s, ctx, machine, id, time.Time{})
 		_ = s.call(ctx, machine, "assistant.cache_clear", map[string]any{"session_id": id}, nil)
 		s.handOverArchivedSide(ctx, id)
+		if database, ok := s.store().(*db.DB); ok {
+			_, _ = database.PauseConversationShares(context.WithoutCancel(ctx), machine, id, "conversation_archived")
+		}
 	}
 	s.publish(ctx) // the apps get the list with the flag now
 	return true, nil

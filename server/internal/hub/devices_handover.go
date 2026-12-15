@@ -40,6 +40,16 @@ func (h *Hub) devicesConfigFor(id string) devicewire.Config {
 			}
 		}
 	}
+	if len(out.ShareRoutingHandle) == 0 {
+		if store := h.managerShareHandleStore(); store != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			handle, err := store.EnsureManagerShareHandle(ctx, id)
+			cancel()
+			if err == nil && len(handle) == 16 {
+				out.ShareRoutingHandle = handle
+			}
+		}
+	}
 	out.AutoUpdateNodes = h.upd.nodesEnabled() && h.upd.isConfirmed()
 	for _, mc := range h.cfgEntries() {
 		if h.entryOwner(mc.ID) != id {

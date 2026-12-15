@@ -14,7 +14,40 @@ type shareRoutingStore interface {
 	VerifyShareAuthority(context.Context, string, devicewire.ShareAuthority) error
 }
 
+type managerShareHandleStore interface {
+	EnsureManagerShareHandle(context.Context, string) ([]byte, error)
+}
+
+type managerOwnerStore interface {
+	AdmitManagerOwner(context.Context, db.ManagerOwnerBinding) (func(), error)
+	ManagerOwnerBindings(context.Context, string) ([]db.ManagerOwnerBinding, error)
+	ManagerOwnerBindingByID(context.Context, string, string) (*db.ManagerOwnerBinding, error)
+	VerifyManagerOwnerBinding(context.Context, string, string, string) (int64, bool, error)
+	BindManagerOwner(context.Context, string, string, string, string, string, int64) (db.ManagerOwnerBinding, error)
+	UnbindManagerOwner(context.Context, string, string, string, string, int64) (db.ManagerOwnerBinding, error)
+	OwnerSubjectActiveCredentials(context.Context, string, string) ([]string, error)
+}
+
 func (h *Hub) shareRoutingStore() shareRoutingStore { s, _ := h.store.(shareRoutingStore); return s }
+func (h *Hub) managerShareHandleStore() managerShareHandleStore {
+	s, _ := h.store.(managerShareHandleStore)
+	return s
+}
+func (h *Hub) managerOwnerStore() managerOwnerStore { s, _ := h.store.(managerOwnerStore); return s }
+
+func (h *Hub) verifyAssistantBinding(ctx context.Context, conn *busConn, auth devicewire.AssistantShareAuthority) (bool, error) {
+	store := h.managerOwnerStore()
+	if store == nil || h.isMember() || h.sharingOrigin() == "" || !h.cfg.Sharing.Assistant ||
+		conn == nil || conn.ident.ID != string(auth.Manager) || string(auth.Issuer) != h.hubID() || auth.BindingRevision < 1 {
+		return false, nil
+	}
+	revision, verified, err := store.VerifyManagerOwnerBinding(ctx, h.hubID(), conn.ident.ID, string(auth.OwnerSubject))
+	return verified && revision == auth.BindingRevision, err
+}
+
+func init() {
+	handleTypedBus(devicewire.VerifyAssistantBindingMethod, "invalid assistant binding: ", (*Hub).verifyAssistantBinding)
+}
 func (h *Hub) retireShareMachine(ctx context.Context, id string) error {
 	if s := h.shareRoutingStore(); s != nil {
 		return s.RetireShareMachine(ctx, h.hubID(), id)

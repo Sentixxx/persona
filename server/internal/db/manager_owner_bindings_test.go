@@ -91,11 +91,25 @@ func TestManagerOwnerBindingsCRUDAndAudit(t *testing.T) {
 	if _, err := d.UnbindManagerOwner(ctx, issuer, "assistant", "admin-2", "Unbind stale", 2); !errors.Is(err, ErrEnrollmentConflict) {
 		t.Fatalf("stale unbind err = %v, want ErrEnrollmentConflict", err)
 	}
+	release, err := d.AdmitManagerOwner(ctx, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
+	_, unbindErr := d.UnbindManagerOwner(blocked, issuer, "assistant", "admin-2", "Concurrent unbind", 1)
+	cancel()
+	release()
+	if !errors.Is(unbindErr, context.DeadlineExceeded) {
+		t.Fatalf("unbind during an admitted share request: %v", unbindErr)
+	}
 	if _, err := d.UnbindManagerOwner(ctx, issuer, "assistant", "admin-2", "Temporary unbind", 1); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := d.ManagerOwnerBindingByID(ctx, issuer, "assistant"); err != nil || got != nil {
 		t.Fatalf("after unbind got (%v, %v), want (nil, nil)", got, err)
+	}
+	if release, err := d.AdmitManagerOwner(ctx, b); err != ErrOwnerAdmission || release != nil {
+		t.Fatalf("admitted an old manager binding after unbind: %v", err)
 	}
 	if _, err := d.BindManagerOwner(ctx, issuer, "assistant", subB.Subject, "admin-2", "Transfer after removal", 0); !errors.Is(err, ErrEnrollmentConflict) {
 		t.Fatalf("manager reassignment after unbind: %v", err)

@@ -87,6 +87,28 @@ func (d *DB) ManagerOwnerBindingByID(ctx context.Context, issuer, managerID stri
 	return &b, nil
 }
 
+func (d *DB) AdmitManagerOwner(ctx context.Context, binding ManagerOwnerBinding) (func(), error) {
+	tx, err := d.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	release := func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = tx.Rollback(cleanup)
+	}
+	var revision int64
+	err = tx.QueryRow(ctx, `SELECT m.revision FROM manager_owner_bindings m
+		JOIN bus_identities b ON b.id=m.manager_id AND b.role='manager'
+		WHERE m.issuer=$1 AND m.manager_id=$2 AND m.subject::text=$3 FOR SHARE OF b,m`,
+		binding.Issuer, binding.ManagerID, binding.Subject).Scan(&revision)
+	if err != nil || revision != binding.Revision || revision < 1 {
+		release()
+		return nil, ErrOwnerAdmission
+	}
+	return release, nil
+}
+
 // VerifyManagerOwnerBinding checks live that managerID is currently registered and
 // bound to subject under issuer.
 func (d *DB) VerifyManagerOwnerBinding(ctx context.Context, issuer, managerID, subject string) (int64, bool, error) {

@@ -67,6 +67,9 @@ func (d *DB) PutConversationDeletion(ctx context.Context, machine, session strin
 				if _, err = revokeConversationSharesTx(ctx, tx, seg.MachineID, seg.SessionID); err != nil {
 					return err
 				}
+				if _, err = tx.Exec(ctx, `DELETE FROM assistant_share_receipts WHERE machine_id=$1 AND session_id=$2`, seg.MachineID, seg.SessionID); err != nil {
+					return err
+				}
 			}
 			if _, err = revokeConversationSharesTx(ctx, tx, c.MachineID, c.SessionID); err != nil {
 				return err

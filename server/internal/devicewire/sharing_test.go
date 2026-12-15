@@ -7,7 +7,23 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
+
+func TestAssistantShareAuthorityJSON(t *testing.T) {
+	auth := devicewire.AssistantShareAuthority{Issuer: wireids.HubID("hub-1"), Manager: "assistant",
+		OwnerSubject: "00000000-0000-4000-8000-000000000001", BindingRevision: 2}
+	want := `{"issuing_authority":"hub-1","manager_id":"assistant","owner_subject":"00000000-0000-4000-8000-000000000001","binding_revision":2}`
+	raw, err := json.Marshal(auth)
+	if err != nil || string(raw) != want || !auth.Manager.Valid() || !auth.OwnerSubject.Valid() ||
+		devicewire.ManagerShareID("").Valid() || devicewire.OwnerSubjectID("").Valid() {
+		t.Fatalf("authority = %s, err = %v", raw, err)
+	}
+	var back devicewire.AssistantShareAuthority
+	if err := json.Unmarshal(raw, &back); err != nil || back != auth {
+		t.Fatalf("round trip = %+v, err = %v", back, err)
+	}
+}
 
 // The public share page is a published contract: typing PublicShareMessage.ID
 // and .Role must keep the exact JSON field names and values they had as plain

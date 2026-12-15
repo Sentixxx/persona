@@ -137,6 +137,12 @@ type Options struct {
 	// DoctorChecks returns manager-side self-check entries appended to a machine's node.doctor / node.doctor.fix
 	// report (for example, mismatches between selectable picker launchers and the execution catalog). nil: none.
 	DoctorChecks func(ctx context.Context, machine string, lang i18n.Lang, fix bool) []devicewire.DoctorCheck
+	// assistantShareLoader overrides assistant conversation snapshot loading (tests).
+	// nil uses the built-in Postgres + live session loader.
+	assistantShareLoader func(ctx context.Context, machine, session string) (assistantConversationSnapshot, error)
+	// SyncAssistantHistory performs an on-demand catch-up sync of one physical
+	// assistant conversation segment into the Manager ledger before sharing reads.
+	SyncAssistantHistory func(ctx context.Context, machine, session string)
 }
 
 // Devices is every computer the manager carries.
