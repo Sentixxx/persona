@@ -49,7 +49,7 @@ export function MachinePathLink({ mid, cwd, path, line, readOnly, title, classNa
         {children}
       </a>
       {preview && preview.path === resolved && (
-        <FileImagePreview mid={preview.mid} cwd={preview.cwd} path={preview.path} onClose={() => setPreview(null)} onOpenFile={() => openPanel(preview)} />
+        <FileImagePreview mid={preview.mid} cwd={preview.cwd} pictures={[{ path: preview.path }]} onClose={() => setPreview(null)} onOpenFile={() => openPanel(preview)} />
       )}
     </>
   );

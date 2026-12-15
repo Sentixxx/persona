@@ -40,7 +40,7 @@ describe("documents an answer names (iOS DocumentCards)", () => {
     const root = createRoot(host);
     try {
       await act(async () => root.render(<DocumentCards files={[{ kind: "file", path: "/w/报告.docx", name: "报告.docx" }]} mid="m1" cwd="/w" />));
-      for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); });
+      await act(async () => vi.dynamicImportSettled());
       expect(host.querySelector('[data-testid="document-card"]')).not.toBeNull();
       const src = host.querySelector("img")?.getAttribute("src") ?? "";
       expect(src).toMatch(/^\/api\/v1\/machines\/m1\/file\/thumb\?path=%2Fw%2F%E6%8A%A5%E5%91%8A\.docx&cwd=%2Fw&size=128.*&sig=v1\.test$/);
@@ -54,14 +54,38 @@ describe("documents an answer names (iOS DocumentCards)", () => {
     }
   });
 
-  it("puts the documents that are there in cards, the other files in the plain cards, and leaves out the missing", () => {
+  it("signs reply thumbnails and excludes inaccessible paths", async () => {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(
+        <ReplyFiles mid="m1" cwd="/w" text="`/w/ok.png` `/w/blocked.png`"
+          resolvePathStat={(path) => path === "/w/ok.png" ? { kind: "file", size: 128 } : { kind: "denied" }} />,
+      ));
+      await act(async () => vi.dynamicImportSettled());
+      expect(host.querySelectorAll("img")).toHaveLength(1);
+      const src = host.querySelector("img")!.getAttribute("src")!;
+      expect(src).toMatch(/^\/api\/v1\/machines\/m1\/file\/thumb\?path=%2Fw%2Fok\.png&cwd=%2Fw&size=256.*&sig=v1\.test$/);
+      expect(src).not.toContain("token=");
+      expect(host.innerHTML).not.toContain("blocked.png");
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it("folds the files that are there into one row (#25541) and leaves out the missing", () => {
     const html = renderToStaticMarkup(<ReplyFiles text={"写好了 `/w/报告.docx`、`/w/slides.pptx`，日志在 `/w/run.csv`，`/w/gone.pdf` 还没生成"} mid="m1" cwd="/w" />);
-    expect(html.match(/data-testid="document-card"/g)).toHaveLength(2);
-    expect(html).toContain("PowerPoint 演示文稿");
-    expect(html).toContain("run.csv");
+    expect(html).toContain('data-testid="reply-files-fold"');
+    expect(html).toContain("3 个文件");
+    expect(html).not.toContain('data-testid="document-card"');
     expect(html).not.toContain("gone.pdf");
-    // the plain card comes first, then the row of documents
-    expect(html.indexOf("run.csv")).toBeLessThan(html.indexOf("报告.docx"));
+  });
+
+  it("shows a lone document as its card, with no fold", () => {
+    const html = renderToStaticMarkup(<ReplyFiles text={"写好了 `/w/slides.pptx`"} mid="m1" cwd="/w" />);
+    expect(html.match(/data-testid="document-card"/g)).toHaveLength(1);
+    expect(html).toContain("PowerPoint 演示文稿");
+    expect(html).not.toContain('data-testid="reply-files-fold"');
   });
 });
 
