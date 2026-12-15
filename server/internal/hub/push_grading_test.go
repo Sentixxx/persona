@@ -40,6 +40,76 @@ func newGradingStore() *gradingStore {
 	return &gradingStore{settingsStore: settingsStore{vals: map[string][]byte{}}}
 }
 
+func TestPushDecisionGateRequiresVerifiedClass(t *testing.T) {
+	policy := pushPolicy{kind: assistantwire.NotifyPush, asked: true, level: assistantwire.LevelP1}
+	for _, class := range []assistantwire.PushGateClass{"", "unknown", assistantwire.PushGateSilent, assistantwire.PushGateUrgent} {
+		policy.gateClass = class
+		if got := policy.decisionGateHeldReason(); got != assistantwire.PushHeldDecisionGate {
+			t.Fatalf("class %q returned %q", class, got)
+		}
+	}
+	policy.gateClass = assistantwire.PushGateSubscribed
+	if policy.decisionGateHeldReason() != "" {
+		t.Fatal("subscribed reminder was held")
+	}
+	policy.level = assistantwire.LevelP2
+	if policy.decisionGateHeldReason() == "" {
+		t.Fatal("a subscription bypassed the track cap")
+	}
+}
+
+func TestPushDecisionGatePreservesExistingDeliveries(t *testing.T) {
+	for _, tc := range []struct {
+		name, manager, level string
+		class                assistantwire.PushGateClass
+		held                 bool
+	}{
+		{"other manager", "other", assistantwire.LevelP1, "", false},
+		{"other manager implicit", "other", "", "", false},
+		{"capped urgent fallback", assistantwire.AssistantID, assistantwire.LevelP1, "", false},
+		{"capped urgent fallback P2", assistantwire.AssistantID, assistantwire.LevelP2, "", false},
+		{"silent notify", assistantwire.AssistantID, assistantwire.LevelP1, assistantwire.PushGateSilent, true},
+		{"capped notify", assistantwire.AssistantID, assistantwire.LevelP1, assistantwire.PushGateUrgent, true},
+		{"capped subscription", assistantwire.AssistantID, assistantwire.LevelP2, assistantwire.PushGateSubscribed, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hub, _ := gradingHub(t)
+			attempts := gradingAttempts(hub)
+			notice := gradingNotification(tc.level, "", "Notice")
+			notice.Asked, notice.GateClass = true, tc.class
+			outcome, err := hub.deliverPushFrom(tc.manager, notice)
+			wantReason, wantAttempts := "", 1
+			if tc.held {
+				wantReason, wantAttempts = assistantwire.PushHeldDecisionGate, 0
+			}
+			if err != nil || heldOf(outcome) != wantReason || *attempts != wantAttempts {
+				t.Fatalf("delivery: %+v, %v, attempts %d", outcome, err, *attempts)
+			}
+		})
+	}
+}
+
+func TestPushDecisionGateOutboxCompatibility(t *testing.T) {
+	hub, _ := gradingHub(t)
+	attempts := gradingAttempts(hub)
+	for _, class := range []assistantwire.PushGateClass{"", assistantwire.PushGateSilent} {
+		notice := gradingNotifyUserPush("routine-conv", "")
+		notice.GateClass = class
+		payload, err := json.Marshal(assistantwire.Outbox{Items: []assistantwire.OutboxItem{{ID: notice.ID, Notification: &notice}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if _, err := busMethods[assistantwire.MethodOutbox](hub, t.Context(), nil, payload); err != nil {
+				t.Fatal(err)
+			}
+			if *attempts != 1 {
+				t.Fatalf("outbox class %q: %d attempts, want only the legacy notice once", class, *attempts)
+			}
+		}
+	}
+}
+
 func (s *gradingStore) AddPushSent(_ context.Context, entries []db.PushSent) error {
 	b, err := json.Marshal(entries)
 	if err != nil {

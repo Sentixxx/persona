@@ -91,7 +91,7 @@ func TestWSNotifyInteractionAndAssistant(t *testing.T) {
 	// Explicit assistant notifications reach every opted-in device, as they do via APNs.
 	requireNoError(t, h.push.setPrefs(c.device, NotifyPrefs{Input: false, Done: DoneOff}))
 	m := &Machine{cfg: MachineConfig{ID: "test-machine"}}
-	if r := h.callAssistantTool(context.Background(), m, "test-session", "notify_user", json.RawMessage(`{"title":"提醒","body":"任务有新进展"}`)); r.IsError {
+	if r := h.callAssistantTool(context.Background(), m, "test-session", "notify_user", json.RawMessage(`{"title":"提醒","body":"任务有新进展","push_level":"P0"}`)); r.IsError {
 		t.Fatal(r.Content[0].Text)
 	}
 	got := queuedNotify(t, c, true)

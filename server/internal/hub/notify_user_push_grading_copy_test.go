@@ -146,9 +146,9 @@ func TestNotifyUserFeishuCopyFollowsPushGradingOverTheBus(t *testing.T) {
 		{true, "main-1", "main ordinary", "", "", true, ""},
 		{true, "side-2", "side repeat of pr-1", "", "pr-1", false, "ln_dedup_12h"},
 		{true, "main-1", "main P1 repeat of pr-1", "P1", "pr-1", false, "ln_dedup_12h"},
-		{false, "side-2", "side ordinary, switch off", "", "", true, ""},
-		{false, "side-2", "side pr-2, switch off", "", "pr-2", true, ""},
-		{false, "side-2", "side pr-2 again, switch off", "", "pr-2", true, ""},
+		{false, "side-2", "side ordinary, switch off", "", "", false, ""},
+		{false, "side-2", "side pr-2, switch off", "P0", "pr-2", true, ""},
+		{false, "side-2", "side pr-2 again, switch off", "P0", "pr-2", true, ""},
 	}
 	gradingOn := false
 	// A core-only build has no Lark provider. Its absent copies are correct; the hub's grading, hold and

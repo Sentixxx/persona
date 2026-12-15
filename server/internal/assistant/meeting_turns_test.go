@@ -209,7 +209,11 @@ func TestMeetingTurnSessionlessAgentCalls(t *testing.T) {
 	needsUser := func(text string) bool { return strings.Contains(text, "user's own message") }
 	call := func(name string) proto.ToolResult {
 		t.Helper()
-		return s.mcpCall(ctx, "server", "", name, json.RawMessage(`{}`), false)
+		args := json.RawMessage(`{}`)
+		if name == "phone_notify" {
+			args = json.RawMessage(`{"push_level":"P0"}`)
+		}
+		return s.mcpCall(ctx, "server", "", name, args, false)
 	}
 	// toPhone: the call went on to the phone (the fake hub has none, and says so).
 	toPhone := func(res proto.ToolResult) bool {

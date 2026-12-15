@@ -1166,6 +1166,10 @@ func relatedTodoID(key string, allowAsk bool) string {
 // the manager explain an unanswered card (a secret hand-off's expiry names whether any device could take its push). The assistant's notify_user tool tells the model from it whether the notice reached a
 // device, the briefing or nothing, and counts it as an interruption only when a device took it.
 func (h *Hub) deliverPushFrom(from string, n assistantwire.Notification) (out *pushOutcome, err error) {
+	return h.deliverManagerPush(from, n, false)
+}
+
+func (h *Hub) deliverManagerPush(from string, n assistantwire.Notification, replay bool) (out *pushOutcome, err error) {
 	switch n.Kind {
 	case assistantwire.NotifyInput:
 		if n.Interaction == nil {
@@ -1192,6 +1196,10 @@ func (h *Hub) deliverPushFrom(from string, n assistantwire.Notification) (out *p
 		}
 		policy := pushPolicy{kind: assistantwire.NotifyPush, level: levelFor(n.Kind, n.Level), relatedKey: n.RelatedKey, todoID: relatedTodoID(n.RelatedKey, !n.Asked),
 			depth: n.Depth, track: n.Track, cardID: n.CardID, derivedLevel: n.Level == "", asked: n.Asked, mainConv: h.isMainForManager(from, n.DeviceID, n.SessionID)}
+		policy.skipDecisionGate = from != assistantwire.AssistantID || n.GateClass == "" && (replay || n.Level != "")
+		if from == assistantwire.AssistantID {
+			policy.gateClass = n.GateClass
+		}
 		if assistantwire.PushLinkOK(n.Link) {
 			policy.link = n.Link // anything else is dropped: the push opens what it would without one
 		}

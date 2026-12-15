@@ -335,7 +335,8 @@ type Notification struct {
 	SessionID string `json:"session_id,omitempty"`
 	// Asked: the conversation asked for this push itself (notify_user): the conversation's own finished push is left
 	// out. (The assistant sends it to the Feishu bot and the channels with pushes on itself.)
-	Asked bool `json:"asked,omitempty"`
+	Asked     bool          `json:"asked,omitempty"`
+	GateClass PushGateClass `json:"gate_class,omitempty"`
 	// Interaction is a NotifyInput push's card.
 	Interaction *proto.Interaction `json:"interaction,omitempty"`
 	// TookMS and LongMS are a NotifyDone push's turn: how long it took, and from how long a turn counts as long (the

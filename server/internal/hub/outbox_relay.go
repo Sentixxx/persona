@@ -34,7 +34,7 @@ func init() {
 					var err error
 					switch {
 					case it.Notification != nil:
-						_, err = h.deliverPushFrom(from, *it.Notification)
+						_, err = h.deliverManagerPush(from, *it.Notification, true)
 					case len(it.Message) > 0:
 						err = h.relayBroadcastFrom(from, it.Message)
 					}

@@ -95,6 +95,9 @@ func (p *Pusher) sendFromPolicy(manager string, policy pushPolicy, build localiz
 		}
 		rule = p.hushRule(rule) // quiet mode: without a sound on every device (push_attention.go)
 	} else {
+		if reason := policy.decisionGateHeldReason(); reason != "" {
+			return 0, 0, reason
+		}
 		// The switch is off, so applyPushGrading never runs; the daily delivery counts still record one logical push.
 		policy.manager = manager
 		level := policy.level

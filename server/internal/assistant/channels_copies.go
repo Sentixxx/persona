@@ -155,3 +155,10 @@ func (s *Service) channelsCopied(machine, session, title, body string) *copyRepo
 	go func() { _, _ = s.channelPushTold(context.Background(), machine, session, title, body, "", nil, r) }()
 	return r
 }
+
+func (s *Service) notificationCopies(result NotifyResult, machine, session, title, body string) *copyReport {
+	if notifySuppressesCopies(result) {
+		return nil
+	}
+	return s.channelsCopied(machine, session, title, body)
+}

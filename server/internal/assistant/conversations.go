@@ -1065,7 +1065,7 @@ func (msg relayMsg) source() *proto.MessageSource {
 	}
 	switch msg.Tool {
 	case "conversation_send", "conversation_new":
-		return &proto.MessageSource{Kind: proto.SourceConversation, ConversationID: msg.From, Title: msg.FromTitle}
+		return &proto.MessageSource{Kind: proto.SourceConversation, ConversationID: msg.From, Title: msg.FromTitle, OwnerQuoted: msg.Quote != nil}
 	case superviseTool:
 		return &proto.MessageSource{Kind: proto.SourceSupervision}
 	case noticeTool:

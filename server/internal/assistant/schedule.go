@@ -165,6 +165,7 @@ type Task struct {
 	StartGrant *StartGrant `json:"start_grant,omitempty"`
 	// CreatedBy is "assistant" for tasks Persona set up from a conversation.
 	CreatedBy string    `json:"created_by,omitempty"`
+	Internal  bool      `json:"internal,omitempty"`
 	CreatedAt time.Time `json:"created_at,omitempty"`
 	// Set by the hub. DisabledAt is when Enabled last became false (or when a routine was created disabled). Zero on a
 	// routine saved before this transition was recorded: briefings say the disable time was not recorded, never LastRun.
@@ -952,7 +953,8 @@ func (s *Service) toolScheduleFollowup(ctx context.Context, machine, sessionID s
 	}
 	space, _ := s.selfSpace(ctx, sessionID) // not listed: the assistant's own, as before the health space
 	t := Task{ID: "fu_" + randomHex(4), Title: strings.TrimSpace(a.Title), Tags: a.Tags, Prompt: prompt, Repeat: repeatOnce, At: at.UTC(), Enabled: true,
-		MachineID: machine, Space: space, Delivery: delivery, CreatedBy: "assistant", CreatedAt: now.UTC(), WakeOn: wakeOn}
+		MachineID: machine, Space: space, Delivery: delivery, CreatedBy: "assistant", CreatedAt: now.UTC(), WakeOn: wakeOn,
+		Internal: s.isInternalScheduleCaller(ctx, machine, sessionID)}
 	if every > 0 || !rule.IsZero() {
 		if !rule.IsZero() {
 			t.Repeat, t.Cron, t.At = repeatCron, rule.Expr(), time.Time{}
@@ -1521,6 +1523,7 @@ func (s *Service) toolScheduleRoutine(ctx context.Context, machine, self string,
 			return "The owner did not approve the pre-run command. The routine was not changed.", nil
 		}
 	}
+	internalCaller := s.isInternalScheduleCaller(ctx, machine, self)
 	mayBeMain := s.mayBeMainNow(ctx)
 	sc, err := s.lockedSchedule(ctx)
 	if err != nil {
@@ -1552,7 +1555,7 @@ func (s *Service) toolScheduleRoutine(ctx context.Context, machine, self string,
 		}
 		old = t
 	} else {
-		t = Task{ID: "rt_" + randomHex(4), Repeat: repeatDaily, Enabled: true, Space: space, CreatedBy: "assistant", CreatedAt: time.Now().UTC()}
+		t = Task{ID: "rt_" + randomHex(4), Repeat: repeatDaily, Enabled: true, Space: space, CreatedBy: "assistant", Internal: internalCaller, CreatedAt: time.Now().UTC()}
 		if pageTarget != nil {
 			t.PageID = pageTarget.ID
 		}
@@ -2404,7 +2407,21 @@ func taskMessageSource(t Task) *proto.MessageSource {
 	if t.Repeat == repeatOnce {
 		kind = proto.SourceFollowup
 	}
-	return &proto.MessageSource{Kind: kind, ConversationID: t.SessionID, Title: t.label(), Push: t.Push, ScheduleRunID: t.promptRunID}
+	return &proto.MessageSource{Kind: kind, ConversationID: t.SessionID, Title: t.label(), Push: t.Push, ScheduleRunID: t.promptRunID,
+		OwnerSubscribed: t.ownerSubscribed()}
+}
+
+func (t Task) ownerSubscribed() bool {
+	return t.PageID == "" && t.TodoID == "" && t.WorkoutID == "" && !t.Internal && t.CreatedBy != "device"
+}
+
+func (s *Service) isInternalScheduleCaller(ctx context.Context, machine, session string) bool {
+	if session == "" {
+		return false
+	}
+	inbox, known := s.inboxOrigin(ctx, machine, session)
+	settings := s.settings(ctx)
+	return !known || inbox || session == settings.BackgroundSupervisor && session != settings.Main
 }
 
 func (s *Service) runTask(t Task, due, now time.Time, manual, retried bool, members ...dueTask) (proto.Session, error) {

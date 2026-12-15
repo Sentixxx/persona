@@ -140,6 +140,8 @@ func sentRows(in []pushSent) []db.PushSent {
 
 // pushPolicy says how urgent one alert push is and what it belongs to. The zero value is P1 with no related key.
 type pushPolicy struct {
+	skipDecisionGate bool
+
 	kind       string
 	level      string
 	relatedKey string
@@ -167,8 +169,19 @@ type pushPolicy struct {
 	derivedLevel bool
 	asked        bool
 	mainConv     bool
+	gateClass    assistantwire.PushGateClass
 	// link is the page the push opens (assistantwire.Notification.Link, checked): the payload carries it as `link`.
 	link string
+}
+
+func (p pushPolicy) decisionGateHeldReason() string {
+	if p.skipDecisionGate || p.system || p.kind != assistantwire.NotifyPush || !p.asked || p.level == assistantwire.LevelP0 {
+		return ""
+	}
+	if p.level != assistantwire.LevelP2 && (p.gateClass == assistantwire.PushGateSubscribed || p.gateClass == assistantwire.PushGateDecision) {
+		return ""
+	}
+	return assistantwire.PushHeldDecisionGate
 }
 
 func (p pushPolicy) levelOr(level string) pushPolicy {
@@ -404,8 +417,10 @@ func (p *Pusher) applyPushGrading(policy pushPolicy) (allow bool, reason string)
 	mgr := normalizeGradingManager(policy.manager)
 	p.gradingMu.Lock()
 	if !attn.Active() && !cfg.Enabled {
-		// Grading is off for this manager and no attention mode is in force:
-		// every push goes out as before, and the delivery counts still remember it.
+		if reason := policy.decisionGateHeldReason(); reason != "" {
+			p.gradingMu.Unlock()
+			return false, reason
+		}
 		p.addSentLocked(pushSent{At: now.UTC(), Level: level, RelatedKey: key, Manager: policy.manager})
 		p.gradingMu.Unlock()
 		return true, ""

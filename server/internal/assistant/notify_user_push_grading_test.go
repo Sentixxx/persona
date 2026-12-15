@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 // When the hub's ln mode held a notify_user notice for the briefing, the tool answer tells the model it did not reach
@@ -43,8 +44,8 @@ func TestNotifyUserDeliveredAnswersSent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out != "Notification sent." {
-		t.Fatalf("answer = %q, want the plain sent answer", out)
+	if out != i18n.T(s.lang(t.Context()), "assistant-notify.dispatched_notice") {
+		t.Fatalf("answer = %q, want dispatch without a delivery claim", out)
 	}
 	if len(f.pushes) != 1 || f.pushes[0].Level != assistantwire.LevelP0 {
 		t.Fatalf("pushed = %+v, want the one explicit P0 push", f.pushes)

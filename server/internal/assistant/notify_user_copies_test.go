@@ -223,7 +223,7 @@ func TestNotifyUserAnswerWithCopies(t *testing.T) {
 			"Notification sent to 2 devices. Copied to Feishu: delivered. The copy to Example Chat failed to send."},
 		{"en", NotifyResult{OK: true, Devices: devices(0), Reason: "filtered"}, []pushCopy{feishu(copyFailed)},
 			"No device took the push (0 devices): every device that could has these notifications turned off. The copy to Feishu failed to send. The user was not alerted. Do not say the user was notified."},
-		{"en", NotifyResult{OK: true}, []pushCopy{feishu(copySent)}, "Notification sent. Copied to Feishu: delivered."},
+		{"en", NotifyResult{OK: true}, []pushCopy{feishu(copySent)}, "Notification dispatched (delivery not yet confirmed). Copied to Feishu: delivered."},
 		{"en", NotifyResult{OK: true, Queued: true}, []pushCopy{feishu(copySent)},
 			"The hub is unreachable now: the push to the devices is kept and goes out once it is back. Copied to Feishu: delivered."},
 		{"zh-Hans", NotifyResult{OK: true, Devices: devices(0), Reason: "no_device"}, []pushCopy{feishu(copyPending)},

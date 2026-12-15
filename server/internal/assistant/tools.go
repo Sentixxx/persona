@@ -329,6 +329,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			Body       string `json:"body"`
 			PushLevel  string `json:"push_level"`
 			RelatedKey string `json:"related_key"`
+			OwnerQuote string `json:"owner_quote"`
 		}
 		if err := json.Unmarshal(args, &a); err != nil || strings.TrimSpace(a.Title+a.Body) == "" {
 			return "", fmt.Errorf("title and body are required")
@@ -352,13 +353,12 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if s.exitPolicy(ctx, a.Title+"\n"+a.Body, self, space).Redact {
 			a.Title, a.Body = s.redactedNotice(ctx, s.lang(ctx), space)
 		}
-		if err := s.promoteSupervision(self); err != nil {
-			return "", err
-		}
+		level := cappedLevel(NotifyPush, a.PushLevel, s.trackPushCap(ctx, self))
+		gate, reason := s.notifyGate(ctx, machine, self, level, a.OwnerQuote)
 		// Asked for explicitly: every device, the Feishu bot too, and no separate push when this turn ends. pushResult holds
 		// it to its track's push_cap (track_attention.go), and the track tells immersive mode where it is from.
 		res, err := s.pushResult(withCard(ctx, cardNotifyUser), Notification{Subtitle: "Persona", DeviceID: machine, SessionID: self, Title: a.Title, Body: a.Body,
-			Asked: true, Level: a.PushLevel, RelatedKey: clip(strings.TrimSpace(a.RelatedKey), 200), Track: space})
+			Asked: true, GateClass: gate, Level: level, RelatedKey: clip(strings.TrimSpace(a.RelatedKey), 200), Track: space})
 		if err != nil {
 			return "", err
 		}
@@ -366,12 +366,15 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		// the notice for the briefing (a P1 one, or a repeat of a related key within 12 hours): a copy there would
 		// interrupt where the phone does not, as a conclusion's card would (push_quiet.go). A held notice marks no
 		// channel pushed, so a turn-end mirror goes as it would without it (#8268).
-		var copies *copyReport
-		if res.Held {
-			s.logf("assistant: notify_user held by low-distraction mode (%s): no copy to the chat channels", res.Reason)
-		} else {
-			copies = s.channelsCopied(machine, self, a.Title, a.Body)
+		if res.Held && res.Reason == assistantwire.PushHeldDecisionGate && reason != "" {
+			res.Reason = reason
 		}
+		if !notifySuppressesCopies(res) {
+			if err := s.promoteSupervision(self); err != nil {
+				return "", err
+			}
+		}
+		copies := s.notificationCopies(res, machine, self, a.Title, a.Body)
 		s.recordNotify(ctx, machine, self, notifyMissed(res)) // an interruption when a device took it (north_star.go)
 		s.recordNotification(ctx, notificationEntry{
 			kind:       assistantwire.NotificationKindNotifyUser,

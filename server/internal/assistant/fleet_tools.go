@@ -426,18 +426,32 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 		if name == "phone_notify" {
 			// Local phone notifications follow the same privacy rule as notify_user: what they say decides.
 			var a map[string]any
-			decodeErr := json.Unmarshal(args, &a)
+			if err := json.Unmarshal(args, &a); err != nil {
+				return proto.TextResult(err.Error(), true)
+			}
 			title, _ := a["title"].(string)
 			body, _ := a["body"].(string)
-			if space, _ := s.selfSpace(ctx, session); s.exitPolicy(ctx, title+"\n"+body, session, space).Redact {
-				if decodeErr != nil {
-					return proto.TextResult(decodeErr.Error(), true)
-				}
-				if a != nil {
-					a["title"], a["body"] = s.redactedNotice(ctx, s.lang(ctx), space)
-					args, _ = json.Marshal(a)
-				}
+			level, _ := a["push_level"].(string)
+			quote, _ := a["owner_quote"].(string)
+			delete(a, "push_level")
+			delete(a, "owner_quote")
+			if level != "" && level != assistantwire.LevelP0 && level != assistantwire.LevelP1 {
+				return proto.TextResult("push_level must be P0 or P1", true)
 			}
+			space, _ := s.selfSpace(ctx, session)
+			if a != nil && s.exitPolicy(ctx, title+"\n"+body, session, space).Redact {
+				title, body = s.redactedNotice(ctx, s.lang(ctx), space)
+				a["title"], a["body"] = title, body
+			}
+			if reason := s.phoneNotifyHeld(ctx, machine, session, space, level, quote); reason != "" {
+				s.recordNotify(ctx, machine, session, missedHeld)
+				s.recordNotification(ctx, notificationEntry{
+					kind: assistantwire.NotificationKindNotifyUser, source: name, title: title, body: body,
+					machineID: machine, sessionID: session, space: space, held: true, heldReason: reason,
+				})
+				return proto.TextResult(gateText(s.lang(ctx), reason, true), false)
+			}
+			args, _ = json.Marshal(a)
 		}
 		var res proto.ToolResult
 		params := map[string]any{"name": name, "args": args}

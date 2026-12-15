@@ -1,10 +1,65 @@
 package assistant
 
 import (
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 )
+
+func TestNotifyGateVerifiesOwnerAndConsumesOnce(t *testing.T) {
+	fixture := newGrantFixture(t)
+	now := time.Now()
+	const quote = "Please tell me when it is ready"
+	item := proto.Item{Role: "user", Kind: proto.KindText, Text: quote, TS: now, Source: &proto.MessageSource{Kind: proto.SourceConversation, OwnerQuoted: true}}
+	fixture.setItems([]proto.Item{item})
+	if _, reason := fixture.s.notifyGate(t.Context(), "server", "chat", "", quote); reason != assistantwire.PushHeldDecisionGateQuoteUnverified {
+		t.Fatalf("relay was accepted as the owner: %s", reason)
+	}
+	item.Source = nil
+	fixture.setItems([]proto.Item{item})
+	var workers sync.WaitGroup
+	reasons := make(chan string, 2)
+	for range 2 {
+		workers.Go(func() {
+			_, reason := fixture.s.notifyGate(t.Context(), "server", "chat", "", quote)
+			reasons <- reason
+		})
+	}
+	workers.Wait()
+	first, second := <-reasons, <-reasons
+	if first != "" {
+		first, second = second, first
+	}
+	if first != "" || second != assistantwire.PushHeldDecisionGateQuoteUsed {
+		t.Fatalf("concurrent claim reasons = %q, %q", first, second)
+	}
+	if got := fixture.s.phoneNotifyHeld(t.Context(), "server", "chat", "", "", quote); got != assistantwire.PushHeldDecisionGateQuoteUsed {
+		t.Fatalf("phone reused the same owner request: %q", got)
+	}
+}
+
+func TestNotificationSuppressionBlocksCopies(t *testing.T) {
+	for _, result := range []NotifyResult{
+		{Held: true, Reason: assistantwire.PushHeldDecisionGate},
+		{Reason: "muted"}, {Reason: "ln_notify_cooldown_10m"},
+	} {
+		if !notifySuppressesCopies(result) || notifyDevicesText(i18n.En, result) == notifyDevicesText(i18n.En, NotifyResult{}) {
+			t.Fatalf("incorrect suppression result: %+v", result)
+		}
+	}
+	message := relayMsg{Tool: "conversation_send", From: "chat"}
+	if message.source().OwnerQuoted {
+		t.Fatal("unquoted relay claimed owner provenance")
+	}
+	message.Quote = &relayRequest{}
+	if !message.source().OwnerQuoted || message.source().OwnerSubscribed {
+		t.Fatal("verified quote lost its distinct provenance")
+	}
+}
 
 // What notify_user tells the model, and what the north star records, for each answer the hub (or the outbox) gives
 // (#8138): only a notice a device took reads as sent and counts as an interruption.
@@ -29,7 +84,7 @@ func TestNotifyUserSaysWhereTheNoticeWent(t *testing.T) {
 		{"held by a hub that does not report devices", NotifyResult{OK: true, Held: true, Reason: "ln_p1_held"}, "assistant-notify.ln_held_notice", nil, ""},
 	}
 	for _, c := range cases {
-		want := "Notification sent."
+		want := i18n.T(en, "assistant-notify.dispatched_notice")
 		if c.key != "" {
 			want = i18n.T(en, c.key, c.args)
 		}

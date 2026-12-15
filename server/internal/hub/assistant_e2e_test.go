@@ -138,8 +138,8 @@ func TestAssistantOverTheBus(t *testing.T) {
 		return false
 	})
 
-	// notify_user: a push to the app (notify.request).
-	if r := mcp("notify_user", map[string]string{"title": "提醒", "body": "早报好了"}); r.IsError {
+	// notify_user: a push to the app (notify.request); P0 qualifies under the default decision-rights gate.
+	if r := mcp("notify_user", map[string]string{"title": "提醒", "body": "早报好了", "push_level": "P0"}); r.IsError {
 		t.Fatalf("notify_user: %+v", r)
 	}
 	app.wait(t, "the push", func(m map[string]any) bool {

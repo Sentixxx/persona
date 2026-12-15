@@ -102,7 +102,9 @@ func TestPushGradingNotifyUserExplicitP0PushesFromNonMainConversation(t *testing
 	}
 }
 
-// With the switch off every notify_user push goes out as before, from any conversation, at its named level.
+// With push grading off, the ln-mode P1 downgrade is inactive: uncategorized notify_user pushes are held by the
+// default decision-rights gate (not ln_p1_held and never added to ln_intercepts), while subscribed and P0 notices
+// ring from any conversation without ln-mode downgrading.
 func TestPushGradingNotifyUserDowngradeIsOffWithSwitchOff(t *testing.T) {
 	h, f := gradingHub(t)
 	mainGradingProfile(h)
@@ -113,15 +115,33 @@ func TestPushGradingNotifyUserDowngradeIsOffWithSwitchOff(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if reason != "" {
-			t.Fatalf("session %s held with %q while ln mode is off", session, reason)
+		if reason != assistantwire.PushHeldDecisionGate {
+			t.Fatalf("uncategorized notify_user from %s held with %q, want %q", session, reason, assistantwire.PushHeldDecisionGate)
 		}
 	}
-	if *attempts != 3 {
-		t.Fatalf("got %d phone pushes with ln mode off, want 3", *attempts)
+	allowed := []assistantwire.Notification{
+		func() assistantwire.Notification {
+			n := gradingNotifyUserPush("routine-conv", "")
+			n.GateClass = assistantwire.PushGateSubscribed
+			return n
+		}(),
+		gradingNotifyUserPush("supervisor-conv", assistantwire.LevelP0),
 	}
-	if calls := len(f.calls(t, 3)); calls != 3 {
-		t.Fatalf("APNs got %d calls, want 3", calls)
+	for _, n := range allowed {
+		out, err := h.deliverPushFrom(assistantwire.AssistantID, n)
+		reason := heldOf(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reason != "" {
+			t.Fatalf("allowed notify_user from %s held with %q while ln mode is off", n.SessionID, reason)
+		}
+	}
+	if *attempts != 2 {
+		t.Fatalf("got %d phone pushes with ln mode off, want 2", *attempts)
+	}
+	if calls := len(f.calls(t, 2)); calls != 2 {
+		t.Fatalf("APNs got %d calls, want 2", calls)
 	}
 	if view := h.push.heldPushesView("", 0); len(view) != 0 {
 		t.Fatalf("got %d intercepts with ln mode off, want none", len(view))

@@ -29,6 +29,35 @@ type NotificationsChangedEvent struct {
 // NotificationID identifies one notification record in the unified assistant notification log.
 type NotificationID string
 
+// PushGateClass classifies why a notification is allowed to ring the phone when push grading is off
+// (the default "only ring what needs the owner" policy). Unknown values from newer peers keep their
+// raw string and report Valid() == false.
+type PushGateClass string
+
+const (
+	PushGateDecision   PushGateClass = "decision"   // owner decision card (card ledger 1-6, ask_user, needs_user, escalated)
+	PushGateSubscribed PushGateClass = "subscribed" // owner-subscribed alert/reminder (card ledger 7, scheduled/watch task, verified owner_quote)
+	PushGateUrgent     PushGateClass = "urgent"     // explicit P0 urgency after track push_cap
+	PushGateSilent     PushGateClass = "silent"     // non-decision, non-subscribed, non-P0: keep off phone, record in App notification list
+)
+
+// Valid reports whether c is a known push decision-rights gate class.
+func (c PushGateClass) Valid() bool {
+	switch c {
+	case PushGateDecision, PushGateSubscribed, PushGateUrgent, PushGateSilent:
+		return true
+	default:
+		return false
+	}
+}
+
+// Held reasons recorded when the default decision-rights gate keeps a push off the phone (push grading off).
+const (
+	PushHeldDecisionGate                = "decision_gate_not_owner_action"
+	PushHeldDecisionGateQuoteUnverified = "decision_gate_quote_unverified"
+	PushHeldDecisionGateQuoteUsed       = "decision_gate_quote_used"
+)
+
 // ScheduledTaskID identifies a scheduled routine or one-off task.
 type ScheduledTaskID string
 

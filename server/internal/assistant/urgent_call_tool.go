@@ -264,10 +264,11 @@ func (s *Service) urgentFallback(ctx context.Context, machine, self string, a ur
 	if err != nil {
 		return "", err
 	}
-	if !res.Held {
-		s.channelsCopied(machine, self, a.Title, body)
-	}
+	s.notificationCopies(res, machine, self, a.Title, body)
 	s.recordNotify(ctx, machine, self, notifyMissed(res))
+	if notifySuppressesCopies(res) || notifyMissed(res) != "" {
+		return fmt.Sprintf("Did not ring the owner's phone (%s: %s). %s", reason, skipReasonText(reason), notifyDevicesText(i18n.En, res)), nil
+	}
 	return fmt.Sprintf("Did not ring the owner's phone (%s: %s). Sent it as a P0 notification instead; don't send it again.",
 		reason, skipReasonText(reason)), nil
 }
