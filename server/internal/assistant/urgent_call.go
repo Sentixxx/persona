@@ -213,6 +213,8 @@ type callRinger interface {
 	CallRing(ctx context.Context, c assistantwire.CallRing) (assistantwire.CallRingResult, error)
 }
 
+var _ callRinger = (*BusHub)(nil)
+
 // CallRing is call.ring: the hub rings the owner's phones once.
 func (b *BusHub) CallRing(ctx context.Context, c assistantwire.CallRing) (assistantwire.CallRingResult, error) {
 	res, err := buswire.Call(ctx, b.client, assistantwire.CallRingMethod, assistantwire.CallRingRequest{Call: c})

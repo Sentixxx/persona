@@ -335,6 +335,9 @@ func (s *Service) ring(ctx context.Context, c db.UrgentCall) assistantwire.CallR
 		s.logf("assistant: urgent call %s: ring: %v", c.ID, err)
 		return assistantwire.CallRingResult{Reason: assistantwire.CallRefused}
 	}
+	if res.Devices > 0 {
+		s.urgentBroadcast(ctx, c)
+	}
 	return res
 }
 

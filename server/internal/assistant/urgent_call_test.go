@@ -383,8 +383,8 @@ func TestUrgentCallDeclinedAndAnswered(t *testing.T) {
 	ct.f.mu.Lock()
 	events := slices.Clone(ct.f.events)
 	ct.f.mu.Unlock()
-	if n := len(slices.DeleteFunc(events, func(e string) bool { return e != "urgent_call" })); n != 2 {
-		t.Fatalf("urgent_call messages %d, want 2 (answered, ended): %v", n, events)
+	if n := len(slices.DeleteFunc(events, func(e string) bool { return e != "urgent_call" })); n != 3 {
+		t.Fatalf("urgent_call messages %d, want 3 (ringing, answered, ended): %v", n, events)
 	}
 	if w := serveAs(ct.s, "read", "GET", "/api/v1/assistant/calls/"+id, ""); w.Code != 403 {
 		t.Fatalf("read-only device: %d", w.Code)
