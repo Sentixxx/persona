@@ -595,6 +595,9 @@ func (s *StoreAdapter) UpsertNode(ctx context.Context, node nodegraphwire.Node) 
 					return Node{}, err
 				}
 				if row != nil {
+					if len(row.Meta) == 0 {
+						row.Meta = out.Meta
+					}
 					out = *row
 				}
 			}

@@ -350,8 +350,15 @@ func registerGraphFilingNode(ctx context.Context, g nodegraph.Port, key sessiont
 		return proto.SessionTreeNode{}, err
 	} else if existing != nil {
 		if isRoot {
-			if _, err := g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(*existing, true)); err != nil {
+			if existing.State.Terminal() {
+				existing.State = proto.SessionTreeStateActive
+			}
+			saved, err := g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(*existing, true))
+			if err != nil {
 				return proto.SessionTreeNode{}, err
+			}
+			if decoded, ok := nodegraph.SessionTreeNodeFromGraphNode(saved); ok {
+				return decoded, nil
 			}
 		}
 		return *existing, nil
@@ -368,8 +375,12 @@ func registerGraphFilingNode(ctx context.Context, g nodegraph.Port, key sessiont
 		}
 	}
 	node.Hibernated = dormant
-	if _, err := g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(node, isRoot)); err != nil {
+	saved, err := g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(node, isRoot))
+	if err != nil {
 		return proto.SessionTreeNode{}, err
+	}
+	if decoded, ok := nodegraph.SessionTreeNodeFromGraphNode(saved); ok {
+		return decoded, nil
 	}
 	return node, nil
 }
@@ -472,8 +483,15 @@ func claimGraphResume(ctx context.Context, g nodegraph.Port, node proto.SessionT
 	}
 	rootKey, _ := getGraphProjectRoot(ctx, g)
 	isRoot := sessiontree.KeyOf(updated) == rootKey
-	if _, err := g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(updated, isRoot)); err != nil {
+	saved, err := g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(updated, isRoot))
+	if err != nil {
 		return proto.SessionTreeNode{}, err
+	}
+	if decoded, ok := nodegraph.SessionTreeNodeFromGraphNode(saved); ok {
+		return decoded, nil
+	}
+	if !saved.UpdatedAt.IsZero() {
+		updated.UpdatedAt = saved.UpdatedAt
 	}
 	return updated, nil
 }
@@ -497,8 +515,14 @@ func patchGraphRuntime(ctx context.Context, g nodegraph.Port, patch proto.Sessio
 	}
 	rootKey, _ := getGraphProjectRoot(ctx, g)
 	isRoot := sessiontree.KeyOf(updated) == rootKey
-	if _, err := g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(updated, isRoot)); err != nil {
+	saved, err := g.UpsertNode(ctx, nodegraph.GraphNodeFromSessionTreeNode(updated, isRoot))
+	if err != nil {
 		return proto.SessionTreeNode{}, err
+	}
+	if decoded, ok := nodegraph.SessionTreeNodeFromGraphNode(saved); ok {
+		updated = decoded
+	} else if !saved.UpdatedAt.IsZero() {
+		updated.UpdatedAt = saved.UpdatedAt
 	}
 	for _, ev := range events {
 		g.Emit(ctx, nodegraphwire.Event{
