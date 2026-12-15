@@ -2,11 +2,58 @@
 // by channel or by time (the switch at the top, kept on this device), Done always by time. Pure functions: tests give `now`.
 import { formatDate, t } from "../i18n";
 import { isLarkSource, type InboxItem } from "./inbox";
+import { byTime } from "./times";
 
 export type Grouping = "source" | "channel" | "time";
 
 /** A group of a section: its key (stable for the folds kept on this device), title and items, in the section's order. */
 export type InboxGroup = { key: string; title: string; items: InboxItem[] };
+
+export type InboxChatStack = { key: string; items: InboxItem[] };
+
+/** The chat identity from the source. Connector threads need an explicit chat identity: a thread can be a PR or a notice. */
+function chatKey(it: InboxItem): string | undefined {
+  if (it.source === "mail" || it.kind === "mail" || it.kind === "doc" || it.mail || it.doc || it.moment) return undefined;
+  const scope = accountKey(it);
+  if (it.lark?.feed_id) {
+    return JSON.stringify([scope, "lark", it.lark.feed_id]);
+  }
+  const taggedChat = it.mutes?.find((option) => option.tag === "chat")?.value?.trim();
+  const ref = it.external_path?.find((entry) => entry.provider === (it.source === "larkcli" ? "lark" : it.source) && entry.container?.kind === "chat" && entry.container.id.trim());
+  if (it.source === "larkcli") {
+    // Older rows have only the connector thread, with a chat id before the optional topic, handoff or release suffix.
+    const chat = ref?.container?.id || taggedChat || it.connector?.thread?.match(/^larkcli:chat:([^:]+)(?::(?:thread|handoff|release):|$)/)?.[1];
+    if (chat) return JSON.stringify([scope, "larkcli", ref?.channel, chat]);
+  }
+  if (ref) return JSON.stringify([scope, "chat", ref.channel, ref.container?.id]);
+  const channel = it.connector?.channel;
+  if (channel) {
+    if (!channel.id?.trim() || !["direct", "group", "topic"].includes(channel.kind)) return undefined;
+    return JSON.stringify([scope, "channel", channel.id]);
+  }
+  // Chat mute targets also carry the connector's conversation id (for example, iMessage without channel metadata).
+  return taggedChat ? JSON.stringify([scope, "chat-tag", taggedChat]) : undefined;
+}
+
+/** Multi-item chats in one filtered open section, keyed by each member. The newest member anchors the stack. */
+export function chatStacks(items: InboxItem[]): Map<InboxItem, InboxChatStack> {
+  const chats = new Map<string, InboxItem[]>();
+  for (const it of items) {
+    const key = chatKey(it);
+    if (!key) continue;
+    const chat = chats.get(key);
+    if (chat) chat.push(it);
+    else chats.set(key, [it]);
+  }
+  const stacks = new Map<InboxItem, InboxChatStack>();
+  for (const [key, items] of chats) {
+    if (items.length < 2) continue;
+    items.sort((left, right) => byTime(right.updated_at, left.updated_at));
+    const stack = { key, items };
+    for (const it of items) stacks.set(it, stack);
+  }
+  return stacks;
+}
 
 const DAY = 86_400_000;
 
