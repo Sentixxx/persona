@@ -6,7 +6,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistant/decisionformat"
+	"github.com/nwverse/persona/server/internal/assistant/visualevidence"
 )
+
+type visualEvidence = visualevidence.Evidence
+type todoVisualEvidence = visualevidence.View
 
 // The decision text helpers live in decisionformat (#25309); the root keeps its names for them.
 const (
@@ -21,14 +25,20 @@ const (
 )
 
 var (
-	splitDecisionText     = decisionformat.Split
-	clipWordSafe          = decisionformat.ClipWordSafe
-	appendDecisionDetail  = decisionformat.AppendDetail
-	clipMultilineWordSafe = decisionformat.ClipMultilineWordSafe
-	clipMultilineRaw      = decisionformat.ClipMultilineRaw
-	closeOpenMarkdown     = decisionformat.CloseOpenMarkdown
-	cleanDecisionText     = decisionformat.Clean
-	isTokenRune           = decisionformat.IsTokenRune
+	validateVisualEvidence     = visualevidence.Validate
+	visualEvidenceSummary      = visualevidence.EvidenceSummary
+	visualEvidenceMetaCue      = visualevidence.EvidenceCue
+	visualEvidencePanelTitle   = visualevidence.EvidenceTitle
+	appendBoundedDecisionPanel = visualevidence.AppendPanel
+	formatVisualEvidencePlain  = visualevidence.Plain
+	splitDecisionText          = decisionformat.Split
+	clipWordSafe               = decisionformat.ClipWordSafe
+	appendDecisionDetail       = decisionformat.AppendDetail
+	clipMultilineWordSafe      = decisionformat.ClipMultilineWordSafe
+	clipMultilineRaw           = decisionformat.ClipMultilineRaw
+	closeOpenMarkdown          = decisionformat.CloseOpenMarkdown
+	cleanDecisionText          = decisionformat.Clean
+	isTokenRune                = decisionformat.IsTokenRune
 )
 
 // decisionHeadlineAndDetail resolves a decision ask's concise first-screen headline (<= 120 runes) and

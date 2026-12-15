@@ -165,14 +165,15 @@ type TaskReview struct {
 	FollowUpTodoID string `json:"follow_up_todo_id,omitempty"`
 	// A needs_user review's decision (#3804, decision.go): why only the owner can decide, what is to be decided, the
 	// option recommended, the options (the recommended first) and what waiting costs.
-	WhyOwner       string           `json:"why_owner,omitempty"`
-	Headline       string           `json:"headline,omitempty"`
-	Reason         string           `json:"reason,omitempty"`
-	EvidenceDetail string           `json:"evidence_detail,omitempty"`
-	Recommend      string           `json:"recommend,omitempty"`
-	Options        []DecisionOption `json:"options,omitempty"`
-	CostOfWaiting  string           `json:"cost_of_waiting,omitempty"`
-	CanWait        bool             `json:"can_wait,omitempty"`
+	WhyOwner       string              `json:"why_owner,omitempty"`
+	Headline       string              `json:"headline,omitempty"`
+	Reason         string              `json:"reason,omitempty"`
+	EvidenceDetail string              `json:"evidence_detail,omitempty"`
+	VisualEvidence *todoVisualEvidence `json:"visual_evidence,omitempty"`
+	Recommend      string              `json:"recommend,omitempty"`
+	Options        []DecisionOption    `json:"options,omitempty"`
+	CostOfWaiting  string              `json:"cost_of_waiting,omitempty"`
+	CanWait        bool                `json:"can_wait,omitempty"`
 	// Deadline and Reversible: the needs_user decision's deadline and whether its recommendation can be undone, as the
 	// supervisor's task_review said them (decision_deadline.go); absent when it gave none, and on reviews from before
 	// they were kept.
@@ -269,6 +270,7 @@ func (v *Supervision) clone() *Supervision {
 			out.Reviews[i].Checks[j].Artifacts = slices.Clone(r.Checks[j].Artifacts)
 		}
 		out.Reviews[i].Options = slices.Clone(r.Options)
+		out.Reviews[i].VisualEvidence = r.VisualEvidence.Clone()
 		out.Reviews[i].Evidence = r.Evidence.clone()
 		if r.Automatic != nil {
 			a := *r.Automatic

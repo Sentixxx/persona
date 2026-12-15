@@ -178,6 +178,7 @@ go server/internal/assistant/treehibernate core
 go server/internal/assistant/treeretry core
 go server/internal/assistant/turnchanges core
 go server/internal/assistant/usagelimit core
+go server/internal/assistant/visualevidence core
 go server/internal/assistant/webbundlereview core
 go server/internal/assistant/worktreediff core
 go server/internal/assistantskills core

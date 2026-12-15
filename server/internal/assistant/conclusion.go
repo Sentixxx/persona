@@ -254,6 +254,15 @@ func (s *Service) decisionConclusionCard(ctx context.Context, t Todo, a acceptAs
 	if a.CostOfWaiting != "" {
 		costLine = i18n.T(l, "assistant-reports.decision_cost", i18n.Args{"cost": a.CostOfWaiting})
 	}
+	var visualCue string
+	visual := a.VisualEvidence
+	if visual.HasAny() && s.askPolicyBlocked(ctx, t, &a) {
+		visual = nil
+	}
+	hasVisual := visual.HasAny() && visualEvidenceSummary(l, visual) != ""
+	if hasVisual {
+		visualCue = visualEvidenceMetaCue(l, visual)
+	}
 	originShort := decisionOriginShort(l, loc, &a)
 
 	metaRemaining := decisionCardMetaMaxRunes
@@ -276,6 +285,7 @@ func (s *Service) decisionConclusionCard(ctx context.Context, t Todo, a acceptAs
 	}
 	deadlineShownInMeta := tryMeta(deadlineLine)
 	costShownInMeta := tryMeta(costLine)
+	tryMeta(visualCue)
 	tryMeta(originShort)
 	if len(metaParts) > 0 {
 		c.Meta(metaParts...)
@@ -284,6 +294,7 @@ func (s *Service) decisionConclusionCard(ctx context.Context, t Todo, a acceptAs
 	var detailSections []string
 	var followUpNotice string
 	detailsTitle := i18n.T(l, "assistant-reports.decision_details_title")
+	hasFollowUpSection := false
 	if hasOptionFollowUps(&a) {
 		targetDisplayCache := map[string]string{}
 		targetDisplay := func(m *compositeBotMessage) string {
@@ -300,11 +311,17 @@ func (s *Service) decisionConclusionCard(ctx context.Context, t Todo, a acceptAs
 		}
 		if sec := formatCompositeFollowUpsSection(l, &a, targetDisplay, true); sec != "" {
 			detailSections = append(detailSections, sec)
-			detailsTitle = i18n.T(l, "assistant-reports.decision_details_with_send_title")
+			hasFollowUpSection = true
 		}
 		if a.AcceptedAt.IsZero() {
 			followUpNotice = formatCompositeFollowUpCardNotice(l, &a, targetDisplay)
 		}
+	}
+	switch {
+	case hasVisual:
+		detailsTitle = visualEvidencePanelTitle(l, visual, hasFollowUpSection)
+	case hasFollowUpSection:
+		detailsTitle = i18n.T(l, "assistant-reports.decision_details_with_send_title")
 	}
 	if evidenceDetail != "" {
 		detailSections = append(detailSections, closeOpenMarkdown(botcard.CardMarkdown(closeOpenMarkdown(evidenceDetail))))
@@ -339,20 +356,22 @@ func (s *Service) decisionConclusionCard(ctx context.Context, t Todo, a acceptAs
 		detailSections = append(detailSections,
 			i18n.T(l, "assistant-reports.verdict_link", i18n.Args{"link": "[" + botcard.EscapeMarkdown(clip(u, 80)) + "](" + u + ")"}))
 	}
-	appendLinks := func() {
+	appendLinksTo := func(dst *botcard.Card) {
 		todoBtn, todoURL := s.todoPageButton(ctx, t.ID)
-		c.AppendToLinks(todoBtn)
+		dst.AppendToLinks(todoBtn)
 		if ext := strings.TrimSpace(a.Link); ext != "" && !sameWebURL(ext, todoURL) {
-			c.AppendToLinks(safeLinkButton(i18n.T(l, "assistant-reports.accept_open"), ext))
+			dst.AppendToLinks(safeLinkButton(i18n.T(l, "assistant-reports.accept_open"), ext))
 		}
 	}
 
 	if !a.AcceptedAt.IsZero() {
-		if len(detailSections) > 0 {
-			c.Panel(detailsTitle, false, strings.Join(detailSections, "\n\n"))
+		noteText := acceptedNote(l, &a)
+		appendTail := func(dst *botcard.Card) {
+			dst.Note(noteText)
+			appendLinksTo(dst)
 		}
-		c.Note(acceptedNote(l, &a))
-		appendLinks()
+		appendBoundedDecisionPanel(c, l, detailsTitle, visual, detailSections, appendTail)
+		appendTail(c)
 		return c
 	}
 
@@ -383,11 +402,13 @@ func (s *Service) decisionConclusionCard(ctx context.Context, t Todo, a acceptAs
 	if deadlineLine != "" && !deadlineShownInMeta {
 		c.Note(deadlineLine)
 	}
-	if len(detailSections) > 0 {
-		c.Panel(detailsTitle, false, strings.Join(detailSections, "\n\n"))
+	hintText := i18n.T(l, hint)
+	appendTail := func(dst *botcard.Card) {
+		dst.Note(hintText)
+		appendLinksTo(dst)
 	}
-	c.Note(i18n.T(l, hint))
-	appendLinks()
+	appendBoundedDecisionPanel(c, l, detailsTitle, visual, detailSections, appendTail)
+	appendTail(c)
 	return c
 }
 
@@ -585,13 +606,14 @@ func liveText(l i18n.Lang, st todoStage) string {
 
 // conclusionInput is what a review says of a task's result, for its conclusion card.
 type conclusionInput struct {
-	AskedAt        time.Time // the review that raised this decision
-	Outcome        string    // outcomeDone, outcomeCannot or outcomeDecide
-	Headline       string    // concise first-screen decision headline (<= 120 runes)
-	Reason         string    // one sentence of why (the review's note when it gave none; legacy decision question)
-	EvidenceDetail string    // optional longer rationale / verification numbers (collapsed on Feishu cards)
-	Link           string    // the link it gave ("" or not a web address: one is found, see conclusionLink)
-	Recommend      string    // a decision's recommended option
+	AskedAt        time.Time       // the review that raised this decision
+	Outcome        string          // outcomeDone, outcomeCannot or outcomeDecide
+	Headline       string          // concise first-screen decision headline (<= 120 runes)
+	Reason         string          // one sentence of why (the review's note when it gave none; legacy decision question)
+	EvidenceDetail string          // optional longer rationale / verification numbers (collapsed on Feishu cards)
+	VisualEvidence *visualEvidence // optional structured screenshots, before/after metrics, and preview links
+	Link           string          // the link it gave ("" or not a web address: one is found, see conclusionLink)
+	Recommend      string          // a decision's recommended option
 	Note           string
 	Checks         []ReviewCheck
 	// Deadline and Reversible: a decision's deadline and whether it can be undone (#3127, decision_deadline.go).
@@ -690,6 +712,10 @@ func (s *Service) askConclusion(ctx context.Context, t Todo, in conclusionInput)
 		}
 		a.WhyOwner, a.Options, a.OptionLeadsFull = in.Decision.WhyOwner, in.Decision.Options, in.Decision.OptionLeadsFull
 		a.OptionFollowUps = cloneCompositeBotMessages(in.Decision.OptionFollowUps)
+		a.VisualEvidence = in.VisualEvidence.Clone()
+		if a.VisualEvidence == nil {
+			a.VisualEvidence = in.Decision.VisualEvidence.Clone()
+		}
 		a.CostOfWaiting, a.CostOfWaitingFull = in.Decision.CostOfWaiting, in.Decision.CostOfWaitingFull
 		a.From, a.Stands = s.decisionBackground(ctx, t) // the hub's, not the model's: where it came from, where it stands
 		a.ForBriefing, a.Check = in.ForBriefing, in.Check

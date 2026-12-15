@@ -84,6 +84,7 @@ type acceptAsk struct {
 	Options           []DecisionOption       `json:"options,omitempty"`
 	OptionLeadsFull   []string               `json:"option_leads_full,omitempty"`
 	OptionFollowUps   []*compositeBotMessage `json:"option_follow_ups,omitempty"`
+	VisualEvidence    *visualEvidence        `json:"visual_evidence,omitempty"`
 	CostOfWaiting     string                 `json:"cost_of_waiting,omitempty"`
 	CostOfWaitingFull string                 `json:"cost_of_waiting_full,omitempty"`
 	From              *askFrom               `json:"from,omitempty"`

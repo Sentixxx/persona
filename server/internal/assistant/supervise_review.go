@@ -80,12 +80,13 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		Note                  string        `json:"note"`
 		// The conclusion card's (conclusion.go): accepted's outcome (done, or cannot be done), its one sentence of why and
 		// its one link; needs_user's concise first-screen headline, optional collapsible evidence_detail, and recommended option.
-		Outcome        string `json:"outcome"`
-		Headline       string `json:"headline"`
-		Reason         string `json:"reason"`
-		EvidenceDetail string `json:"evidence_detail"`
-		Link           string `json:"link"`
-		Recommend      string `json:"recommend"`
+		Outcome        string          `json:"outcome"`
+		Headline       string          `json:"headline"`
+		Reason         string          `json:"reason"`
+		EvidenceDetail string          `json:"evidence_detail"`
+		VisualEvidence *visualEvidence `json:"visual_evidence"`
+		Link           string          `json:"link"`
+		Recommend      string          `json:"recommend"`
 		// needs_user's deadline and whether its recommendation can be undone (#3127, decision_deadline.go).
 		Deadline   string `json:"deadline"`
 		Reversible *bool  `json:"reversible"`
@@ -177,6 +178,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			CostOfWaiting:   a.CostOfWaiting,
 			Options:         options,
 			OptionFollowUps: followUps,
+			VisualEvidence:  a.VisualEvidence,
 		}, modelLed)
 		if err != nil {
 			return "", err
@@ -184,6 +186,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		decision, decided = d, true
 	}
 	recommendedHasFollowUp := decided && len(decision.OptionFollowUps) > 0 && decision.OptionFollowUps[0] != nil
+	if a.VisualEvidence != nil && !decided {
+		return "", fmt.Errorf("visual_evidence applies to needs_user only")
+	}
 	if a.CanWait && !decided {
 		return "", fmt.Errorf("can_wait applies to needs_user only")
 	}
@@ -684,6 +689,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			v.applyChecks(checks, r.At, "supervisor:"+self)
 			if verdict == reviewNeedsUser {
 				r.WhyOwner, r.Headline, r.Reason, r.EvidenceDetail, r.Recommend = decision.WhyOwner, decision.Headline, decision.Reason, decision.EvidenceDetail, decision.Recommend
+				r.VisualEvidence = decision.VisualEvidence.ToTodoView()
 				r.Options, r.CostOfWaiting, r.CanWait = decision.Options, decision.CostOfWaiting, held
 				if !deadline.IsZero() {
 					at := deadline.UTC()
@@ -935,6 +941,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			return "The owner already replied in the Agent conversation. The reply was handed to you for review and no card was sent. Verify the result or clarify the question.", nil
 		}
 		conclusion.Outcome, conclusion.Headline, conclusion.Reason, conclusion.EvidenceDetail, conclusion.Recommend, conclusion.Decision = outcomeDecide, decision.Headline, decision.Reason, decision.EvidenceDetail, decision.Recommend, decision
+		conclusion.VisualEvidence = decision.VisualEvidence.Clone()
 		conclusion.AskedAt, conclusion.Reviewer = reviewedAt, self
 		conclusion.Check = scheduledCheckOf(ctx) // raised by a recurring check (escalateScheduledTodo), never by a model's call
 		deadline = decisionDeadline

@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/identity"
 )
 
 // Feishu / Lark grouped batch decision cards: surfaces pending decisions grouped by shared cause
@@ -84,6 +85,9 @@ func batchRecommendEligible(t Todo, a *acceptAsk) bool {
 	if _, findingDrop := findingDropID(a.Reason); findingDrop {
 		return false
 	}
+	if a.VisualEvidence.HasAny() {
+		return false
+	}
 	return askRisk(a, t.Agents) == assistantwire.OwnerAskRiskSafe
 }
 
@@ -107,6 +111,8 @@ func batchIneligibleReasonKey(t Todo, a *acceptAsk) string {
 		return "assistant-reports.batch_reason_no_recommend"
 	case !a.Reversible:
 		return "assistant-reports.batch_reason_not_reversible"
+	case a.VisualEvidence.HasAny():
+		return "assistant-reports.batch_reason_visual_evidence"
 	case a.manualTerminalRecommendation(t.Agents):
 		return "assistant-reports.batch_reason_manual"
 	default:
@@ -139,12 +145,61 @@ type batchDecisionSection struct {
 }
 
 // batchTodoPolicyBlocked reports whether task t (and optionally its pending ask a) is blocked
-// or redacted from Feishu batch decision cards under either track/space isolation
-// (todoPolicyBlocked) or content-level exitPolicy inspection (matching todo_ask.go / briefing.go).
+// or redacted from Feishu batch decision cards under track/space isolation, private ("Just me")
+// turns, or content-level exitPolicy inspection (matching visual_evidence.go / todo_ask.go / briefing.go).
 func (s *Service) batchTodoPolicyBlocked(ctx context.Context, t Todo, a *acceptAsk) bool {
-	if s.todoPolicyBlocked(ctx, "", t) {
+	return s.askPolicyBlocked(ctx, t, a)
+}
+
+func (s *Service) askPolicyBlocked(ctx context.Context, t Todo, a *acceptAsk) bool {
+	hintMachine := ""
+	if a != nil && strings.TrimSpace(a.MachineID) != "" {
+		hintMachine = strings.TrimSpace(a.MachineID)
+	} else if ag := lastAgent(t); ag.MachineID != "" {
+		hintMachine = ag.MachineID
+	}
+	if s.todoPolicyBlocked(ctx, hintMachine, t) {
 		return true
 	}
+
+	cfg := s.settings(ctx)
+	checkJustMeSession := func(sid string) bool {
+		if sid == "" {
+			return false
+		}
+		for _, m := range []string{hintMachine, cfg.MachineID, cfg.mainRouteMachine(), s.conversationMachine(ctx, sid, "")} {
+			if m != "" && s.justMeNow(m, sid) {
+				return true
+			}
+		}
+		return false
+	}
+	if a != nil && a.MachineID != "" && a.SessionID != "" && s.justMeNow(a.MachineID, a.SessionID) {
+		return true
+	}
+	if checkJustMeSession(t.Origin) {
+		return true
+	}
+	if t.Supervision != nil && t.Supervision.Supervisor != "" && checkJustMeSession(t.Supervision.Supervisor) {
+		return true
+	}
+	for _, ag := range t.Agents {
+		if ag.MachineID != "" && ag.SessionID != "" && s.justMeNow(ag.MachineID, ag.SessionID) {
+			return true
+		}
+		if ag.Cwd != "" {
+			if sp := identity.SpaceAt(ag.Cwd); sp != "" {
+				if pol := s.trackPolicy(ctx, sp); pol.ConfirmOutbound || pol.Redact {
+					return true
+				}
+			}
+		}
+		if ag.SessionID != "" && s.sessionSpacePolicyBlocked(ctx, ag.MachineID, ag.SessionID) {
+			return true
+		}
+	}
+
+	var visualText string
 	var parts []string
 	if title := strings.TrimSpace(t.Title); title != "" {
 		parts = append(parts, title)
@@ -165,31 +220,56 @@ func (s *Service) batchTodoPolicyBlocked(ctx context.Context, t Todo, a *acceptA
 		for _, o := range a.Options {
 			parts = append(parts, o.Label, o.LeadsTo)
 		}
+		if vt := a.VisualEvidence.PolicyText(); vt != "" {
+			visualText = vt
+			parts = append(parts, vt)
+		}
 	}
-	text := strings.Join(parts, "\n")
-	if text == "" {
+	combinedText := strings.Join(parts, "\n")
+	if combinedText == "" {
 		return false
 	}
+
 	sessionID := t.Origin
 	if sessionID == "" && t.Supervision != nil {
 		sessionID = t.Supervision.Supervisor
 	}
+	checkExit := func(sid, space string) bool {
+
+		if visualText != "" {
+			if pol := s.exitPolicy(ctx, visualText, sid, space); pol.Redact || pol.ConfirmOutbound {
+				return true
+			}
+		}
+		if pol := s.exitPolicy(ctx, combinedText, sid, space); pol.Redact || pol.ConfirmOutbound {
+			return true
+		}
+		return false
+	}
 	space, _ := s.selfSpace(ctx, sessionID)
-	if pol := s.exitPolicy(ctx, text, sessionID, space); pol.Redact || pol.ConfirmOutbound {
+	if checkExit(sessionID, space) {
 		return true
 	}
 	if t.Supervision != nil && t.Supervision.Supervisor != "" && !s.sameSupervisor(t.Supervision.Supervisor, sessionID) {
 		supSpace, _ := s.selfSpace(ctx, t.Supervision.Supervisor)
-		if pol := s.exitPolicy(ctx, text, t.Supervision.Supervisor, supSpace); pol.Redact || pol.ConfirmOutbound {
+		if checkExit(t.Supervision.Supervisor, supSpace) {
 			return true
 		}
 	}
 	for _, sp := range t.Spaces {
-		if pol := s.exitPolicy(ctx, text, sessionID, sp.Space); pol.Redact || pol.ConfirmOutbound {
+		if checkExit(sessionID, sp.Space) {
 			return true
 		}
 	}
+	for _, ag := range t.Agents {
+		if sp := identity.SpaceAt(ag.Cwd); sp != "" {
+			if checkExit(sessionID, sp) {
+				return true
+			}
+		}
+	}
 	return false
+
 }
 
 func (s *Service) collectLarkDecisionGroups(ctx context.Context) (batchable []batchDecisionSection, individual []batchDecisionEntry, total int, err error) {
@@ -693,6 +773,9 @@ func formatBatchItemDetail(l i18n.Lang, item batchDecisionEntry, showRec bool) s
 	parts = append(parts, head)
 	if item.detail != "" {
 		parts = append(parts, closeOpenMarkdown(botcard.CardMarkdown(closeOpenMarkdown(item.detail))))
+	}
+	if cue := visualEvidenceMetaCue(l, item.ask.VisualEvidence); cue != "" {
+		parts = append(parts, botcard.EscapeMarkdown(cue))
 	}
 	if cost := fullCostOfWaiting(&item.ask); cost != "" {
 		parts = append(parts, botcard.EscapeMarkdown(i18n.T(l, "assistant-reports.decision_cost", i18n.Args{"cost": cost})))
