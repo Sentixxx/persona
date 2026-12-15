@@ -485,4 +485,86 @@ describe("Sharing Admin page", () => {
       }
     },
   );
+
+  it("shows self-claimed session provenance and recent audit activity", async () => {
+    const now = new Date().toISOString();
+    const overview: AdminOwnerOverviewResponse = {
+      subjects: [
+        {
+          owner_subject: "sub-sole",
+          label: "我",
+          revision: 1,
+          devices: [
+            {
+              credential_id: "dev-phone",
+              name: "Owner iPhone",
+              kind: "phone",
+              role: "full",
+              status: "active",
+              binding_revision: 1,
+              last_seen: now,
+            },
+            {
+              credential_id: "dev-web",
+              name: "Work Browser",
+              kind: "web",
+              role: "full",
+              status: "active",
+              binding_revision: 1,
+              last_seen: now,
+            },
+          ],
+          sessions: [
+            {
+              machine_id: "m1",
+              machine_name: "Workstation",
+              session_id: "agy-w1-p1",
+              title: "Local CLI Debugging",
+              updated_at: now,
+              owner_revision: 1,
+              attributed_at: now,
+              attribution_actor_kind: "owner_self_claim",
+              attribution_device_name: "Work Browser",
+            },
+          ],
+          shares: [],
+        },
+      ],
+      managers: [],
+      attribution_audits: [
+        {
+          audit_id: "aa-1",
+          machine_id: "m1",
+          machine_name: "Workstation",
+          session_id: "agy-w1-p1",
+          session_title: "Local CLI Debugging",
+          owner_subject: "sub-sole",
+          owner_label: "我",
+          actor_kind: "owner_self_claim",
+          credential_id: "dev-web",
+          device_name: "Work Browser",
+          binding_revision: 1,
+          reason: "owner_self_claimed",
+          created_at: now,
+        },
+      ],
+    };
+
+    setTransport(async (url) => {
+      if (url === "/api/v1/admin/owner-subjects/overview") return new Response(JSON.stringify(overview), { status: 200 });
+      if (url === "/api/v1/admin/machines") return new Response(JSON.stringify({ machines: SAMPLE_MACHINES, tls: false, restart: { required: false, reasons: [] } }), { status: 200 });
+      return new Response("{}", { status: 200 });
+    });
+
+    await act(async () => root.render(<Sharing />));
+    await flush();
+
+    expect(host.textContent).toContain("自助认领");
+
+    const auditLog = host.querySelector("[data-sharing-audit-log]");
+    expect(auditLog).toBeTruthy();
+    expect(auditLog!.textContent).toContain("Work Browser");
+    expect(auditLog!.textContent).toContain("Local CLI Debugging");
+    expect(auditLog!.textContent).toContain("自助认领");
+  });
 });

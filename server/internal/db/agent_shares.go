@@ -178,14 +178,8 @@ func (d *DB) ShareSubmissions(ctx context.Context, machine, session, incarnation
 		return s, err
 	})
 }
-func (d *DB) AttributeSession(ctx context.Context, o SessionShareOwnership, admin, reason, checkpoint string) (SessionShareOwnership, error) {
-	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, o.Machine+"/"+o.SessionID); err != nil {
-			return err
-		}
-		var exists bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM session_share_ownership WHERE machine_id=$1 AND session_id=$2
-			UNION ALL SELECT 1 FROM session_share_claim_candidates WHERE machine_id=$1 AND session_id=$2
+
+const pendingShareClaimSQL = `SELECT 1 FROM session_share_claim_candidates WHERE machine_id=$1 AND session_id=$2
 			UNION ALL SELECT 1 FROM session_share_claim_intents i WHERE i.machine_id=$1
 			AND i.created_at > statement_timestamp() - interval '10 minutes' AND (
 				i.incarnation=$3 OR (
@@ -194,7 +188,16 @@ func (d *DB) AttributeSession(ctx context.Context, o SessionShareOwnership, admi
 					AND NOT EXISTS (SELECT 1 FROM session_creation_receipts r
 						WHERE r.machine_id=i.machine_id AND r.creation_id=i.creation_id AND r.incarnation=i.incarnation)
 				)
-			))`, o.Machine, o.SessionID, o.Incarnation).Scan(&exists); err != nil {
+			)`
+
+func (d *DB) AttributeSession(ctx context.Context, o SessionShareOwnership, admin, reason, checkpoint string) (SessionShareOwnership, error) {
+	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, o.Machine+"/"+o.SessionID); err != nil {
+			return err
+		}
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM session_share_ownership WHERE machine_id=$1 AND session_id=$2
+			UNION ALL `+pendingShareClaimSQL+`)`, o.Machine, o.SessionID, o.Incarnation).Scan(&exists); err != nil {
 			return err
 		}
 		if exists {

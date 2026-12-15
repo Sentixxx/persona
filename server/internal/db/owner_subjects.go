@@ -198,3 +198,92 @@ func (d *DB) AdmitOwner(ctx context.Context, issuer, hash string) (OwnerBinding,
 	}
 	return b, release, nil
 }
+
+// IsSoleOwnerSubject reports whether issuer currently has exactly one
+// owner_subjects row and that row is subject.
+func (d *DB) IsSoleOwnerSubject(ctx context.Context, issuer, subject string) (bool, error) {
+	if issuer == "" || subject == "" {
+		return false, nil
+	}
+	rows, err := d.pool.Query(ctx, `SELECT subject::text FROM owner_subjects WHERE issuer=$1 LIMIT 2`, issuer)
+	if err != nil {
+		return false, err
+	}
+	owners, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return false, err
+	}
+	return len(owners) == 1 && owners[0] == subject, nil
+}
+
+// AdmitOwnerWithSingleOwnerFence bypasses the authentication cache like
+// AdmitOwner and, when issuer currently has exactly one owner_subjects row,
+// also holds a SHARE lock on owner_subjects for the lifetime of release.
+// That serializes single-owner self-claims against concurrent CreateOwnerSubject
+// (ROW EXCLUSIVE) while staying compatible with EnrollOwner/WithdrawOwner and
+// concurrent readers. When issuer does not have a single owner subject, no
+// table lock is held and soleOwner is false.
+func (d *DB) AdmitOwnerWithSingleOwnerFence(ctx context.Context, issuer, hash string) (OwnerBinding, bool, func(), error) {
+	if issuer == "" || hash == "" {
+		return OwnerBinding{}, false, nil, ErrOwnerAdmission
+	}
+	// Fast lock-free pre-check: owner_subjects rows are never deleted, so a
+	// multi-owner hub never returns to single-owner and never contends on locks.
+	rows, err := d.pool.Query(ctx, `SELECT subject::text FROM owner_subjects WHERE issuer=$1 LIMIT 2`, issuer)
+	if err != nil {
+		return OwnerBinding{}, false, nil, err
+	}
+	preOwners, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return OwnerBinding{}, false, nil, err
+	}
+	if len(preOwners) != 1 {
+		b, release, err := d.AdmitOwner(ctx, issuer, hash)
+		return b, false, release, err
+	}
+
+	tx, err := d.pool.Begin(ctx)
+	if err != nil {
+		return OwnerBinding{}, false, nil, err
+	}
+	release := func() {
+		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = tx.Rollback(c)
+	}
+	// Lock order: owner_subjects (SHARE) -> device_tokens (FOR SHARE).
+	if _, err := tx.Exec(ctx, `LOCK TABLE owner_subjects IN SHARE MODE`); err != nil {
+		release()
+		return OwnerBinding{}, false, nil, err
+	}
+	var id, role, kind string
+	err = tx.QueryRow(ctx, `SELECT id,role,kind FROM device_tokens WHERE token_hash=$1 AND revoked_at IS NULL FOR SHARE`, hash).Scan(&id, &role, &kind)
+	if err != nil || !ordinaryOwnerCredential(role, kind) {
+		release()
+		return OwnerBinding{}, false, nil, ErrOwnerAdmission
+	}
+	b, err := bindingIn(ctx, tx, issuer, id)
+	if err != nil || b.Subject == nil || b.Revoked {
+		release()
+		return OwnerBinding{}, false, nil, ErrOwnerAdmission
+	}
+	ownerRows, err := tx.Query(ctx, `SELECT subject::text FROM owner_subjects WHERE issuer=$1 LIMIT 2`, issuer)
+	if err != nil {
+		release()
+		return OwnerBinding{}, false, nil, err
+	}
+	owners, err := pgx.CollectRows(ownerRows, pgx.RowTo[string])
+	if err != nil {
+		release()
+		return OwnerBinding{}, false, nil, err
+	}
+	if len(owners) != 1 || owners[0] != *b.Subject {
+		// A second owner appeared between the pre-check and LOCK TABLE. Release
+		// the table lock immediately and fall back to standard device admission
+		// so existing candidate claims on multi-owner hubs keep working.
+		release()
+		b, rel, err := d.AdmitOwner(ctx, issuer, hash)
+		return b, false, rel, err
+	}
+	return b, true, release, nil
+}

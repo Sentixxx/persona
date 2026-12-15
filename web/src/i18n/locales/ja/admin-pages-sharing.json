@@ -98,5 +98,14 @@
   "revoke_confirm_submit": "リンクを失効",
   "share_revoked_toast": "「{title}」の共有リンクを失効しました",
   "manager_auto_bound": "自動紐付け",
-  "manager_bound_auto_at": "{time}に自動紐付け"
+  "manager_bound_auto_at": "{time}に自動紐付け",
+  "attribution_self_claimed": "自己帰属",
+  "attribution_candidate_confirmed": "本人確認",
+  "attribution_admin": "管理者帰属",
+  "section_audit": "最近の監査履歴",
+  "audit_summary_self_claimed_on": "「{owner}」が「{device}」でセッション「{title}」を自己帰属しました",
+  "audit_summary_self_claimed": "「{owner}」がセッション「{title}」を自己帰属しました",
+  "audit_summary_candidate_confirmed_on": "「{owner}」が「{device}」でセッション「{title}」の所有権を確定しました",
+  "audit_summary_candidate_confirmed": "「{owner}」がセッション「{title}」の所有権を確定しました",
+  "audit_summary_admin_attributed": "管理者がセッション「{title}」を「{owner}」へ帰属しました"
 }

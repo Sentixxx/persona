@@ -179,6 +179,8 @@ export interface AdminOwnerDevice {
 }
 
 export interface AdminOwnerSession {
+  attribution_actor_kind?: string;
+  attribution_device_name?: string;
   machine_id: string;
   machine_name: string;
   session_id: string;
@@ -248,7 +250,24 @@ export interface AdminOwnerSubjectDetail {
   shares: AdminOwnerShare[];
 }
 
+export interface AdminSessionAttributionAudit {
+  audit_id: string;
+  machine_id: string;
+  machine_name: string;
+  session_id: string;
+  session_title?: string;
+  owner_subject: string;
+  owner_label?: string;
+  actor_kind: "owner_self_claim" | "candidate_device" | "admin" | string;
+  credential_id?: string;
+  device_name?: string;
+  binding_revision?: number;
+  reason: string;
+  created_at: string;
+}
+
 export interface AdminOwnerOverviewResponse {
+  attribution_audits?: AdminSessionAttributionAudit[];
   subjects: AdminOwnerSubjectDetail[];
   managers?: AdminOwnerManager[];
   inventory_partial?: boolean;
@@ -261,6 +280,8 @@ export interface AdminSessionMachine {
 }
 
 export interface AdminSessionRow {
+  attribution_actor_kind?: string;
+  attribution_device_name?: string;
   machine_id: string;
   machine_name: string;
   session_id: string;

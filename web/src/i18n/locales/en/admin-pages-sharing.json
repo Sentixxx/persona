@@ -99,5 +99,14 @@
   "revoke_confirm_submit": "Revoke link",
   "share_revoked_toast": "Revoked sharing link for \"{title}\"",
   "manager_auto_bound": "Automatic",
-  "manager_bound_auto_at": "Bound automatically {time}"
+  "manager_bound_auto_at": "Bound automatically {time}",
+  "attribution_self_claimed": "Self-claimed",
+  "attribution_candidate_confirmed": "Confirmed by owner",
+  "attribution_admin": "Claimed by admin",
+  "section_audit": "Recent audit activity",
+  "audit_summary_self_claimed_on": "\"{title}\" self-claimed by {owner} on {device}",
+  "audit_summary_self_claimed": "\"{title}\" self-claimed by {owner}",
+  "audit_summary_candidate_confirmed_on": "\"{title}\" confirmed by {owner} on {device}",
+  "audit_summary_candidate_confirmed": "\"{title}\" confirmed by {owner}",
+  "audit_summary_admin_attributed": "\"{title}\" attributed to {owner} by administrator"
 }

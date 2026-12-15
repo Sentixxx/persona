@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { initI18n } from "../i18n";
+import { initI18n, t } from "../i18n";
 import { setToken } from "../lib/api";
 import type { Session } from "../lib/types";
 import { SharesClient } from "./client";
@@ -320,6 +320,8 @@ describe("assistant SharingDialog UI and localization (en, zh-Hans, ja)", () => 
       try {
         await act(async () => root1.render(createElement(SharingDialog, { session: sess, targetKind: "assistant", onClose: () => {} })));
         await flush();
+        expect(document.body.textContent).toContain(t("agent-sharing.assistant_intro"));
+        expect(document.body.textContent).not.toContain(t("agent-sharing.intro"));
         // Existing share row omits tools_on/tools_off in assistant mode.
         expect(document.body.textContent).not.toContain(toolsLabel);
         const btn = [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === newBtn)!;

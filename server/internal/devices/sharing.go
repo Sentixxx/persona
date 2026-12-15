@@ -342,6 +342,33 @@ func (d *Devices) isAgyShareSession(machine, session string) bool {
 	return false
 }
 
+func (d *Devices) checkShareNodeCapability(machine, session string) error {
+	m := d.machineByID(machine)
+	if m == nil {
+		return nil
+	}
+	agySession := d.isAgyShareSession(machine, session)
+	m.mu.Lock()
+	peer := m.peer
+	info := m.info
+	m.mu.Unlock()
+	if peer == nil {
+		return nil
+	}
+	if c := compatOf(info); c.Incompatible == incompatibleNodeNew {
+		return shareFail("manager_unsupported")
+	} else if c.Incompatible == incompatibleNodeOld {
+		return shareFail(proto.CodeNodeOutdated)
+	}
+	if !slices.Contains(info.Capabilities, devicewire.ProjectionCapability) {
+		return shareFail(proto.CodeNodeOutdated)
+	}
+	if agySession && !slices.Contains(info.Capabilities, devicewire.AgyProjectionCapability) {
+		return shareFail(proto.CodeNodeOutdated)
+	}
+	return nil
+}
+
 func (d *Devices) projectShare(ctx context.Context, o db.SessionShareOwnership, previous *devicewire.ShareFrontier) (devicewire.ShareProjection, error) {
 	return d.projectShareWithReceipt(ctx, o, previous, "")
 }
@@ -390,22 +417,8 @@ func (d *Devices) projectShareWithReceipt(ctx context.Context, o db.SessionShare
 		return devicewire.ShareProjection{}, shareFault{http.StatusServiceUnavailable, devicewire.CodeMachineOffline}
 	}
 	agySession := d.isAgyShareSession(o.Machine, o.SessionID)
-	m.mu.Lock()
-	peer := m.peer
-	info := m.info
-	m.mu.Unlock()
-	if peer != nil {
-		if c := compatOf(info); c.Incompatible == incompatibleNodeNew {
-			return devicewire.ShareProjection{}, shareFail("manager_unsupported")
-		} else if c.Incompatible == incompatibleNodeOld {
-			return devicewire.ShareProjection{}, shareFail(proto.CodeNodeOutdated)
-		}
-		if !slices.Contains(info.Capabilities, devicewire.ProjectionCapability) {
-			return devicewire.ShareProjection{}, shareFail(proto.CodeNodeOutdated)
-		}
-		if agySession && !slices.Contains(info.Capabilities, devicewire.AgyProjectionCapability) {
-			return devicewire.ShareProjection{}, shareFail(proto.CodeNodeOutdated)
-		}
+	if err := d.checkShareNodeCapability(o.Machine, o.SessionID); err != nil {
+		return devicewire.ShareProjection{}, err
 	}
 	bindPane := creationID == "" && unboundSharePane(o)
 	if bindPane {

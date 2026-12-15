@@ -108,6 +108,7 @@ export default function SharingDialog({ session, targetKind, onClose }: { sessio
     catch { if (current === modelRef.current && current.client.valid()) setCopyFailed(true); }
   };
   const catalogBlocked = state?.stage === "create" && !!state.catalog && !state.catalog.can_share;
+  const retry = state?.error && <Button disabled={state.busy} onClick={() => state.stage === "edit" && state.target ? void model?.edit(state.target.share_id) : state.stage === "create" ? void model?.refreshCatalog() : void model?.list()}>{label("refresh")}</Button>;
   return <>
     <Dialog open onClose={close} title={label("title")} width={ShareSize.sheet} footer={<div className="share-buttons">
       {state && state.stage !== "list" && state.stage !== "created" && <Button onClick={() => void model?.list()} disabled={state.busy}>{label("back")}</Button>}
@@ -119,8 +120,10 @@ export default function SharingDialog({ session, targetKind, onClose }: { sessio
       <Button onClick={close} disabled={!!state?.busy}>{label("done")}</Button>
     </div>}>
       <div className="share-stack">
-        <p className="share-label">{label("intro")}</p>
-        {state?.error && <div role="alert" className="share-error share-text">{sharingError(state.error)} <Button disabled={state.busy} onClick={() => state.stage === "edit" && state.target ? void model?.edit(state.target.share_id) : state.stage === "create" ? void model?.refreshCatalog() : void model?.list()}>{label("refresh")}</Button></div>}
+        <p className="share-label">{label(kind === "assistant" ? "assistant_intro" : "intro")}</p>
+        {state?.error && (isGuidanceCode(state.error)
+          ? <div role="alert"><OwnershipGuidance code={state.error} alert action={retry} /></div>
+          : <div role="alert" className="share-error share-text">{sharingError(state.error)} {retry}</div>)}
         {(!state || state.busy) && <div role="status" className="share-label">{t("common.loading")}</div>}
         {state?.stage === "list" && <section className="share-stack">
           <h3>{label("links")}</h3>
@@ -285,11 +288,12 @@ function CandidateClaimPanel({ model }: { model: SharingModel }) {
   const p = s.claimPreview;
   const ackID = useId();
   const expired = !!p && Date.parse(p.expires_at) <= Date.now();
+  const claimKind = s.catalog?.claim_kind === "single_owner" ? "single_owner" : "candidate";
   return (
-    <section className="share-stack share-box" data-sharing-claim>
+    <section className="share-stack share-box" data-sharing-claim data-sharing-claim-kind={claimKind}>
       <h3>{label("claim_title")}</h3>
       {!p && <p className="share-label">{label("ownership_pending")}</p>}
-      <p className="share-label share-text">{label("claim_intro")}</p>
+      <p className="share-label share-text">{label(claimKind === "single_owner" ? "claim_intro_single_owner" : "claim_intro")}</p>
       {!p ? (
         <div className="share-buttons">
           <Button tone="primary" disabled={s.busy} onClick={() => void model.loadClaimPreview()}>

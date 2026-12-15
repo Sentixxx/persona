@@ -30,6 +30,16 @@ type ownerAuthStore interface {
 	AdmitOwner(context.Context, string, string) (db.OwnerBinding, func(), error)
 }
 
+type singleOwnerClaimStore interface {
+	IsSoleOwnerSubject(context.Context, string, string) (bool, error)
+	AdmitOwnerWithSingleOwnerFence(context.Context, string, string) (db.OwnerBinding, bool, func(), error)
+}
+
+func (h *Hub) singleOwnerClaimStore() singleOwnerClaimStore {
+	store, _ := h.store.(singleOwnerClaimStore)
+	return store
+}
+
 type ownerSubjectsResponse struct {
 	Subjects []db.OwnerSubject `json:"subjects"`
 }
@@ -46,13 +56,15 @@ type adminOwnerDevice struct {
 }
 
 type adminOwnerSession struct {
-	MachineID     string     `json:"machine_id"`
-	MachineName   string     `json:"machine_name"`
-	SessionID     string     `json:"session_id"`
-	Title         string     `json:"title"`
-	UpdatedAt     *time.Time `json:"updated_at,omitempty"`
-	OwnerRevision int64      `json:"owner_revision"`
-	AttributedAt  *time.Time `json:"attributed_at,omitempty"`
+	AttributionActorKind  string     `json:"attribution_actor_kind,omitempty"`
+	AttributionDeviceName string     `json:"attribution_device_name,omitempty"`
+	MachineID             string     `json:"machine_id"`
+	MachineName           string     `json:"machine_name"`
+	SessionID             string     `json:"session_id"`
+	Title                 string     `json:"title"`
+	UpdatedAt             *time.Time `json:"updated_at,omitempty"`
+	OwnerRevision         int64      `json:"owner_revision"`
+	AttributedAt          *time.Time `json:"attributed_at,omitempty"`
 }
 
 type adminOwnerShare struct {
@@ -96,24 +108,27 @@ type adminOwnerSubjectDetail struct {
 }
 
 type adminOwnerOverviewResponse struct {
-	Subjects         []adminOwnerSubjectDetail `json:"subjects"`
-	Managers         []adminOwnerManager       `json:"managers"`
-	InventoryPartial bool                      `json:"inventory_partial,omitempty"`
+	AttributionAudits []adminSessionAttributionAudit `json:"attribution_audits,omitempty"`
+	Subjects          []adminOwnerSubjectDetail      `json:"subjects"`
+	Managers          []adminOwnerManager            `json:"managers"`
+	InventoryPartial  bool                           `json:"inventory_partial,omitempty"`
 }
 
 type managerInventorySession struct {
-	MachineID             string     `json:"machine_id"`
-	SessionID             string     `json:"session_id"`
-	Title                 string     `json:"title"`
-	Agent                 string     `json:"agent,omitempty"`
-	AgentLabel            string     `json:"agent_label,omitempty"`
-	Status                string     `json:"status,omitempty"`
-	UpdatedAt             *time.Time `json:"updated_at,omitempty"`
-	OwnerSubject          *string    `json:"owner_subject"`
-	OwnerRevision         int64      `json:"owner_revision"`
-	AttributedAt          *time.Time `json:"attributed_at,omitempty"`
-	ClaimCandidateSubject string     `json:"claim_candidate_subject,omitempty"`
-	ClaimRecordedAt       string     `json:"claim_recorded_at,omitempty"`
+	AttributionActorKind    string     `json:"attribution_actor_kind,omitempty"`
+	AttributionCredentialID string     `json:"attribution_credential_id,omitempty"`
+	MachineID               string     `json:"machine_id"`
+	SessionID               string     `json:"session_id"`
+	Title                   string     `json:"title"`
+	Agent                   string     `json:"agent,omitempty"`
+	AgentLabel              string     `json:"agent_label,omitempty"`
+	Status                  string     `json:"status,omitempty"`
+	UpdatedAt               *time.Time `json:"updated_at,omitempty"`
+	OwnerSubject            *string    `json:"owner_subject"`
+	OwnerRevision           int64      `json:"owner_revision"`
+	AttributedAt            *time.Time `json:"attributed_at,omitempty"`
+	ClaimCandidateSubject   string     `json:"claim_candidate_subject,omitempty"`
+	ClaimRecordedAt         string     `json:"claim_recorded_at,omitempty"`
 }
 
 type managerInventoryShare struct {
@@ -134,11 +149,28 @@ type managerInventoryShare struct {
 	ExpiresAt         time.Time `json:"expires_at"`
 }
 
+type adminSessionAttributionAudit struct {
+	AuditID         string    `json:"audit_id"`
+	MachineID       string    `json:"machine_id"`
+	MachineName     string    `json:"machine_name"`
+	SessionID       string    `json:"session_id"`
+	SessionTitle    string    `json:"session_title,omitempty"`
+	OwnerSubject    string    `json:"owner_subject"`
+	OwnerLabel      string    `json:"owner_label,omitempty"`
+	ActorKind       string    `json:"actor_kind"`
+	CredentialID    string    `json:"credential_id,omitempty"`
+	DeviceName      string    `json:"device_name,omitempty"`
+	BindingRevision int64     `json:"binding_revision,omitempty"`
+	Reason          string    `json:"reason"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
 type managerInventoryResponse struct {
-	Ownerships []managerInventorySession `json:"ownerships"`
-	Candidates []managerInventorySession `json:"candidates,omitempty"`
-	Sessions   []managerInventorySession `json:"sessions,omitempty"`
-	Shares     []managerInventoryShare   `json:"shares,omitempty"`
+	AttributionAudits []adminSessionAttributionAudit `json:"attribution_audits,omitempty"`
+	Ownerships        []managerInventorySession      `json:"ownerships"`
+	Candidates        []managerInventorySession      `json:"candidates,omitempty"`
+	Sessions          []managerInventorySession      `json:"sessions,omitempty"`
+	Shares            []managerInventoryShare        `json:"shares,omitempty"`
 }
 
 func (h *Hub) ownerAuthStore() ownerAuthStore { s, _ := h.store.(ownerAuthStore); return s }
@@ -306,6 +338,7 @@ func (h *Hub) adminOwnerRoutes(mux *http.ServeMux) {
 		}
 
 		// Attach bound devices (active & revoked) in two batch Hub DB queries.
+		deviceNames := map[string]string{}
 		if bs := h.ownerBindingsStore(); bs != nil && h.store != nil {
 			tokens, err := h.store.DeviceTokens(r.Context())
 			if err != nil {
@@ -320,6 +353,7 @@ func (h *Hub) adminOwnerRoutes(mux *http.ServeMux) {
 			tokByID := make(map[string]db.DeviceToken, len(tokens))
 			for _, tok := range tokens {
 				tokByID[tok.ID] = tok
+				deviceNames[tok.ID] = tok.Name
 			}
 			for _, b := range bindings {
 				if b.Issuer != issuer || b.Subject == nil {
@@ -360,6 +394,7 @@ func (h *Hub) adminOwnerRoutes(mux *http.ServeMux) {
 
 		// Gather sessions and tokenless shares across connected sharing-capable managers (1 RPC per manager).
 		machineNames, liveSessions := h.machineNamesAndLiveSessions()
+		var audits []adminSessionAttributionAudit
 		partial := false
 		managers := h.sharingCapableManagers()
 		if len(managers) == 0 && len(h.machinesNow()) > 0 {
@@ -370,6 +405,16 @@ func (h *Hub) adminOwnerRoutes(mux *http.ServeMux) {
 			if !ok {
 				partial = true
 				continue
+			}
+			for _, entry := range inv.AttributionAudits {
+				idx, ok := indexBySub[entry.OwnerSubject]
+				if !ok {
+					continue
+				}
+				entry.DeviceName = deviceNames[entry.CredentialID]
+				entry.OwnerLabel = details[idx].Label
+				entry.MachineName = machineNames[entry.MachineID]
+				audits = append(audits, entry)
 			}
 			for _, o := range inv.Ownerships {
 				if o.OwnerSubject == nil {
@@ -395,13 +440,15 @@ func (h *Hub) adminOwnerRoutes(mux *http.ServeMux) {
 					mName = o.MachineID
 				}
 				details[idx].Sessions = append(details[idx].Sessions, adminOwnerSession{
-					MachineID:     o.MachineID,
-					MachineName:   mName,
-					SessionID:     o.SessionID,
-					Title:         title,
-					UpdatedAt:     updatedAt,
-					OwnerRevision: o.OwnerRevision,
-					AttributedAt:  o.AttributedAt,
+					AttributionActorKind:  o.AttributionActorKind,
+					AttributionDeviceName: deviceNames[o.AttributionCredentialID],
+					MachineID:             o.MachineID,
+					MachineName:           mName,
+					SessionID:             o.SessionID,
+					Title:                 title,
+					UpdatedAt:             updatedAt,
+					OwnerRevision:         o.OwnerRevision,
+					AttributedAt:          o.AttributedAt,
 				})
 			}
 			for _, sh := range inv.Shares {
@@ -449,11 +496,18 @@ func (h *Hub) adminOwnerRoutes(mux *http.ServeMux) {
 			labelBySub[sub.Subject] = sub.Label
 		}
 		overviewManagers := h.adminOverviewManagers(r.Context(), issuer, labelBySub)
+		sort.SliceStable(audits, func(left, right int) bool {
+			if audits[left].CreatedAt.Equal(audits[right].CreatedAt) {
+				return audits[left].AuditID > audits[right].AuditID
+			}
+			return audits[left].CreatedAt.After(audits[right].CreatedAt)
+		})
 
 		writeJSON(w, adminOwnerOverviewResponse{
-			Subjects:         details,
-			Managers:         overviewManagers,
-			InventoryPartial: partial,
+			AttributionAudits: audits[:min(len(audits), 100)],
+			Subjects:          details,
+			Managers:          overviewManagers,
+			InventoryPartial:  partial,
 		})
 	}))
 	mux.HandleFunc("POST /api/v1/admin/owner-subjects", wrap(func(w http.ResponseWriter, r *http.Request, s ownerAuthStore, admin string) {

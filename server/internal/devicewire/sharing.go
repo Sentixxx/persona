@@ -11,13 +11,17 @@ import (
 
 // Caller is installed only by the authenticated hub transport. A display name,
 // native transcript role, or client-supplied header never establishes ownership.
+// SingleOwnerSelfClaim is set exclusively by a primary hub after verifying that
+// the hub currently has exactly one owner_subject matching OwnerSubject (and
+// holding the owner_subjects SHARE fence on POST /ownership-claim).
 type Caller struct {
-	Kind            string `json:"kind"`
-	Issuer          string `json:"issuer,omitempty"`
-	CredentialID    string `json:"credential_id,omitempty"`
-	OwnerSubject    string `json:"owner_subject,omitempty"`
-	BindingRevision int64  `json:"binding_revision,omitempty"`
-	AdmissionID     string `json:"admission_id,omitempty"`
+	Kind                 string `json:"kind"`
+	Issuer               string `json:"issuer,omitempty"`
+	CredentialID         string `json:"credential_id,omitempty"`
+	OwnerSubject         string `json:"owner_subject,omitempty"`
+	BindingRevision      int64  `json:"binding_revision,omitempty"`
+	AdmissionID          string `json:"admission_id,omitempty"`
+	SingleOwnerSelfClaim bool   `json:"single_owner_self_claim,omitempty"`
 }
 type Submission struct {
 	ID           string `json:"submission_id"`

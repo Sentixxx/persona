@@ -26,6 +26,7 @@ import type {
   AdminOwnerSession,
   AdminOwnerShare,
   AdminOwnerSubjectDetail,
+  AdminSessionAttributionAudit,
   AdminSessionRow,
   AdminSessionsResponse,
   MachinesView,
@@ -66,6 +67,13 @@ function publicationLabel(pub: string): string {
 
 function sessionDisplayTitle(title: string): string {
   return title.trim() || t("admin-pages-sharing.session_untitled");
+}
+
+function attributionTagLabel(actorKind?: string): string {
+  if (actorKind === "owner_self_claim") return t("admin-pages-sharing.attribution_self_claimed");
+  if (actorKind === "candidate_device") return t("admin-pages-sharing.attribution_candidate_confirmed");
+  if (actorKind === "admin") return t("admin-pages-sharing.attribution_admin");
+  return "";
 }
 
 export function Sharing() {
@@ -284,6 +292,7 @@ function OwnersTab({
           ))}
         </Card>
       )}
+      {!!data.attribution_audits?.length && <AttributionHistory entries={data.attribution_audits} />}
       {data.subjects.length === 0 ? (
         <Card>
           <EmptyState
@@ -496,10 +505,12 @@ function OwnerDeviceRow({ dev }: { dev: AdminOwnerDevice }) {
 }
 
 function OwnerSessionRow({ sess }: { sess: AdminOwnerSession }) {
+  const attrLabel = attributionTagLabel(sess.attribution_actor_kind);
   return (
     <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-control bg-inset px-3 py-2 shadow-hairline">
       <AdminIcon name="machine" size={14} className="shrink-0 text-ink-3" />
       <span className="min-w-0 flex-1 truncate text-meta text-ink">{sessionDisplayTitle(sess.title)}</span>
+      {attrLabel && <Tag tone="gray">{attrLabel}</Tag>}
       <Tag tone="gray">{sess.machine_name}</Tag>
       <span className="text-submeta text-ink-3">
         {sess.updated_at
@@ -509,6 +520,46 @@ function OwnerSessionRow({ sess }: { sess: AdminOwnerSession }) {
             : ""}
       </span>
     </div>
+  );
+}
+
+function attributionAuditSummary(entry: AdminSessionAttributionAudit): string {
+  const title = sessionDisplayTitle(entry.session_title ?? "");
+  const owner = entry.owner_label || t("admin-pages-sharing.owner_status_owned_unknown");
+  if (entry.actor_kind === "owner_self_claim") {
+    return entry.device_name
+      ? t("admin-pages-sharing.audit_summary_self_claimed_on", { title, owner, device: entry.device_name })
+      : t("admin-pages-sharing.audit_summary_self_claimed", { title, owner });
+  }
+  if (entry.actor_kind === "candidate_device") {
+    return entry.device_name
+      ? t("admin-pages-sharing.audit_summary_candidate_confirmed_on", { title, owner, device: entry.device_name })
+      : t("admin-pages-sharing.audit_summary_candidate_confirmed", { title, owner });
+  }
+  return t("admin-pages-sharing.audit_summary_admin_attributed", { title, owner });
+}
+
+function AttributionHistory({ entries }: { entries: AdminSessionAttributionAudit[] }) {
+  const [showAll, setShowAll] = useState(false);
+  const visible = showAll ? entries : entries.slice(0, COLLAPSE_LIMIT);
+  return (
+    <Card title={t("admin-pages-sharing.section_audit")}>
+      <div className="space-y-1.5 px-4 py-3" data-sharing-audit-log>
+        {visible.map((entry) => (
+          <div key={entry.audit_id} className="flex flex-wrap items-center gap-2 rounded-control bg-inset px-3 py-2 shadow-hairline">
+            <Tag tone={entry.actor_kind === "owner_self_claim" ? "accent" : "gray"}>{attributionTagLabel(entry.actor_kind)}</Tag>
+            <span className="min-w-0 flex-1 text-meta text-ink">{attributionAuditSummary(entry)}</span>
+            {entry.machine_name && <Tag tone="gray">{entry.machine_name}</Tag>}
+            <span className="text-submeta text-ink-3">{dateTime(entry.created_at)}</span>
+          </div>
+        ))}
+        {entries.length > COLLAPSE_LIMIT && (
+          <Button size="sm" tone="quiet" onClick={() => setShowAll((visible) => !visible)}>
+            {showAll ? t("admin-pages-sharing.show_fewer") : t("admin-pages-sharing.show_all", { count: entries.length })}
+          </Button>
+        )}
+      </div>
+    </Card>
   );
 }
 
@@ -1068,6 +1119,7 @@ function InventorySessionRow({ row }: { row: AdminSessionRow }) {
         <div className="flex flex-wrap items-center gap-2">
           <span className="truncate text-meta font-medium text-ink">{sessionDisplayTitle(row.title)}</span>
           {agentName && <Tag tone="gray">{agentName}</Tag>}
+          {owned && row.attribution_actor_kind && <Tag tone="gray">{attributionTagLabel(row.attribution_actor_kind)}</Tag>}
           {owned ? (
             <Tag tone="green">
               {row.owner_label

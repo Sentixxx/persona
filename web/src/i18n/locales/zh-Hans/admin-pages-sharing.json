@@ -98,5 +98,14 @@
   "revoke_confirm_submit": "撤销链接",
   "share_revoked_toast": "已撤销「{title}」的分享链接",
   "manager_auto_bound": "自动绑定",
-  "manager_bound_auto_at": "自动绑定于 {time}"
+  "manager_bound_auto_at": "自动绑定于 {time}",
+  "attribution_self_claimed": "自助认领",
+  "attribution_candidate_confirmed": "本人确认",
+  "attribution_admin": "管理员认领",
+  "section_audit": "近期审计记录",
+  "audit_summary_self_claimed_on": "「{owner}」在「{device}」上自助认领了会话「{title}」",
+  "audit_summary_self_claimed": "「{owner}」自助认领了会话「{title}」",
+  "audit_summary_candidate_confirmed_on": "「{owner}」在「{device}」上确认了会话「{title}」的归属",
+  "audit_summary_candidate_confirmed": "「{owner}」确认了会话「{title}」的归属",
+  "audit_summary_admin_attributed": "管理员已将会话「{title}」归属给「{owner}」"
 }

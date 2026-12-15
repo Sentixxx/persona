@@ -128,6 +128,17 @@ Replacement during token exchange never inherits the replaced credential's subje
 Multiple explicitly enrolled credentials can share a subject; revoking one does
 not revoke the subject's publications or the other credentials.
 
+On a hub with exactly one owner, that owner can claim any eligible unassigned
+non-Assistant session, including one started outside their devices. This grants
+access to the session's shareable history. An enrolled device must preview the
+content and explicitly confirm the claim. A pending delegation still requires
+its candidate's confirmation. Claiming a session does not publish it.
+
+An administrator can pair a new device and enroll it under an existing subject.
+That device can manage the same Assistant shares as the subject's other enrolled
+devices. Enrollment is audited. Treat access to the administration interface as
+access to this trust decision.
+
 Members refuse local enrollment and attribution. App management travels through
 the existing member-to-center boundary; only the center produces trusted caller
 context. Owner identities are not silently merged or imported after center changes.
