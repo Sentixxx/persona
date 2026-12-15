@@ -1,5 +1,5 @@
 import { ShareError, type SharesClient } from "./client";
-import type { Catalog, CreatePolicy, MessagePage, OwnershipClaimPreview, Preview, Selection, ShareMetadata, UpdatePolicy } from "./types";
+import type { Catalog, CreatePolicy, MessagePage, OwnershipClaimPreview, Preview, Selection, ShareMetadata, SharingSite, UpdatePolicy } from "./types";
 export interface SharingState {
   stage: "list" | "create" | "edit" | "created"; busy: boolean; error: string | null;
   catalog: Catalog | null; shares: ShareMetadata[]; target: ShareMetadata | null; canWiden: boolean; widenReason: string | null;
@@ -7,6 +7,7 @@ export interface SharingState {
   replacing: boolean; sealed: MessagePage | null; removed: string[];
   preview: Preview | null; acknowledged: boolean; transportAcknowledged: boolean; publicURL: string | null;
   claimPreview: OwnershipClaimPreview | null; claimAcknowledged: boolean;
+  site: SharingSite | null;
 }
 export class SharingModel {
   state: SharingState = {
@@ -14,6 +15,7 @@ export class SharingModel {
     selection: { mode: "all" }, includeFuture: false, showTools: false, days: 3, expiresAt: "", replacing: false, sealed: null, removed: [],
     preview: null, acknowledged: false, transportAcknowledged: false, publicURL: null,
     claimPreview: null, claimAcknowledged: false,
+    site: null,
   };
   private dead = false;
   private epoch = 0;
@@ -31,6 +33,26 @@ export class SharingModel {
     } finally { if (!this.dead && epoch === this.epoch) { this.state.busy = false; this.emit(); } }
   }
   private valid() { if (this.dead || !this.client.valid()) throw new ShareError("scope_changed"); }
+  private async readSite() {
+    this.state.site = null;
+    const site = await this.client.site();
+    this.valid();
+    if (!site.ready || !site.origin || publicBrowserOrigin(site.origin) !== site.origin || site.http !== site.origin.startsWith("http:")) {
+      throw new ShareError("public_origin_unavailable");
+    }
+    this.state.site = site;
+    return site;
+  }
+  private async loadCatalog() {
+    this.state.site = null;
+    const catalog = await this.client.catalog();
+    this.valid();
+    if (catalog.can_share && typeof catalog.requires_insecure_transport_ack === "boolean") {
+      const site = await this.readSite();
+      if (site.http !== catalog.requires_insecure_transport_ack) throw new ShareError("public_origin_unavailable");
+    }
+    this.state.catalog = catalog;
+  }
   private invalidate() { this.state.preview = null; this.state.acknowledged = false; this.state.transportAcknowledged = false; this.prepared = null; }
   private invalidateClaim() { this.state.claimPreview = null; this.state.claimAcknowledged = false; }
   change(patch: Partial<Pick<SharingState, "selection" | "includeFuture" | "showTools" | "days" | "expiresAt" | "removed">>) {
@@ -39,7 +61,7 @@ export class SharingModel {
     Object.assign(this.state, next); this.invalidate(); this.emit();
   }
   acknowledge(value: boolean) { this.state.acknowledged = value && this.previewValid(); this.emit(); }
-  acknowledgeTransport(value: boolean) { this.state.transportAcknowledged = value && this.previewValid(); this.emit(); }
+  acknowledgeTransport(value: boolean) { this.state.transportAcknowledged = value && (this.previewValid() || this.directCreate()); this.emit(); }
   acknowledgeClaim(value: boolean) { this.state.claimAcknowledged = value && this.claimPreviewValid(); this.emit(); }
   claimPreviewValid() {
     const p = this.state.claimPreview;
@@ -60,11 +82,22 @@ export class SharingModel {
     await this.run(async () => {
       this.state.stage = "create"; this.state.target = null; this.state.publicURL = null; this.state.catalog = null;
       this.state.selection = { mode: "all" }; this.state.includeFuture = false; this.state.showTools = false; this.state.days = 3; this.invalidate(); this.invalidateClaim(); this.emit();
-      this.state.catalog = await this.client.catalog(); this.valid();
+      await this.loadCatalog();
     });
   }
   async refreshCatalog() {
-    await this.run(async () => { this.invalidate(); this.invalidateClaim(); this.state.selection = { mode: "all" }; this.state.catalog = await this.client.catalog(); this.valid(); });
+    await this.run(async () => { this.invalidate(); this.invalidateClaim(); this.state.selection = { mode: "all" }; this.state.catalog = null; await this.loadCatalog(); });
+  }
+  async claimDirect() {
+    if (this.targetKind !== "agent" || this.state.catalog?.reason !== "ownership_unbound" || !this.state.catalog.can_claim) return;
+    await this.run(async () => {
+      await this.client.claimDirect();
+      this.valid();
+      this.invalidateClaim();
+      this.invalidate();
+      this.state.catalog = null;
+      await this.loadCatalog();
+    });
   }
   async loadClaimPreview() {
     await this.run(async () => {
@@ -98,7 +131,7 @@ export class SharingModel {
       this.invalidateClaim();
       this.invalidate();
       this.state.selection = { mode: "all" };
-      this.state.catalog = await this.client.catalog(); this.valid();
+      await this.loadCatalog();
     });
   }
   async moreCatalog() {
@@ -134,14 +167,14 @@ export class SharingModel {
     if (!this.state.canWiden) return;
     await this.run(async () => {
       this.state.replacing = true; this.state.removed = []; this.state.selection = { mode: "all" }; this.invalidate();
-      this.state.catalog = await this.client.catalog(); this.valid();
+      await this.loadCatalog();
     });
   }
   policy(): CreatePolicy | UpdatePolicy | null {
     const s = this.state, c = s.catalog;
     const selected = s.selection.mode === "individual" ? s.selection.message_ids.length > 0 && s.selection.message_ids.length <= 1000 : s.selection.mode === "from" ? !!s.selection.from_message_id : true;
     if (s.stage === "create" || s.replacing) {
-      if (!c?.can_share || !c.complete || !c.snapshot_id || !c.snapshot_version || !c.expires_at || Date.parse(c.expires_at) <= Date.now() || !selected || (s.includeFuture && !c.can_include_future)) return null;
+      if (!c?.can_share || !c.complete || !c.snapshot_id || !c.snapshot_version || !c.expires_at || !(Date.parse(c.expires_at) > Date.now()) || !selected || (s.includeFuture && !c.can_include_future)) return null;
     }
     if (s.stage === "create" && c?.snapshot_id && c.snapshot_version) return {
       snapshot_id: c.snapshot_id, snapshot_version: c.snapshot_version, selection: s.selection,
@@ -183,18 +216,29 @@ export class SharingModel {
       this.state.preview = { ...base, ...page, messages: [...base.messages, ...page.messages] };
     });
   }
-  canSave() { return !this.state.busy && !!this.policy() && (!this.needsPreview() || (this.state.acknowledged && this.previewValid() && (!this.state.preview?.requires_insecure_transport_ack || this.state.transportAcknowledged))); }
+  directCreate() {
+    const { stage, site, preview, catalog } = this.state;
+    return stage === "create" && !preview && !!site && site.http === catalog?.requires_insecure_transport_ack;
+  }
+  canSave() {
+    if (this.state.busy || !this.client.valid() || !this.policy()) return false;
+    if (!this.needsPreview()) return true;
+    if ((this.state.site?.http || this.state.preview?.requires_insecure_transport_ack) && !this.state.transportAcknowledged) return false;
+    return this.directCreate() || (this.state.acknowledged && this.previewValid());
+  }
   async save() {
     if (!this.canSave()) return;
     const policy = this.policy()!; const p = this.state.preview;
-    const acknowledgement = this.needsPreview() && p ? { sensitive_content: true as const, policy_version: p.policy_version, preview_id: p.preview_id, ...(p.requires_insecure_transport_ack && this.state.transportAcknowledged ? { insecure_transport: true as const } : {}) } : undefined;
+    const transport = this.state.transportAcknowledged ? { insecure_transport: true as const } : undefined;
+    const acknowledgement = this.needsPreview() && p ? { sensitive_content: true as const, policy_version: p.policy_version, preview_id: p.preview_id, ...transport } : transport;
     const create = this.state.stage === "create";
     await this.run(async () => {
       if (create) {
         try {
-          const result = await this.client.create(policy as CreatePolicy, acknowledgement!); this.valid();
+          const result = await this.client.create(policy as CreatePolicy, acknowledgement); this.valid();
           const url = new URL(result.public_url);
-          if (!["http:", "https:"].includes(url.protocol) || url.origin === location.origin || (url.protocol === "http:" && !acknowledgement?.insecure_transport) || url.username || url.password || url.search || url.hash || !/^\/share\/[A-Za-z0-9_-]{64}$/.test(url.pathname)) throw new ShareError("invalid_response");
+          const wrongOrigin = this.state.site ? this.state.site.origin !== url.origin : url.origin === location.origin;
+          if (!["http:", "https:"].includes(url.protocol) || wrongOrigin || (url.protocol === "http:" && !acknowledgement?.insecure_transport) || result.public_url !== url.origin + url.pathname || !/^\/share\/[A-Za-z0-9_-]{64}$/.test(url.pathname)) throw new ShareError("invalid_response");
           this.state.publicURL = result.public_url; this.state.target = result.share; this.state.stage = "created"; this.invalidate();
         } catch (e) {
           this.invalidate();

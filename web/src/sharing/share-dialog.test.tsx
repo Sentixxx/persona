@@ -1,0 +1,101 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setToken } from "../lib/api";
+import { SharesClient } from "./client";
+import { SharingModel } from "./model";
+import type { Catalog, ShareMetadata } from "./types";
+
+const origin = "https://hub.example.test";
+const path = `/share/${"A".repeat(64)}`;
+const response = (body: unknown) => Response.json(body);
+const expires = () => new Date(Date.now() + 600_000).toISOString();
+const catalog = (): Catalog => ({
+  can_share: true, reason: null, can_include_future: true, complete: true,
+  requires_insecure_transport_ack: false, snapshot_id: "snapshot", snapshot_version: "version",
+  expires_at: expires(), messages: [], total_messages: 4,
+});
+const metadata = (patch: Partial<ShareMetadata> = {}): ShareMetadata => ({
+  share_id: "published", revision: 1, content_version: 1, selection: { mode: "all", count: 4 },
+  include_future: false, show_tools: false, created_at: new Date().toISOString(),
+  updated_at: new Date().toISOString(), expires_at: expires(), status: "active",
+  publication_status: "frozen", pause_reason: null, ...patch,
+});
+function setup(fetcher: typeof fetch) {
+  vi.stubGlobal("fetch", fetcher);
+  return new SharingModel(new SharesClient("manager", "machine", "session", () => true), () => {});
+}
+beforeEach(() => {
+  vi.stubGlobal("location", new URL(origin));
+  setToken("synthetic-device");
+});
+afterEach(() => { vi.unstubAllGlobals(); setToken(""); });
+
+describe("sharing dialog", () => {
+  it("creates only after a deliberate action on a verified public site", async () => {
+    const writes: unknown[] = [];
+    const model = setup(async (url, init) => {
+      if (String(url).includes("/share-catalog")) return response(catalog());
+      if (String(url).endsWith("/sharing/site")) return response({ origin, ready: true, http: false });
+      writes.push(JSON.parse(String(init?.body)));
+      return response({ share: metadata(), public_url: origin + path });
+    });
+    await model.beginCreate();
+    expect(writes).toEqual([]);
+    expect(model.canSave()).toBe(true);
+    await model.save();
+    expect(writes).toEqual([expect.objectContaining({
+      snapshot_id: "snapshot", snapshot_version: "version", selection: { mode: "all" },
+      include_future: false, show_tools: false, expires_in_days: 3,
+    })]);
+    expect(model.state.publicURL).toBe(origin + path);
+    model.dispose();
+  });
+
+  it("requires fresh acknowledgement for direct HTTP creation", async () => {
+    const address = "http://share.example.test";
+    const model = setup(async (url, init) => {
+      if (String(url).includes("/share-catalog")) return response({ ...catalog(), requires_insecure_transport_ack: true });
+      if (String(url).endsWith("/sharing/site")) return response({ origin: address, ready: true, http: true });
+      expect(JSON.parse(String(init?.body)).acknowledgement).toEqual({ insecure_transport: true });
+      return response({ share: metadata(), public_url: address + path });
+    });
+    await model.beginCreate();
+    expect(model.canSave()).toBe(false);
+    model.acknowledgeTransport(true);
+    expect(model.canSave()).toBe(true);
+    model.change({ days: 7 });
+    expect(model.canSave()).toBe(false);
+    model.acknowledgeTransport(true);
+    await model.save();
+    expect(model.state.publicURL).toBe(address + path);
+    model.dispose();
+  });
+
+  it("keeps an unconfigured site closed", async () => {
+    const model = setup(async (url) => response(String(url).includes("/share-catalog") ? catalog() : { origin: "", ready: false }));
+    await model.beginCreate();
+    expect(model.state.error).toBe("public_origin_unavailable");
+    expect(model.canSave()).toBe(false);
+    model.dispose();
+  });
+
+  it("does not claim a candidate on read or publish it after confirmation", async () => {
+    const writes: unknown[] = [];
+    const model = setup(async (url, init) => {
+      if (String(url).endsWith("/sharing/site")) return response({ origin, ready: true, http: false });
+      if (init?.method === "POST") {
+        expect(String(url)).toMatch(/\/ownership-claim$/);
+        writes.push(JSON.parse(String(init.body)));
+      }
+      return response(writes.length ? catalog() : { can_share: false, can_claim: true, reason: "ownership_unbound" });
+    });
+    await model.beginCreate();
+    expect(model.canSave()).toBe(false);
+    expect(writes).toEqual([]);
+    await model.claimDirect();
+    expect(writes).toEqual([{ confirmed: true }]);
+    expect(model.state.stage).toBe("create");
+    expect(model.state.publicURL).toBeNull();
+    model.dispose();
+  });
+});

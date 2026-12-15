@@ -12,6 +12,8 @@ export interface ShareMetadata {
   publication_status: "frozen" | "live" | "paused"; pause_reason: string | null;
 }
 export interface Catalog {
+  requires_insecure_transport_ack?: boolean;
+  transport_warning?: string | null;
   can_share: boolean; reason: string | null; can_include_future: boolean;
   can_claim?: boolean;
   claim_kind?: "candidate" | "single_owner";
@@ -33,7 +35,7 @@ export interface CreatePolicy {
   snapshot_id: string; snapshot_version: string; selection: Selection;
   include_future: boolean; show_tools: boolean; expires_in_days: 1 | 3 | 7 | 30;
 }
-export interface Acknowledgement { sensitive_content: true; policy_version: number; preview_id: string; insecure_transport?: true }
+export type Acknowledgement = { sensitive_content: true; policy_version: number; preview_id: string; insecure_transport?: true } | { insecure_transport: true };
 export interface UpdatePolicy {
   expected_revision: number; expected_content_version?: number;
   snapshot_id?: string; snapshot_version?: string; selection?: Selection;

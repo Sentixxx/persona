@@ -3,7 +3,7 @@ import { BASE } from "../lib/base";
 import { credentialOwner, getToken } from "../lib/api";
 import { currentLanguage } from "../i18n";
 import { uuid } from "../lib/format";
-import type { Acknowledgement, Catalog, CreatePolicy, MessagePage, OwnershipClaimPreview, OwnershipClaimResult, Preview, ShareMetadata, ShareTargetKind, UpdatePolicy } from "./types";
+import type { Acknowledgement, Catalog, CreatePolicy, MessagePage, OwnershipClaimPreview, OwnershipClaimResult, Preview, ShareMetadata, ShareTargetKind, SharingSite, UpdatePolicy } from "./types";
 
 export class ShareError extends Error {
   constructor(readonly code: string, readonly status = 0) { super(code); }
@@ -26,7 +26,7 @@ export class SharesClient {
       if (body && new TextEncoder().encode(body).length > 64 * 1024) throw new ShareError("request_limit");
       const res = await fetch(`${BASE}/api/v1${path}`, {
         method, body, signal: controller.signal, credentials: "omit", cache: "no-store", redirect: "error",
-        headers: { Authorization: `Bearer ${this.token}`, "X-Persona-Manager": this.manager, "Accept-Language": currentLanguage(), "Content-Type": "application/json", Accept: "application/json" },
+        headers: { Authorization: `Bearer ${this.token}`, ...(path === "/sharing/site" ? {} : { "X-Persona-Manager": this.manager }), "Accept-Language": currentLanguage(), "Content-Type": "application/json", Accept: "application/json" },
       });
       if (!this.valid()) throw new ShareError("scope_changed");
       if (!res.headers.get("Content-Type")?.includes("application/json")) throw new ShareError("invalid_response", res.status);
@@ -58,6 +58,7 @@ export class SharesClient {
     return this.targetKind === "assistant" ? `/assistant-shares/conversations/${mid}/${sid}` : `/sessions/${mid}/${sid}`;
   }
   private get sharesBase() { return this.targetKind === "assistant" ? "/assistant-shares" : "/agent-shares"; }
+  site() { return this.request<SharingSite>("/sharing/site"); }
   catalog(snapshot?: string, cursor?: string) {
     const q = new URLSearchParams({ limit: "100" });
     if (snapshot) q.set("snapshot_id", snapshot); if (cursor) q.set("cursor", cursor);
@@ -75,6 +76,10 @@ export class SharesClient {
       verification_id: verificationID, verification_version: verificationVersion, confirmed: true,
     });
   }
+  claimDirect() {
+    if (this.targetKind !== "agent") throw new ShareError("source_unsupported");
+    return this.request<OwnershipClaimResult>(`${this.sessionPath}/ownership-claim`, "POST", { confirmed: true });
+  }
   preview(policy: CreatePolicy | UpdatePolicy, share?: string) {
     const { remove_message_ids: _remove, ...update } = policy as UpdatePolicy;
     const body = share
@@ -84,12 +89,12 @@ export class SharesClient {
     return this.request<Preview>(`${this.sessionPath}/share-preview`, "POST", body);
   }
   previewPage(id: string, cursor: string) { return this.request<Preview>(`${this.sessionPath}/share-preview/${encodeURIComponent(id)}?${new URLSearchParams({ cursor, limit: "100" })}`); }
-  create(policy: CreatePolicy, acknowledgement: Acknowledgement) {
+  create(policy: CreatePolicy, acknowledgement?: Acknowledgement) {
     return this.request<{ share: ShareMetadata; public_url: string }>(this.sharesBase, "POST", {
       client_request_id: uuid(), machine: this.machine, session_id: this.session, ...policy,
       ...(this.targetKind === "assistant" ? { show_tools: false } : {}),
       acknowledgement,
-    }); // Deliberately one attempt. A lost response is recovered through tokenless list/revoke/recreate.
+    });
   }
   list() { return this.request<{ shares: ShareMetadata[] }>(`${this.sharesBase}?${new URLSearchParams({ machine: this.machine, session_id: this.session })}`); }
   get(id: string) { return this.request<{ share: ShareMetadata; can_widen: boolean; reason: string | null }>(`${this.sharesBase}/${encodeURIComponent(id)}`); }

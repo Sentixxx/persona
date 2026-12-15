@@ -208,6 +208,11 @@ function SharingForm({ model }: { model: SharingModel }) {
       </select> : <input id={expiryID} className="share-field" type="datetime-local" disabled={blocked} value={localTime(s.expiresAt)} max={s.target ? localTime(isoTime(Date.parse(s.target.created_at) + 30 * 86400000)) || undefined : undefined} onChange={(e) => model.change({ expiresAt: e.target.value ? isoTime(e.target.value) : "" })} />}
       <span className="share-label">{label("cap")}</span>
     </label>
+    {model.directCreate() && <p className="share-warning share-label" role="note">{label("review_hint")}</p>}
+    {model.directCreate() && s.site?.http && <>
+      <p className="share-warning share-label" role="note">{transportWarning(s.catalog?.transport_warning)}</p>
+      <label htmlFor={transportID} className="share-selection"><input id={transportID} type="checkbox" checked={s.transportAcknowledged} disabled={blocked} onChange={(event) => model.acknowledgeTransport(event.target.checked)} /><span>{label("transport_ack")}</span></label>
+    </>}
     {s.preview && <section className="share-stack share-box"><h3>{label("preview_title")}</h3>
       {s.preview.automated_summary_warning && <p className="share-warning share-label" role="note" data-sharing-automated-warning>{label("automated_summary_warning")}</p>}
       {previewEmpty
@@ -299,6 +304,7 @@ function CandidateClaimPanel({ model }: { model: SharingModel }) {
           <Button tone="primary" disabled={s.busy} onClick={() => void model.loadClaimPreview()}>
             {label("claim_review")}
           </Button>
+          <Button disabled={s.busy} onClick={() => void model.claimDirect()}>{label("claim_direct")}</Button>
         </div>
       ) : (
         <div className="share-stack">
