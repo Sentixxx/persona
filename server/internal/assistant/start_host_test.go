@@ -43,14 +43,15 @@ var companionAwayErr = &rpc.Error{Code: proto.CodeAgyCompanionOffline, Message: 
 // away before the start reached it. A host the task names is kept; a companion it named that is away fails the start
 // with the node's reason. Other launchers never get a host (#13447).
 func TestTaskPlanStartHost(t *testing.T) {
-	for _, tc := range []struct {
+	type hostCase struct {
 		name, launcher, host, role string
 		tierHost                   *string
 		launchers                  []proto.Launcher
 		away                       bool     // the node answers a start naming agy with agy_companion_offline
 		want                       []string // each session.start's host
 		failed                     string   // the task's error code
-	}{
+	}
+	cases := []hostCase{
 		{name: "companion connected", launcher: "agy", launchers: companionLaunchers(), want: []string{"agy"}},
 		{name: "shell wrapper with companion", launcher: "agy-wrapper", launchers: append(companionLaunchers(), proto.Launcher{Name: "agy-wrapper", Agent: "agy", Source: "path", Assistant: true}), want: []string{""}},
 		{name: "no companion", launcher: "agy", launchers: paneLaunchers(), want: []string{""}},
@@ -65,7 +66,11 @@ func TestTaskPlanStartHost(t *testing.T) {
 		{name: "named companion overrides preset", launcher: "agy", host: proto.HostAgy, role: roleLeader, tierHost: new(proto.EngineHerdr),
 			launchers: companionLaunchers(), want: []string{"agy"}},
 		{name: "other launcher bypasses preset", launcher: "claude", tierHost: new(proto.EngineHerdr), launchers: companionLaunchers(), want: []string{""}},
-	} {
+	}
+	for _, host := range proto.EngineHostIDs {
+		cases = append(cases, hostCase{name: "round trip " + host, launcher: "claude", host: host, launchers: companionLaunchers(), want: []string{host}})
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s, f := readonlyTaskService(t)
