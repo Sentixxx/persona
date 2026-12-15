@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 	"github.com/nwverse/persona/server/internal/workspacenaming"
@@ -102,15 +103,16 @@ type BackendLaunchRepository struct {
 
 // TaskWorkspaceResolved is the server-computed checkout or directory. WorkspaceID belongs to the engine.
 type TaskWorkspaceResolved struct {
-	BackendWorkspaceID string                    `json:"backend_workspace_id,omitempty"`
-	OperationID        string                    `json:"operation_id,omitempty"`
-	Repositories       []BackendLaunchRepository `json:"repositories,omitempty"`
-	Machine            string                    `json:"machine"`
-	Path               string                    `json:"path"`
-	Branch             string                    `json:"branch,omitempty"`
-	WorkspaceID        string                    `json:"workspace_id,omitempty"`
-	Created            bool                      `json:"created,omitempty"`
-	Reused             bool                      `json:"reused,omitempty"`
+	BackendWorkspaceID string                         `json:"backend_workspace_id,omitempty"`
+	OperationID        string                         `json:"operation_id,omitempty"`
+	Repositories       []BackendLaunchRepository      `json:"repositories,omitempty"`
+	Machine            string                         `json:"machine"`
+	Path               string                         `json:"path"`
+	Branch             string                         `json:"branch,omitempty"`
+	WorkspaceID        string                         `json:"workspace_id,omitempty"`
+	Origin             repositorywire.WorkspaceOrigin `json:"origin,omitempty"`
+	Created            bool                           `json:"created,omitempty"`
+	Reused             bool                           `json:"reused,omitempty"`
 	// Shared: the engine could not prepare a checkout for an inferred new workspace, so the task runs in a cwd
 	// another active task also writes in, as every task did before workspaces existed.
 	Shared bool `json:"shared,omitempty"`
@@ -422,6 +424,9 @@ func (s *Service) resolveTaskWorkspaceForDispatch(ctx context.Context, t *PlanTa
 	default:
 		return fmt.Errorf("unknown task workspace policy %q", t.Workspace.Mode)
 	}
+	if t.Workspace.Mode == workspaceExisting {
+		res.Origin = repositorywire.WorkspaceOriginBorrowedLocal
+	}
 	t.WorkspaceResolved = res
 	return nil
 }
@@ -612,6 +617,9 @@ func (s *Service) admitTaskWorkspace(ctx context.Context, t *PlanTask) error {
 			}
 			t.WorkspaceResolved = &TaskWorkspaceResolved{Machine: t.Machine, Path: proto.NodeClean(wt.Path),
 				Branch: firstNonEmpty(wt.Branch, t.WorkspaceResolved.Branch), WorkspaceID: wt.WorkspaceID, Created: !reused, Reused: reused}
+			if reused && t.Workspace.Branch != "" {
+				t.WorkspaceResolved.Origin = repositorywire.WorkspaceOriginBorrowedLocal
+			}
 			// Once allocated it is machine-local, including automatic and explicit retries.
 			t.MachinePolicy = machineFixed
 		}

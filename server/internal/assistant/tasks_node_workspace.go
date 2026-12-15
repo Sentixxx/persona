@@ -137,6 +137,7 @@ func (s *Service) previewDispatchedWorkspace(ctx context.Context, t *PlanTask, r
 				return false, taskworkspace.Failure("result_mismatch", "plan", "", "", local.ExistingPath)
 			}
 			resolved.Path, resolved.Branch = local.ExistingPath, t.Workspace.Branch
+			resolved.Origin = repositorywire.WorkspaceOriginBorrowedLocal
 			t.dispatchedWorkspace = &dispatchedWorkspacePlan{reuse: true}
 			return true, nil
 		}

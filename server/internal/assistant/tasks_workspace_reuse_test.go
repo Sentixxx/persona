@@ -9,6 +9,7 @@ import (
 	"testing/synctest"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/repositorywire"
 )
 
 func TestTaskWorkspaceExplicitBranchReusesIdleCheckout(t *testing.T) {
@@ -42,7 +43,8 @@ func TestTaskWorkspaceExplicitBranchReusesIdleCheckout(t *testing.T) {
 			t.Fatalf("clean branch checkout was not reused: creates=%d starts=%v task=%+v", creates, f.starts, saved.Tasks[0])
 		}
 		task := saved.Tasks[0]
-		if !task.WorkspaceResolved.Reused || task.WorkspaceResolved.Created || task.MachinePolicy != machineFixed {
+		if !task.WorkspaceResolved.Reused || task.WorkspaceResolved.Created || task.MachinePolicy != machineFixed ||
+			task.WorkspaceResolved.Origin != repositorywire.WorkspaceOriginBorrowedLocal || task.WorkspaceResolved.OperationID != "" {
 			t.Fatalf("reused checkout was not saved truthfully and machine-local: %+v", task.WorkspaceResolved)
 		}
 		f.nodes[DeviceWorktreePrepare] = func(string, json.RawMessage) (any, error) {
