@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useId, useState } from "react";
+import { Suspense, useEffect, useId, useRef, useState } from "react";
 import { t } from "../../../i18n";
 import { errorText } from "../../../lib/api";
 import { lazyPage } from "../../../lib/lazy-page";
@@ -11,6 +11,7 @@ import { AgentAutoNaming, supportsAgentAutoNaming } from "../AgentAutoNaming";
 import { CacheKeepaliveSettings, type CacheKeepaliveState } from "../CacheKeepaliveSettings";
 import { Group, Row, settingsInputClass, Switch } from "../SettingsParts";
 import { TaskTrust } from "../TaskTrust";
+import { resolveWorkspaceCleanupRetention, WorkspaceCleanupRetentionRow } from "../WorkspaceCleanupRetention";
 import { MAX_ARCHIVE_DAYS, MAX_IDLE_HOURS, supervisionModeOf, type AgentsPatch, type AssistantState, type ScopedApi } from "./types";
 
 const WorkspaceNaming = lazyPage(() => import("../../../ui/WorkspaceNaming").then((m) => m.WorkspaceNamingSettingsGroup));
@@ -31,6 +32,12 @@ export function RuntimePage({ manager, owner, info, scopedApi, setInfo, agentsBu
   const machines = useStore((s) => s.machines);
   const [execution, setExecution] = useState<MainExecution | null>(null);
   const [workspaceBusy, setWorkspaceBusy] = useState(false);
+  const [retentionBusy, setRetentionBusy] = useState(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const [supervisionTriageBusy, setSupervisionTriageBusy] = useState(false);
   const triageHint = useId();
   const mode = supervisionModeOf(info);
@@ -56,6 +63,26 @@ export function RuntimePage({ manager, owner, info, scopedApi, setInfo, agentsBu
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
     } finally {
       setWorkspaceBusy(false);
+    }
+  };
+
+  const setWorkspaceCleanupRetention = async (value: string) => {
+    if (!info || info.manager !== manager || retentionBusy) return;
+    const previous = info.workspace_cleanup_retention;
+    if (value === resolveWorkspaceCleanupRetention(previous)) return;
+    setRetentionBusy(true);
+    setInfo((current) => current?.manager === manager ? { ...current, workspace_cleanup_retention: value } : current);
+    try {
+      const saved = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: { workspace_cleanup_retention: value } });
+      if (saved.manager !== manager || saved.workspace_cleanup_retention !== value) {
+        throw new Error(t("settings-assistantsettings.workspace_cleanup_retention_unconfirmed"));
+      }
+    } catch (error) {
+      setInfo((current) => current?.manager === manager && current.workspace_cleanup_retention === value
+        ? { ...current, workspace_cleanup_retention: previous } : current);
+      if (mounted.current) toast(t("settings-assistantsettings.save_failed", { error: errorText(error) }), "error");
+    } finally {
+      if (mounted.current) setRetentionBusy(false);
     }
   };
 
@@ -106,6 +133,11 @@ export function RuntimePage({ manager, owner, info, scopedApi, setInfo, agentsBu
             <option value="prefer-new">{t("settings-assistantsettings.workspace_prefer_new")}</option>
           </select>
         </Row>
+        <WorkspaceCleanupRetentionRow
+          value={info?.workspace_cleanup_retention}
+          disabled={!info || info.manager !== manager || retentionBusy}
+          onChange={(value) => void setWorkspaceCleanupRetention(value)}
+        />
         <TaskTrust manager={manager} machineName={(id) => machines.find((m) => m.id === id)?.name || id} />
       </Group>
 

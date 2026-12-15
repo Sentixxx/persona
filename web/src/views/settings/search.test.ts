@@ -22,6 +22,7 @@ const PAGES = [
   "./persona/SupervisionPage.tsx",
   "./persona/SecurityPage.tsx",
   "./persona/RuntimePage.tsx",
+  "./WorkspaceCleanupRetention.tsx",
   "./AgentAutoNaming.tsx",
   "./TaskTrust.tsx",
   "./StandingAuthorizations.tsx",
@@ -136,6 +137,7 @@ describe("the settings search's index", () => {
     finds(t("settings-modelconfiguration.effort"), "models", "settings-model-config");
     finds(t("settings-assistantsettings.timezone"), "persona", "runs-on");
     finds(t("settings-assistantsettings.recent_task_chats"), "persona", "recent-task-chats");
+    finds(t("settings-assistantsettings.workspace_cleanup_retention"), "persona", "workspace-cleanup-retention");
     finds(t("settings-assistantsettings.default_permissions"), "persona", "default-permissions");
     finds(t("settings-assistantsettings.approval_mirror_main"), "persona", "approval-mirror-main");
     finds(t("settings-triagesettings.auto_continue"), "persona", "triage-auto-continue");

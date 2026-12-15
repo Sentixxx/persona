@@ -118,6 +118,18 @@ const SHARED_INDEX: SearchGroup[] = [
   { tab: "persona", group: t("settings-assistantsettings.claude_interactive"), anchor: "claude-interactive" },
   { tab: "persona", group: t("settings-assistantsettings.start_requested"), hint: t("settings-assistantsettings.start_title"), anchor: "start-requested" },
   { tab: "persona", group: t("settings-assistantsettings.workspace_preference"), anchor: "workspace-preference" },
+  {
+    tab: "persona",
+    group: t("settings-assistantsettings.workspace_cleanup_retention"),
+    hint: words(
+      t("settings-assistantsettings.workspace_cleanup_retention_hint"),
+      t("settings-assistantsettings.workspace_cleanup_retention_off"),
+      t("settings-assistantsettings.workspace_cleanup_retention_immediate"),
+      t("settings-assistantsettings.workspace_cleanup_retention_24h"),
+      t("settings-assistantsettings.workspace_cleanup_retention_168h"),
+    ),
+    anchor: "workspace-cleanup-retention",
+  },
   { tab: "persona", group: t("settings-assistantsettings.trust_title"), anchor: "task-trust" },
   { tab: "persona", group: t("settings-repositories.title"), anchor: "repositories" },
   { tab: "persona", group: t("settings-repositories.mirror_defaults_title"), hint: t("settings-repositories.mirror_defaults_mode_hint"), anchor: "repository-mirror-defaults" },

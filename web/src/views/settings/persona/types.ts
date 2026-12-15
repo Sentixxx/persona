@@ -19,6 +19,7 @@ export interface AssistantState extends AgentAutoNamingState, CacheKeepaliveStat
   start_requested_tasks?: boolean;
   workspace_naming_version?: string;
   task_workspace_preference?: "prefer-existing" | "prefer-new";
+  workspace_cleanup_retention?: string;
   main_background_folded?: boolean;
   fold_routine_relay_replies?: boolean;
   recent_task_chats?: boolean;

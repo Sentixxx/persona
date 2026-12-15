@@ -60,6 +60,7 @@ const PAGE_OF_ANCHOR: Record<string, PersonaPage> = {
   runtime: "runtime",
   advanced: "runtime",
   "workspace-preference": "runtime",
+  "workspace-cleanup-retention": "runtime",
   "task-trust": "runtime",
   repositories: "runtime",
   "repository-mirror-defaults": "runtime",
