@@ -24,6 +24,7 @@
   "pending_sending": "正在发送：{answer}",
   "pending_offline": "恢复连接后发送：{answer}",
   "hand_back": "交给电脑处理",
+  "hand_back_hint": "收起这张卡片，不会提交答案或拒绝请求。你可以在电脑的终端里回答。",
   "question": "提问",
   "tool_loop_kicker": "可能陷入工具调用循环",
   "previous_question": "上一题",

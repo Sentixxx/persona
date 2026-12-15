@@ -24,6 +24,7 @@
   "pending_sending": "送信中：{answer}",
   "pending_offline": "接続後に送信：{answer}",
   "hand_back": "コンピューターに任せる",
+  "hand_back_hint": "回答や拒否をせずにカードを閉じます。コンピューターのターミナルで回答できます。",
   "question": "質問",
   "tool_loop_kicker": "ツール呼び出しのループの可能性",
   "previous_question": "前の質問",

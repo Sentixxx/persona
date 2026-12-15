@@ -16,6 +16,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // An explicit review belongs to an existing source Agent. The fake node already
@@ -261,6 +262,49 @@ func sessionReviewSendAttempts(f *fakeHub) []map[string]any {
 		out = append(out, params)
 	}
 	return out
+}
+
+func TestSessionReviewRepositoryState(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		empty, notGit, changed bool
+		review                 proto.GitReview
+		err                    error
+	}{
+		{name: "no directory", empty: true, notGit: true},
+		{name: "not a repository", notGit: true, err: fmt.Errorf("probe: %w", &rpc.Error{Code: proto.CodeNotGit})},
+		{name: "clean"},
+		{name: "truncated", changed: true, review: proto.GitReview{Truncated: true}},
+		{name: "changes", changed: true, review: reviewChangeOf()},
+		{name: "unavailable", err: errors.New("offline")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newSessionReviewFixture(t)
+			if tc.empty {
+				source := sessionReviewSourceSession("claude")
+				source.Cwd = ""
+				fixture.setSource(source)
+			}
+			fixture.ft.f.answerNode("git.review", func(string, json.RawMessage) (any, error) {
+				if tc.empty {
+					t.Fatal("probed an empty directory")
+				}
+				return tc.review, tc.err
+			})
+			response := httptest.NewRecorder()
+			fixture.handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/sessions/"+sessionReviewMachine+"/"+sessionReviewSource+"/review", nil))
+			if tc.err != nil && !tc.notGit {
+				if response.Code < 400 {
+					t.Fatalf("lost probe failure: %s", response.Body)
+				}
+				return
+			}
+			var result map[string]any
+			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &result) != nil || result["has_changes"] != tc.changed || (result["not_git_repo"] == true) != tc.notGit {
+				t.Fatalf("review state %d: %s", response.Code, response.Body)
+			}
+		})
+	}
 }
 
 func TestSessionReviewStartIsPlanModeInDisposableSnapshot(t *testing.T) {

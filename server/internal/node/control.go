@@ -408,12 +408,21 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 	}
 	modelArg := n.claudeModelArg(launcher, execution.Model)
 	managed, managedHere := n.managedLauncher(launcher)
+	effectiveMode := mode
+	if resume == "" && mode == "" {
+		effectiveMode = n.claudeGatewayDefaultMode(ctx, launcher, cwd, execution.ConfigDir, managed, managedHere)
+	}
+	commandMode := effectiveMode
 	if resume == "" && (execution.ModelAliases != nil || managedHere && !anthropicEndpoint(managedBaseURL(managed))) {
 		var aliases proto.ModelAliases
 		if execution.ModelAliases != nil {
 			aliases = *execution.ModelAliases
 		}
-		settings, modelArg, err = n.claudeModelAliasSettings(ctx, launcher, cwd, settings, aliases, claudeAliasRequest(execution, managed, managedHere))
+		settingsMode := ""
+		if managedHere && workspaceID != "" && mode == "" {
+			settingsMode, commandMode = effectiveMode, ""
+		}
+		settings, modelArg, err = n.claudeModelAliasSettings(ctx, launcher, cwd, settings, aliases, claudeAliasRequest(execution, managed, managedHere), settingsMode)
 		if err != nil {
 			return nil, err
 		}
@@ -445,8 +454,8 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 	if resumeWithTranscript {
 		args = "--resume " + id
 	}
-	planThen := planThenOf(mode, execution.PlanThen)
-	line := n.claudeCommandLine(lineSpec, args+modeFlags(mode, effort)+planThenFlags(mode, planThen), shellQuote)
+	planThen := planThenOf(effectiveMode, execution.PlanThen)
+	line := n.claudeCommandLine(lineSpec, args+modeFlags(commandMode, effort)+planThenFlags(effectiveMode, planThen), shellQuote)
 	if execution.SecretTicket != "" {
 		line = n.withSecretTicket(line, launcher, execution.SecretTicket, shellQuote)
 	}
@@ -471,6 +480,8 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 		// The mode Persona started it in, for herdr's restore after a node restart (backfillMode, #18250). A start without
 		// one records none: it resumes in its profile's default, as it started.
 		st.AppMode, st.AppModeExplicit = mode, true
+	} else if effectiveMode != "" {
+		st.AppMode = effectiveMode
 	}
 	if prev, ok := n.state.get(id); ok && resume != "" {
 		if !prev.StartedAt.IsZero() { // a branch (fork.go) has none: it starts now
@@ -488,7 +499,7 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 		st.EngineHistory = legs
 	}
 	n.putAgentState(ctx, launch, id, st)
-	n.noteModes(id, mode, effort) // shown before the first prompt writes them down
+	n.noteModes(id, effectiveMode, effort) // shown before the first prompt writes them down
 	// The fresh shell at rest first: a question its startup files ask would eat the typed line's head (#2570).
 	if err := n.settleShell(ctx, pane); err != nil {
 		return nil, n.startTabFailed(ctx, launch, created, ws, id, err)

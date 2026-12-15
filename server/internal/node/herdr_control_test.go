@@ -617,6 +617,7 @@ func TestHerdrOwnersResumeOfAHealthRunIsUnchecked(t *testing.T) {
 // its own) counts as ready at once; the first message is not typed into the dialog, and the session is listed as
 // needing the user, saying so (firstprompt.go). A managed launcher (kept by the hub) runs as `personad launch <name>`.
 func TestHerdrStartIntoAGivenWorkspaceReturnsOnABlockedClaude(t *testing.T) {
+	isolateClaudeGatewayEnvironment(t)
 	n, f, home := herdrNode(t)
 	if _, err := request(t, n, "launchers.managed", map[string]any{"launchers": []any{
 		map[string]any{"name": "work_gw", "base_url": "https://gateway.example.com", "model": "m"}}}); err != nil {
@@ -643,6 +644,10 @@ func TestHerdrStartIntoAGivenWorkspaceReturnsOnABlockedClaude(t *testing.T) {
 	env, _ := s["env"].(map[string]any)
 	if env["ANTHROPIC_BASE_URL"] != "https://gateway.example.com" || env["ANTHROPIC_MODEL"] != "m" || s["model"] != "m" {
 		t.Fatalf("the launcher's gateway and model are missing: %v", s)
+	}
+	permissions, _ := s["permissions"].(map[string]any)
+	if permissions["defaultMode"] != proto.ModeDefault {
+		t.Fatalf("gateway permissions = %v, want default mode in the per-start settings", permissions)
 	}
 	assertTrace(t, f.trace(), []string{
 		call("session.snapshot", nil),

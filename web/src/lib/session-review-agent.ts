@@ -8,6 +8,7 @@ export { isSessionReview };
 export interface SessionReviewStatus {
   running: boolean;
   has_changes: boolean;
+  not_git_repo?: boolean;
   started_at?: string;
 }
 

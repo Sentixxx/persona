@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -45,6 +46,38 @@ func rowsText(models []proto.AgentModel) []string {
 
 // One row per model (#10365): the rows of one launcher that run the same model with the same window fold into one, the
 // concrete model's on a gateway provider; Default, other routes and other windows stay apart.
+func TestMachineLaunchersDefaultPermissionMode(t *testing.T) {
+	for _, setting := range []string{"auto", "acceptEdits"} {
+		t.Run(setting, func(t *testing.T) {
+			service, fleet := newTaskService(t)
+			fleet.answerNode(assistantwire.DeviceClaudeSettings, func(string, json.RawMessage) (any, error) {
+				return map[string]any{"settings": []map[string]string{{"key": proto.ClaudeDefaultModeSetting, "value": setting}}}, nil
+			})
+			const gateway = "https://gateway.example.com"
+			stored := []storedLauncher{
+				{ManagedLauncher: proto.ManagedLauncher{Name: "managed", BaseURL: gateway}},
+				{ManagedLauncher: proto.ManagedLauncher{Name: "plan", BaseURL: gateway, Args: []string{"--permission-mode", proto.ModePlan}}},
+			}
+			shown := []launcherWithHealth{
+				{ConfiguredLauncher: ConfiguredLauncher{Launcher: proto.Launcher{Name: "managed", Source: "persona"}, AgentType: "claude"}},
+				{ConfiguredLauncher: ConfiguredLauncher{Launcher: proto.Launcher{Name: "shell", Source: "zshrc", BaseURL: gateway}, AgentType: "claude"}},
+				{ConfiguredLauncher: ConfiguredLauncher{Launcher: proto.Launcher{Name: "direct", Source: "builtin"}, AgentType: "claude"}},
+				{ConfiguredLauncher: ConfiguredLauncher{Launcher: proto.Launcher{Name: "plan", Source: "persona"}, AgentType: "claude"}},
+			}
+			service.populateDefaultPermissionModes(t.Context(), "box", true, shown, stored)
+			fallback := setting
+			if setting == "auto" {
+				fallback = proto.ModeDefault
+			}
+			for index, want := range []string{fallback, fallback, setting, proto.ModePlan} {
+				if got := shown[index].DefaultPermissionMode; got != want {
+					t.Errorf("%s default = %q, want %q", shown[index].Name, got, want)
+				}
+			}
+		})
+	}
+}
+
 func TestFoldModels(t *testing.T) {
 	plain := []proto.AgentModel{
 		{ID: "default", Name: "Default (recommended)", Resolved: "claude-opus-5-5", Default: true},

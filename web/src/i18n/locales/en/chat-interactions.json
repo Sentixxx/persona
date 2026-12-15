@@ -24,6 +24,7 @@
   "pending_sending": "Sending: {answer}",
   "pending_offline": "Sends when connected: {answer}",
   "hand_back": "Leave to computer",
+  "hand_back_hint": "Closes this card without answering or declining. Reply in your computer’s terminal.",
   "question": "Question",
   "tool_loop_kicker": "Possible tool loop",
   "previous_question": "Previous question",

@@ -106,7 +106,7 @@ func dispatchClaudeEnv(env map[string]any, aliases proto.ModelAliases, model, la
 	return configured
 }
 
-func (n *Node) claudeModelAliasSettings(ctx context.Context, launcher, cwd, settings string, aliases proto.ModelAliases, requested string) (string, string, error) {
+func (n *Node) claudeModelAliasSettings(ctx context.Context, launcher, cwd, settings string, aliases proto.ModelAliases, requested string, defaultMode ...string) (string, string, error) {
 	if err := aliases.Validate(); err != nil {
 		return "", "", err
 	}
@@ -123,6 +123,14 @@ func (n *Node) claudeModelAliasSettings(ctx context.Context, launcher, cwd, sett
 		if err != nil {
 			return "", "", errors.New("cannot read Claude settings for model_aliases")
 		}
+	}
+	if len(defaultMode) > 0 && defaultMode[0] != "" {
+		permissions, _ := merged["permissions"].(map[string]any)
+		if permissions == nil {
+			permissions = map[string]any{}
+			merged["permissions"] = permissions
+		}
+		permissions["defaultMode"] = defaultMode[0]
 	}
 	env, _ := merged["env"].(map[string]any)
 	if env == nil {

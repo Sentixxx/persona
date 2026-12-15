@@ -235,6 +235,7 @@ func TestClaudePluginWorktreeStartSettingsWithHooksPlugin(t *testing.T) {
 // A herdr start with a claude that loads plugins: the managed launcher's env is its only --settings, then Persona's
 // skills and hooks plugins, and the live replies plugin (on unless the machine's setting is off).
 func TestHerdrStartManagedWithHooksPlugin(t *testing.T) {
+	isolateClaudeGatewayEnvironment(t)
 	withClaudeVersion(t, "2.1.318")
 	n, f, home := herdrNode(t)
 	if err := n.writeClaudeConfig(); err != nil {
@@ -269,7 +270,9 @@ func TestHerdrStartManagedWithHooksPlugin(t *testing.T) {
 	if env["ANTHROPIC_BASE_URL"] != "https://gateway.example.com" || env["ANTHROPIC_MODEL"] != "m" || s["model"] != "m" {
 		t.Fatalf("the launcher's gateway and model are missing: %v", s)
 	}
+	// Managed Claude launchers targeting a custom gateway without a classifier server default to default permissions.
 	want := inAgentEnv(dir, "HERDR_AGENT=claude /tmp/persona-test/personad launch work_gw --session-id "+startID+
+		" --permission-mode default"+
 		" --settings "+shellQuote(settings[0])+
 		" --mcp-config "+shellQuote(filepath.Join(dir, "mcp.json"))+
 		" --allowedTools "+shellQuote(pluginToolsRule(dir))+

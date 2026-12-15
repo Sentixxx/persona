@@ -27,6 +27,7 @@
   "launchers_failed": "Couldn't read this computer's models. You can still start with its default model.",
   "retry": "Retry",
   "follow_launcher": "Launcher default",
+  "follow_launcher_mode": "Launcher default ({mode})",
   "first_message_optional": "First message (optional)",
   "first_message": "First message",
   "project_document_use": "Use a project document",

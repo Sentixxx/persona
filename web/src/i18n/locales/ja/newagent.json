@@ -27,6 +27,7 @@
   "launchers_failed": "このコンピューターのモデルを読み込めませんでした。デフォルトのモデルで起動できます。",
   "retry": "再試行",
   "follow_launcher": "ランチャーに従う",
+  "follow_launcher_mode": "ランチャーに従う（{mode}）",
   "first_message_optional": "最初のメッセージ（任意）",
   "first_message": "最初のメッセージ",
   "project_document_use": "プロジェクト文書を使う",

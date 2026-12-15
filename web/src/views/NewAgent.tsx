@@ -701,6 +701,11 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   const { agyModes, claudeModes, providerModes } = launcherPermissionKinds(agent, listEntry, nativeOmp);
   const claudeModeOptions = permissionModes().filter((mode) => !agyModes || agyModes.includes(mode.id));
   const effectiveClaudeMode = agyModes && mode && !agyModes.includes(mode) ? "" : mode;
+  const launcherMode = (!explicitRoute && followed.permission_mode) || listEntry?.default_permission_mode || "";
+  const claudeDefault = claudeModeOptions.find((option) => option.id === launcherMode);
+  const shownClaudeMode = effectiveClaudeMode || claudeDefault?.id;
+  const providerDefault = providerMode !== "default" && launcherMode !== "default" && providerModes?.includes(launcherMode) ? launcherMode : "";
+  const shownProviderMode = providerMode && providerModes?.includes(providerMode) ? providerMode : providerDefault;
   // Codex CLI can omit the first message when prompt_optional is advertised. The App needs one to expose its new chat.
   const codex = agent === "codex";
   const needsFirst = codex && (desktopStart || listEntry?.prompt_optional !== true);
@@ -1449,15 +1454,17 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
           {claudeModes && (
             <Field label={t("newagent.permission_mode")}>
               <div role="radiogroup" aria-label={t("newagent.permission_mode")} className="flex flex-wrap gap-1.5">
-                <Choice radio selected={effectiveClaudeMode === ""} onClick={() => chooseMode("")}>{t("newagent.follow_launcher")}</Choice>
+                <Choice radio selected={effectiveClaudeMode === ""} onClick={() => chooseMode("")}>
+                  {claudeDefault ? t("newagent.follow_launcher_mode", { mode: modeTitle(claudeDefault.id) }) : t("newagent.follow_launcher")}
+                </Choice>
                 {claudeModeOptions.map((m) => (
                   <Choice key={m.id} radio selected={effectiveClaudeMode === m.id} onClick={() => chooseMode(m.id)} title={m.detail}>
                     {m.title}
                   </Choice>
                 ))}
               </div>
-              <p className={cx("mt-1.5 text-[11.5px]", effectiveClaudeMode === BYPASS_MODE ? "text-red" : "text-ink-3")}>
-                {effectiveClaudeMode === BYPASS_MODE ? bypassWarning() : claudeModeOptions.find((m) => m.id === effectiveClaudeMode)?.detail ?? t("newagent.permission_mode_hint")}
+              <p className={cx("mt-1.5 text-[11.5px]", shownClaudeMode === BYPASS_MODE ? "text-red" : "text-ink-3")}>
+                {shownClaudeMode === BYPASS_MODE ? bypassWarning() : claudeModeOptions.find((m) => m.id === shownClaudeMode)?.detail ?? t("newagent.permission_mode_hint")}
               </p>
             </Field>
           )}
@@ -1467,15 +1474,17 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
           {providerModes && providerModes.some((m) => m !== "default") && (
             <Field label={t("newagent.permission_mode")}>
               <div role="radiogroup" aria-label={t("newagent.permission_mode")} data-testid="new-agent-provider-modes" className="flex flex-wrap gap-1.5">
-                <Choice radio selected={providerMode === "" || providerMode === "default" || !providerModes.includes(providerMode)} onClick={() => chooseProviderMode("")}>{t("newagent.follow_launcher")}</Choice>
+                <Choice radio selected={providerMode === "" || providerMode === "default" || !providerModes.includes(providerMode)} onClick={() => chooseProviderMode("")}>
+                  {providerDefault ? t("newagent.follow_launcher_mode", { mode: listedModeOption(providerDefault).title }) : t("newagent.follow_launcher")}
+                </Choice>
                 {providerModes.filter((id) => id !== "default").map(listedModeOption).map((m) => (
                   <Choice key={m.id} radio selected={providerMode === m.id} onClick={() => chooseProviderMode(m.id)} title={m.detail}>
                     {m.title}
                   </Choice>
                 ))}
               </div>
-              <p className={cx("mt-1.5 text-submeta", providerMode === BYPASS_MODE ? "text-red" : "text-ink-3")}>
-                {providerMode === BYPASS_MODE ? bypassWarning() : t("newagent.provider_mode_hint")}
+              <p className={cx("mt-1.5 text-submeta", shownProviderMode === BYPASS_MODE ? "text-red" : "text-ink-3")}>
+                {shownProviderMode === BYPASS_MODE ? bypassWarning() : t("newagent.provider_mode_hint")}
               </p>
             </Field>
           )}

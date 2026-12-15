@@ -170,11 +170,13 @@ export function Card({ title, titleContent, kicker, onDismiss, skip, busy, child
     <button
       type="button"
       aria-label={t("chat-interactions.hand_back")}
+      title={t("chat-interactions.hand_back_hint")}
       onClick={onDismiss}
       disabled={busy}
       data-card-answer
-      className="touch-hit -ml-1.5 rounded-[6px] px-1.5 py-0.5 text-[12px] font-medium whitespace-nowrap text-ink-3 transition-colors enabled:hover:bg-hover enabled:hover:text-ink disabled:opacity-40"
+      className="touch-hit inline-flex items-center gap-1.5 rounded-control bg-field px-2.5 py-1 text-label font-medium whitespace-nowrap text-ink-2 shadow-btn transition-colors enabled:hover:bg-hover enabled:hover:text-ink disabled:opacity-40"
     >
+      <Icon name="monitor" size={13} className="shrink-0" />
       {t("chat-interactions.hand_back")}
     </button>
   );

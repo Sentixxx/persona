@@ -158,6 +158,12 @@ describe("the explicit session-review menu entry", () => {
       reason: "running" as const,
     },
     {
+      name: "the session is outside a repository",
+      session: row(),
+      status: { running: false, has_changes: false, not_git_repo: true },
+      reason: "not_git" as const,
+    },
+    {
       name: "the session has no change",
       session: row(),
       status: { running: false, has_changes: false },
@@ -213,6 +219,7 @@ describe("session-review web strings", () => {
       "busy",
       "running",
       "no_change",
+      "not_git",
       "checking",
       "starting",
       "requested",

@@ -9,7 +9,7 @@ import type { MenuItem } from "../../ui/menu-model";
 import { toast } from "../../ui/atoms";
 import { t } from "../../i18n";
 
-type ReviewKey = "this_work" | "busy" | "running" | "no_change" | "checking" | "starting" | "requested" | "failed";
+type ReviewKey = "this_work" | "busy" | "running" | "not_git" | "no_change" | "checking" | "starting" | "requested" | "failed";
 function reviewT(key: ReviewKey, vars?: { error: string }): string {
   return t(`chat-session-review.${key}`, vars);
 }
@@ -55,6 +55,7 @@ export function SessionReviewMenuItem({ session, busy: starting, ix: interaction
     : error ? reviewT("failed", { error })
     : !status ? reviewT("checking")
     : status.running ? reviewT("running")
+    : status.not_git_repo ? reviewT("not_git")
     : !status.has_changes ? reviewT("no_change") : undefined;
   const disabled = Boolean(detail);
   const start = useCallback(async () => {

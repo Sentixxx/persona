@@ -390,12 +390,21 @@ func (s *Service) sessionReviewState(w http.ResponseWriter, r *http.Request) {
 		apierr.WriteJSON(w, out)
 		return
 	}
-	rev, _, err := s.reviewChange(ctx, m.ID, cmp.Or(c.WorkspaceCwd, c.Cwd))
-	if err != nil {
+	cwd := cmp.Or(c.WorkspaceCwd, c.Cwd)
+	var review *proto.GitReview
+	if cwd != "" {
+		review, _, err = s.reviewChange(ctx, m.ID, cwd)
+	}
+	var refusal *rpc.Error
+	switch {
+	case cwd == "" || errors.As(err, &refusal) && refusal.Code == proto.CodeNotGit:
+		out["has_changes"], out["not_git_repo"] = false, true
+	case err != nil:
 		apierr.Call(w, err)
 		return
+	default:
+		out["has_changes"] = len(review.Files) > 0 || review.Truncated
 	}
-	out["has_changes"] = len(rev.Files) > 0 || rev.Truncated
 	apierr.WriteJSON(w, out)
 }
 

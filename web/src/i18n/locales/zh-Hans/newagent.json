@@ -27,6 +27,7 @@
   "launchers_failed": "无法读取这台电脑的模型列表，仍可使用其默认模型启动。",
   "retry": "重试",
   "follow_launcher": "跟随启动器",
+  "follow_launcher_mode": "跟随启动器（{mode}）",
   "first_message_optional": "第一条消息（可选）",
   "first_message": "第一条消息",
   "project_document_use": "使用项目文档",
