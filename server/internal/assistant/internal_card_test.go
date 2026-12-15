@@ -407,7 +407,7 @@ func TestMainCreatesIndependentInternalReviewer(t *testing.T) {
 	s.noBackground = false
 	cfg := s.settings(context.Background())
 	ix := proto.Interaction{MachineID: cfg.MachineID, SessionID: cfg.Main, Kind: proto.IxPermission, ToolName: "Read"}
-	to, home := s.internalReviewer(context.Background(), ix)
+	to, home, _ := s.internalReviewer(context.Background(), ix)
 	if to == "" || to == cfg.Main || home == "" || s.settings(context.Background()).BackgroundSupervisor != to {
 		t.Fatalf("root reviewer was not independently registered: to=%q home=%q", to, home)
 	}
@@ -477,7 +477,7 @@ func TestMainInternalReviewerIsIndependentOfItsSourceTask(t *testing.T) {
 	}
 	ix := askPermission("ix_main_on_task", "conv1")
 	ix.MachineID = "server"
-	to, home := e.s.internalReviewer(ctx, ix)
+	to, home, _ := e.s.internalReviewer(ctx, ix)
 	if to != "bg1" || home != "server" {
 		t.Fatalf("main approval followed a lower task supervisor: %q on %q", to, home)
 	}
@@ -488,13 +488,13 @@ func TestMainInternalReviewerIsIndependentOfItsSourceTask(t *testing.T) {
 	e.sessions("review-machine", reviewConvs...)
 	e.f.setSessions("review-machine", reviewConvs...)
 	setSettings(t, e.s, func(v *Settings) { v.BackgroundSupervisorMachineID = "review-machine" })
-	to, home = e.s.internalReviewer(ctx, ix)
+	to, home, _ = e.s.internalReviewer(ctx, ix)
 	if to != "bg1" || home != "review-machine" {
 		t.Fatalf("background reviewer migration lost its machine: %q on %q", to, home)
 	}
 	setSettings(t, e.s, func(v *Settings) { v.MainMachineID = "main-machine" })
 	ix.SessionID = "lead1"
-	to, home = e.s.internalReviewer(ctx, ix)
+	to, home, _ = e.s.internalReviewer(ctx, ix)
 	if to != "conv1" || home != "main-machine" {
 		t.Fatalf("upward approval ignored main's confirmed machine: %q on %q", to, home)
 	}
@@ -606,7 +606,7 @@ func TestInternalReviewerRebuildsStaleBackgroundSupervisor(t *testing.T) {
 
 		ix := askPermission("ix_stale_missing", "conv1")
 		ix.MachineID = "server"
-		to, home := e.s.internalReviewer(ctx, ix)
+		to, home, _ := e.s.internalReviewer(ctx, ix)
 		if to == "" || to == "stale-codex-bg" || to == "conv1" || home != "server" {
 			t.Fatalf("internalReviewer = (%q, %q), want freshly started reviewer on server", to, home)
 		}
@@ -618,7 +618,7 @@ func TestInternalReviewerRebuildsStaleBackgroundSupervisor(t *testing.T) {
 			t.Fatalf("started %d replacement conversations, want 1", starts)
 		}
 		// Within backgroundGrace, a second call reuses the newly started reviewer even before the node lists it.
-		to2, home2 := e.s.internalReviewer(ctx, ix)
+		to2, home2, _ := e.s.internalReviewer(ctx, ix)
 		if to2 != to || home2 != "server" || len(conversationStarts(e.f)) != 1 {
 			t.Fatalf("second internalReviewer = (%q, %q) with %d starts, want (%q, server) with 1 start", to2, home2, len(conversationStarts(e.f)), to)
 		}
@@ -640,7 +640,7 @@ func TestInternalReviewerRebuildsStaleBackgroundSupervisor(t *testing.T) {
 
 		ix := askPermission("ix_stale_nopolicy", "conv1")
 		ix.MachineID = "server"
-		to, home := e.s.internalReviewer(ctx, ix)
+		to, home, _ := e.s.internalReviewer(ctx, ix)
 		if to == "" || to == noPolicy.SessionID || to == "conv1" || home != "server" {
 			t.Fatalf("internalReviewer = (%q, %q), want rebuilt reviewer replacing policy-less session", to, home)
 		}
@@ -663,7 +663,7 @@ func TestInternalReviewerRebuildsStaleBackgroundSupervisor(t *testing.T) {
 
 		ix := askPermission("ix_stale_signedout", "conv1")
 		ix.MachineID = "server"
-		to, home := e.s.internalReviewer(ctx, ix)
+		to, home, _ := e.s.internalReviewer(ctx, ix)
 		if to == "" || to == signedOut.SessionID || to == "conv1" || home != "server" {
 			t.Fatalf("internalReviewer = (%q, %q), want rebuilt reviewer replacing signed-out session", to, home)
 		}
@@ -681,7 +681,7 @@ func TestInternalReviewerRebuildsStaleBackgroundSupervisor(t *testing.T) {
 
 		ix := askPermission("ix_stale_switched", "conv1")
 		ix.MachineID = "server"
-		to, home := e.s.internalReviewer(ctx, ix)
+		to, home, _ := e.s.internalReviewer(ctx, ix)
 		if to == "" || to == "bg-old-box" || to == "conv1" || home != "server" {
 			t.Fatalf("internalReviewer = (%q, %q), want rebuilt reviewer on active home server", to, home)
 		}
@@ -706,7 +706,7 @@ func TestInternalReviewerRebuildsStaleBackgroundSupervisor(t *testing.T) {
 
 		ix := askPermission("ix_stale_placeholder", "conv1")
 		ix.MachineID = "server"
-		to, home := e.s.internalReviewer(ctx, ix)
+		to, home, _ := e.s.internalReviewer(ctx, ix)
 		if to == "" || to == placeholder.SessionID || to == "conv1" || home != "server" {
 			t.Fatalf("internalReviewer = (%q, %q), want rebuilt reviewer replacing placeholder", to, home)
 		}
@@ -724,7 +724,7 @@ func TestInternalReviewerRebuildsStaleBackgroundSupervisor(t *testing.T) {
 
 		ix := askPermission("ix_unlisted_boot", "conv1")
 		ix.MachineID = "server"
-		to, home := e.s.internalReviewer(ctx, ix)
+		to, home, _ := e.s.internalReviewer(ctx, ix)
 		if to != "bg-existing" || home != "server" || len(conversationStarts(e.f)) != 0 {
 			t.Fatalf("internalReviewer = (%q, %q) starts=%d, want (bg-existing, server) starts=0", to, home, len(conversationStarts(e.f)))
 		}
@@ -897,7 +897,7 @@ func TestInternalReviewerConcurrentStaleRebuildStartsOnce(t *testing.T) {
 			<-start
 			ix := askPermission(fmt.Sprintf("ix_conc_%d", idx), "conv1")
 			ix.MachineID = "server"
-			to, home := e.s.internalReviewer(context.Background(), ix)
+			to, home, _ := e.s.internalReviewer(context.Background(), ix)
 			results[idx] = result{to: to, home: home}
 		}(i)
 	}
@@ -924,5 +924,36 @@ func TestInternalReviewerConcurrentStaleRebuildStartsOnce(t *testing.T) {
 		if r.to != want || r.home != "server" {
 			t.Fatalf("worker %d got (%q, %q), want (%q, server)", i, r.to, r.home, want)
 		}
+	}
+}
+
+// internalReviewer tells "nothing configured" (errNoInternalReviewer) apart from a transient failure to resolve one.
+func TestInternalReviewerReportsWhyItHasNone(t *testing.T) {
+	e := newRouteEnv(t, nil, true)
+	ctx := context.Background()
+	assignProjectSession(t, e.s, "reviewer-failing", "standalone-rv")
+	projectMasterStarts(t, e, false)
+	to, _, err := e.s.internalReviewer(ctx, triageCard("ix_rv_transient", "standalone-rv"))
+	if to != "" || err == nil || errors.Is(err, errNoInternalReviewer) {
+		t.Fatalf("transient failure not reported: to=%q err=%v", to, err)
+	}
+	projectMasterStarts(t, e, true)
+	if to, home, err := e.s.internalReviewer(ctx, triageCard("ix_rv_ok", "standalone-rv")); err != nil || to == "" || home == "" {
+		t.Fatalf("resolvable reviewer: to=%q home=%q err=%v", to, home, err)
+	}
+	unconfigured := newRouteEnv(t, nil, true)
+	setSettings(t, unconfigured.s, func(v *Settings) { v.Main, v.BackgroundSupervisor, v.Leaders = "", "", nil })
+	if to, _, err := unconfigured.s.internalReviewer(ctx, askQuestion("ix_rv_none", "standalone-none")); to != "" || !errors.Is(err, errNoInternalReviewer) {
+		t.Fatalf("unconfigured reviewer: to=%q err=%v", to, err)
+	}
+}
+
+// The reviewer lookup has its own budget: a caller whose deadline is already spent still gets a reviewer.
+func TestInternalReviewerOwnsItsDeadline(t *testing.T) {
+	e := newRouteEnv(t, nil, true)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if to, _, err := e.s.internalReviewer(ctx, askQuestion("ix_rv_deadline", "standalone-d")); err != nil || to == "" {
+		t.Fatalf("spent caller deadline starved the reviewer lookup: to=%q err=%v", to, err)
 	}
 }

@@ -721,6 +721,9 @@ func (h projectsHost) ResolveReportTarget(ctx context.Context, child proto.Sessi
 		Source: SessionRef{MachineID: child.MachineID, SessionID: child.SessionID},
 		Tree:   &child,
 	}, wake)
+	if errors.Is(err, errProjectManagerStarting) {
+		return projects.NewReportTargetView("", "", target.Routed, target.Project), nil // no receiver yet, as before
+	}
 	if err != nil {
 		return projects.ReportTargetView{}, err
 	}

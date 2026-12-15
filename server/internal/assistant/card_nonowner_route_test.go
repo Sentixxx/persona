@@ -3,9 +3,13 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/project/projectadapt"
@@ -891,5 +895,299 @@ func TestPrivateStandaloneCardDoesNotStartProjectManager(t *testing.T) {
 	defer s.fleet.mu.Unlock()
 	if !pnd.ix.Private || pnd.ix.Delegating || pnd.route != nil {
 		t.Fatalf("unexpected private card: %+v", pnd.ix)
+	}
+}
+
+// projectMasterStarts makes a Project Master's start succeed (its start is not waited on) or fail (it never shows up on
+// its computer within a short confirmation, as when the start cannot spawn under a terminal parent).
+func projectMasterStarts(t *testing.T, _ *routeEnv, ok bool) {
+	t.Helper()
+	if ok {
+		setLeaderTiming(t, 0, 0)
+		return
+	}
+	setLeaderTiming(t, 0, 300*time.Millisecond)
+}
+
+// triageCard is a manager triage card (persona_triage) about session's blocked turn, as openCard makes it.
+func triageCard(id, session string) proto.Interaction {
+	ix := askQuestion(id, session)
+	ix.ToolName = assistantwire.WorkCardTool
+	ix.Summary = "The agent waits for a decision"
+	return ix
+}
+
+// assignProjectSession files mac/session under a new active project, so the project's master is its reviewer.
+func assignProjectSession(t *testing.T, s *Service, id, session string) assistantwire.ProjectRecord {
+	t.Helper()
+	var p assistantwire.ProjectRecord
+	projectTreeRequest(t, s, "POST", "/api/v1/projects", `{"id":"`+id+`","name":"`+id+`"}`, 201, &p)
+	subject := testProjectSubject(t, "session", runtimeListID("mac", session))
+	if _, err := s.projectStore().AssignProject(t.Context(), subject.Filing(assistantwire.ProjectAssignment{
+		ProjectID: p.ID, State: "assigned", Source: "user", UpdatedAt: time.Now().UTC(),
+	}), "owner", projectadapt.Apply); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func unavailableReasons(s *Service, id string) []string {
+	var out []string
+	for _, d := range workEventsOf(s, "ask_internal_unavailable") {
+		if d["id"] == id {
+			reason, _ := d["reason"].(string)
+			out = append(out, reason)
+		}
+	}
+	return out
+}
+
+// A triage card about a session with no supervised to-do whose Project Master cannot be started (a transient reviewer
+// failure) is never pushed to the owner: it stays on the apps, is audited, survives a re-announce (a manager restart)
+// without a push, and reaches the master once a later supervise tick can resolve it.
+func TestTriageCardNonOwnerReviewerFailureFailsClosed(t *testing.T) {
+	e := newRouteEnv(t, nil, true)
+	withTurn(t, e, supervisionInput())
+	assignProjectSession(t, e.s, "triage-failing", "standalone-t")
+	projectMasterStarts(t, e, false)
+
+	q := triageCard("ix_triage_fail", "standalone-t")
+	done := e.raise(q)
+	waitFor(t, "transient reviewer failure audited", func() bool {
+		return slices.Contains(unavailableReasons(e.s, q.ID), "reviewer_transient")
+	})
+	if n := e.pushesOf(q.ID); n != 0 {
+		t.Fatalf("triage card pushed %d times while its reviewer was unavailable", n)
+	}
+	if shown := e.lastShown(q.ID); shown.Delegating {
+		t.Fatal("unreviewed triage card is shown as delegated")
+	}
+	if _, ok := e.s.pendingIx(q.ID); !ok {
+		t.Fatal("unreviewed triage card was dropped instead of kept answerable in the apps")
+	}
+
+	// A re-announce of the same pending card (as after a restart, while routing still fails) does not push either.
+	e.s.announce(q)
+	waitFor(t, "re-announce audited", func() bool { return len(unavailableReasons(e.s, q.ID)) >= 2 })
+	e.settle()
+	if n := e.pushesOf(q.ID); n != 0 {
+		t.Fatalf("re-announced triage card pushed %d times", n)
+	}
+	if c := cardsToday(t, e.s); c[cardAgentQuestion].N != 0 || c[cardWorkTriage].N != 0 {
+		t.Fatalf("unreviewed triage card counted on the owner: %+v", c)
+	}
+
+	// The next supervise tick looks again; with the master startable it is routed to it.
+	projectMasterStarts(t, e, true)
+	e.s.retryUnreviewedQuestions(time.Now())
+	waitFor(t, "triage card routed after retry", func() bool {
+		ix, ok := e.shown(q.ID)
+		return ok && ix.Delegating
+	})
+	if n := e.pushesOf(q.ID); n != 0 {
+		t.Fatalf("retried triage card pushed %d times", n)
+	}
+	if err := e.s.resolve(q.ID, proto.Resolution{Answers: map[string]string{q.Questions[0].Question: "main"}}); err != nil {
+		t.Fatal(err)
+	}
+	answerOf(t, done)
+}
+
+// A transient failure is retried a bounded number of times, then the card stays shown without further lookups.
+func TestUnreviewedQuestionRetryIsBounded(t *testing.T) {
+	e := newRouteEnv(t, nil, true)
+	withTurn(t, e, supervisionInput())
+	assignProjectSession(t, e.s, "triage-bounded", "standalone-b")
+	projectMasterStarts(t, e, false)
+	q := triageCard("ix_triage_bounded", "standalone-b")
+	done := e.raise(q)
+	waitFor(t, "first failure", func() bool { return len(unavailableReasons(e.s, q.ID)) == 1 })
+	for i := 2; i <= reviewerRetryMax+1; i++ {
+		e.s.retryUnreviewedQuestions(time.Now())
+		waitFor(t, "retry audited", func() bool { return len(unavailableReasons(e.s, q.ID)) == i })
+	}
+	e.s.retryUnreviewedQuestions(time.Now())
+	e.settle()
+	if n := len(unavailableReasons(e.s, q.ID)); n != reviewerRetryMax+1 {
+		t.Fatalf("reviewer lookups = %d, want %d", n, reviewerRetryMax+1)
+	}
+	if n := e.pushesOf(q.ID); n != 0 {
+		t.Fatalf("exhausted triage card pushed %d times", n)
+	}
+	if err := e.s.resolve(q.ID, proto.Resolution{Answers: map[string]string{q.Questions[0].Question: "main"}}); err != nil {
+		t.Fatal(err)
+	}
+	answerOf(t, done)
+}
+
+// With a Project Master the reviewer resolves: the triage card goes to the master, held for it, and is not pushed.
+func TestTriageCardNonOwnerRoutedToProjectMaster(t *testing.T) {
+	e := newRouteEnv(t, nil, true)
+	withTurn(t, e, supervisionInput())
+	projectMasterStarts(t, e, true)
+	assignProjectSession(t, e.s, "triage-routed", "standalone-r")
+	q := triageCard("ix_triage_routed", "standalone-r")
+	done := e.raise(q)
+	waitFor(t, "triage card routed", func() bool {
+		ix, ok := e.shown(q.ID)
+		return ok && ix.Delegating
+	})
+	e.s.fleet.mu.Lock()
+	route := e.s.fleet.interactions[q.ID].route
+	e.s.fleet.mu.Unlock()
+	if route == nil || route.at() == "" || route.at() == "conv1" || route.at() == "standalone-r" || route.todo != "" {
+		t.Fatalf("triage card did not wait on its project master: %+v", route)
+	}
+	e.settle()
+	if n := e.pushesOf(q.ID); n != 0 {
+		t.Fatalf("routed triage card pushed %d times", n)
+	}
+	if len(unavailableReasons(e.s, q.ID)) != 0 {
+		t.Fatal("a resolvable reviewer was reported unavailable")
+	}
+	if err := e.s.resolve(q.ID, proto.Resolution{Answers: map[string]string{q.Questions[0].Question: "main"}}); err != nil {
+		t.Fatal(err)
+	}
+	answerOf(t, done)
+}
+
+// Only when Assistant is not configured at all does an Agent's question keep its legacy owner fallback. The push is
+// counted as work_triage, not as an Agent's own question, and the reminder never rings a triage card again.
+func TestTriageCardLegacyFallbackOnlyWithoutAssistant(t *testing.T) {
+	e := newRouteEnv(t, nil, true)
+	withTurn(t, e, supervisionInput())
+	setSettings(t, e.s, func(v *Settings) { v.Main, v.BackgroundSupervisor, v.Leaders = "", "", nil })
+	q := triageCard("ix_triage_legacy", "standalone-l")
+	done := e.raise(q)
+	waitFor(t, "legacy triage card pushed", func() bool { return e.pushesOf(q.ID) == 1 })
+	waitFor(t, "legacy push counted", func() bool { return cardsToday(t, e.s)[cardWorkTriage].N == 1 })
+	if c := cardsToday(t, e.s)[cardAgentQuestion]; c.N != 0 {
+		t.Fatalf("triage push counted as an Agent's question: %+v", c)
+	}
+	if got := cardsToday(t, e.s)[cardWorkTriage]; got.Category != cardCatNone {
+		t.Fatalf("work_triage category = %d, want none of the six", got.Category)
+	}
+
+	e.s.fleet.mu.Lock()
+	p := e.s.fleet.interactions[q.ID]
+	told := p != nil && p.told
+	p.stopReminderLocked()
+	e.s.fleet.mu.Unlock()
+	if !told {
+		t.Fatal("legacy fallback card was not told to the owner")
+	}
+	e.s.firePendingReminder(q.ID, p)
+	e.settle()
+	if n := e.pushesOf(q.ID); n != 1 {
+		t.Fatalf("triage card reminder pushed again: %d pushes", n)
+	}
+	if err := e.s.resolve(q.ID, proto.Resolution{Answers: map[string]string{q.Questions[0].Question: "main"}}); err != nil {
+		t.Fatal(err)
+	}
+	answerOf(t, done)
+}
+
+// The 2026-12 incident: sessions with no supervised to-do, filed under a project whose master is hibernated without a
+// conversation handle and cannot start. Neither the manager's triage card (persona_triage) nor a parsed terminal
+// dialog from such a session reaches the owner's phone; each is audited with the reviewer error, and the ledger counts
+// no agent_question (nor work_triage) for them.
+func TestTodoLessProjectChildCardsStayOffPhoneWhileMasterCannotStart(t *testing.T) {
+	e := newRouteEnv(t, nil, true)
+	withTurn(t, e, supervisionInput())
+	assignProjectSession(t, e.s, "incident-project", "tree-child")
+	projectMasterStarts(t, e, false)
+
+	triage := triageCard("ix_incident_triage", "tree-child")
+	now := time.Now().UTC()
+	scr := proto.Interaction{
+		ID: "scr_incident_dialog", MachineID: "mac", SessionID: "tree-child", Kind: proto.IxScreen,
+		CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+		Dialog: &screen.Dialog{
+			Question: "Which interaction do you prefer for region cropping?", Rev: "r-incident",
+			Options: []screen.Option{
+				{Key: "1", Label: "Drag a box", Keys: []string{"1"}},
+				{Key: "2", Label: "Type coordinates", Keys: []string{"2"}},
+			},
+		},
+	}
+	if !e.s.internalCard(scr) || e.s.inputCardSource(scr, false) != cardAgentQuestion {
+		t.Fatal("the parsed dialog is not an internal Agent question")
+	}
+	for _, ix := range []proto.Interaction{triage, scr} {
+		e.raise(ix)
+		waitFor(t, "card "+ix.ID+" audited without a reviewer", func() bool {
+			return slices.Contains(unavailableReasons(e.s, ix.ID), "reviewer_transient")
+		})
+	}
+	e.settle()
+	for _, ix := range []proto.Interaction{triage, scr} {
+		if n := e.pushesOf(ix.ID); n != 0 {
+			t.Fatalf("card %s pushed %d times while its project master could not start", ix.ID, n)
+		}
+		if _, ok := e.s.pendingIx(ix.ID); !ok {
+			t.Fatalf("card %s was dropped instead of kept answerable in the apps", ix.ID)
+		}
+		var withError bool
+		for _, d := range workEventsOf(e.s, "ask_internal_unavailable") {
+			if d["id"] == ix.ID {
+				msg, _ := d["error"].(string)
+				withError = withError || msg != ""
+			}
+		}
+		if !withError {
+			t.Fatalf("card %s was audited without the reviewer error", ix.ID)
+		}
+	}
+	if c := cardsToday(t, e.s); c[cardAgentQuestion].N != 0 || c[cardWorkTriage].N != 0 {
+		t.Fatalf("cards of a to-do-less project child counted on the owner: %+v", c)
+	}
+	for _, ix := range []proto.Interaction{triage, scr} {
+		_ = e.s.resolve(ix.ID, proto.Resolution{Dismiss: true})
+	}
+}
+
+// "No reviewer configured" is audited as reviewer_unconfigured and never retried; any other failure (a master still
+// starting included) is reviewer_transient; the audited error text is bounded.
+func TestUnreviewedQuestionReasons(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{nil, "reviewer_unconfigured"},
+		{errNoInternalReviewer, "reviewer_unconfigured"},
+		{fmt.Errorf("resolve internal reviewer: %w", errProjectManagerStarting), "reviewer_transient"},
+		{context.DeadlineExceeded, "reviewer_transient"},
+	} {
+		if got := reviewerUnavailableReason(tc.err); got != tc.want {
+			t.Errorf("reason(%v) = %q, want %q", tc.err, got, tc.want)
+		}
+	}
+	event := reviewerUnavailableEvent("ix", cardAgentQuestion, "reviewer_transient", errors.New(strings.Repeat("é", reviewerErrorMax)))
+	msg, _ := event["error"].(string)
+	if msg == "" || len(msg) > reviewerErrorMax+len("…") || !utf8.ValidString(msg) {
+		t.Fatalf("audited error is not bounded valid text: %d bytes", len(msg))
+	}
+	if _, ok := reviewerUnavailableEvent("ix", cardAgentQuestion, "reviewer_unconfigured", nil)["error"]; ok {
+		t.Fatal("an event without a cause carries an error")
+	}
+
+	e := newRouteEnv(t, nil, true)
+	withTurn(t, e, supervisionInput())
+	q := triageCard("ix_unconfigured", "standalone-u")
+	e.s.fleet.mu.Lock()
+	e.s.fleet.interactions[q.ID] = &pending{ix: q}
+	e.s.fleet.mu.Unlock()
+	e.s.showUnreviewedQuestion(q, cardAgentQuestion, errNoInternalReviewer)
+	e.s.fleet.mu.Lock()
+	retry := e.s.fleet.interactions[q.ID].reviewerRetry
+	e.s.fleet.mu.Unlock()
+	if retry {
+		t.Fatal("an unconfigured reviewer was scheduled for a retry")
+	}
+	if got := unavailableReasons(e.s, q.ID); !slices.Equal(got, []string{"reviewer_unconfigured"}) {
+		t.Fatalf("reasons = %v, want [reviewer_unconfigured]", got)
+	}
+	if n := e.pushesOf(q.ID); n != 0 {
+		t.Fatalf("unconfigured-reviewer card pushed %d times", n)
 	}
 }
