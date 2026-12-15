@@ -428,6 +428,25 @@ func TestInboxSourceLabelFiltersHistoryBeforeLimit(t *testing.T) {
 		!slices.Contains(labels, InboxSourceLabel{Source: "github", Label: "Reports"}) {
 		t.Fatalf("retained labels: %+v, %v", labels, err)
 	}
+	if err := d.PutInboxItem(ctx, "open", []byte(`{"source":"hidden","source_label":"Open"}`), now, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.PutInboxItem(ctx, "connector", []byte(`{"source":"connector","source_label":"Closed","connector":{}}`), now, &now); err != nil {
+		t.Fatal(err)
+	}
+	choices, err := d.DoneInboxSources(ctx, false)
+	if err != nil || len(choices) != 3 || !slices.Contains(choices, InboxSourceLabel{Source: "assistant"}) ||
+		!slices.Contains(choices, labels[0]) || !slices.Contains(choices, labels[1]) {
+		t.Fatalf("completed source choices: %+v, %v", choices, err)
+	}
+	days, err := d.DoneInboxDaysFiltered(ctx, "UTC", true, q.InboxSourceFilter)
+	total := 0
+	for _, day := range days {
+		total += day.Count
+	}
+	if err != nil || total != 2 {
+		t.Fatalf("filtered history days: %+v, %v", days, err)
+	}
 }
 
 // doneInboxItemsSQL as a build from before 0471 runs it (#2447): jsonb_typeof on data, which is json now.

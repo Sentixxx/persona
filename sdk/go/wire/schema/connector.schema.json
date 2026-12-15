@@ -916,9 +916,31 @@
         "id": {"type": "string"},
         "meta": {"description": "An event's own state, kept and handed back by the hub as it is."},
         "parent": {"$ref": "#/$defs/ConnectorThingParent"},
-        "owner_promise": {"$ref": "#/$defs/ConnectorOwnerPromise"}
+        "owner_promise": {"$ref": "#/$defs/ConnectorOwnerPromise"},
+        "channel": {"$ref": "#/$defs/ConnectorThingChannel"}
       },
       "required": ["thread", "kind"]
+    },
+    "ConnectorChannelID": {
+      "type": "string",
+      "x-id": "ConnectorChannelID",
+      "description": "A connector's own id of one of its conversations: stable for it, compared only with ids of the same connector."
+    },
+    "ConnectorChannelKind": {
+      "description": "What a channel is. A kind the hub does not know is kept as other.",
+      "type": "string",
+      "enum": ["direct", "group", "topic", "mail", "webhook", "schedule", "repo", "doc", "other"],
+      "x-enum": "closed"
+    },
+    "ConnectorThingChannel": {
+      "description": "The conversation within a connector. Apps can group items by channel. An invalid channel is omitted while the item is kept.",
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "x-id": "ConnectorChannelID", "minLength": 1, "maxLength": 128, "description": "Stable for the conversation within this connector."},
+        "kind": {"$ref": "#/$defs/ConnectorChannelKind"},
+        "name": {"type": "string", "maxLength": 80, "description": "What people read; the apps show the id without one."}
+      },
+      "required": ["id", "kind"]
     },
     "ConnectorOwnerPromise": {
       "description": "A follow-up the owner promised in a reply in a selected Lark group's topic, on a thing of kind owner_promise (docs/assistant/inbox.md \"Owner promise reminders in selected Lark groups\"). Only the built-in lark-cli source sends it: the hub ignores it from an extension, and reminds the owner privately when no to-do covers the promise.",

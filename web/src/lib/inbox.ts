@@ -106,6 +106,8 @@ export interface InboxTodoForward {
 /** `can_reply` / `can_draft` (InboxItemOffers): what its manager offers now (#19151); absent from an older hub, whose
  *  items keep the clients' own rules (lib/inbox-handoff.ts). */
 export interface InboxItem extends InboxItemOffers {
+  source_label?: string;
+  source_label_name?: string;
   id: string;
   /** The manager whose inbox it is, in the hub's merged list (docs/protocol/protocol.md "Per-manager routing"); none: the default.
    *  Two managers may list the same id (one account in both): an item is its id and its manager (itemKey). */
@@ -395,9 +397,16 @@ function hasText(fields: (string | undefined)[], query: string): boolean {
   return !q || fields.some((f) => f?.toLowerCase().includes(q));
 }
 
+export function inboxSourceKey(source: string, label = ""): string {
+  return `source:${JSON.stringify([source, label])}`;
+}
+
 export function matches(it: InboxItem, f: InboxFilter): boolean {
-  if (f.source === "feishu" && !isLarkSource(it)) return false;
-  if (f.source && f.source !== "feishu" && it.account !== f.source && it.mail?.account_id !== f.source) return false;
+  if (f.source.startsWith("source:[")) {
+    if (f.source !== inboxSourceKey(it.source) && f.source !== inboxSourceKey(it.source, it.source_label)) return false;
+  } else if (f.source === "feishu") {
+    if (!isLarkSource(it)) return false;
+  } else if (f.source && it.account !== f.source && it.mail?.account_id !== f.source) return false;
   if (f.kind === "agent") return false; // only the waiting agents
   if (f.folder && !inFolderFilter(it, f.folder)) return false;
   if (f.kind) {

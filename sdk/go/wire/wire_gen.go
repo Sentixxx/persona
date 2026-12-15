@@ -5002,6 +5002,52 @@ type ConnectorInboxThing struct {
 	Meta         json.RawMessage        `json:"meta,omitempty"`
 	Parent       *ConnectorThingParent  `json:"parent,omitempty"`
 	OwnerPromise *ConnectorOwnerPromise `json:"owner_promise,omitempty"`
+	Channel      *ConnectorThingChannel `json:"channel,omitempty"`
+}
+
+// ConnectorChannelID: A connector's own id of one of its conversations: stable for it, compared only with ids of the
+// same connector.
+type ConnectorChannelID string
+
+// String returns the ID as it is on the wire.
+func (v ConnectorChannelID) String() string { return string(v) }
+
+// ConnectorChannelKind: what a channel is. A kind the hub does not know is kept as other.
+// A value this side does not know keeps its raw string and is not Valid.
+type ConnectorChannelKind string
+
+const (
+	ConnectorChannelKindDirect   ConnectorChannelKind = "direct"
+	ConnectorChannelKindGroup    ConnectorChannelKind = "group"
+	ConnectorChannelKindTopic    ConnectorChannelKind = "topic"
+	ConnectorChannelKindMail     ConnectorChannelKind = "mail"
+	ConnectorChannelKindWebhook  ConnectorChannelKind = "webhook"
+	ConnectorChannelKindSchedule ConnectorChannelKind = "schedule"
+	ConnectorChannelKindRepo     ConnectorChannelKind = "repo"
+	ConnectorChannelKindDoc      ConnectorChannelKind = "doc"
+	ConnectorChannelKindOther    ConnectorChannelKind = "other"
+)
+
+// ConnectorChannelKinds are the values of ConnectorChannelKind, in order.
+var ConnectorChannelKinds = []ConnectorChannelKind{ConnectorChannelKindDirect, ConnectorChannelKindGroup, ConnectorChannelKindTopic, ConnectorChannelKindMail, ConnectorChannelKindWebhook, ConnectorChannelKindSchedule, ConnectorChannelKindRepo, ConnectorChannelKindDoc, ConnectorChannelKindOther}
+
+// Valid reports whether v is one of ConnectorChannelKinds.
+func (v ConnectorChannelKind) Valid() bool {
+	switch v {
+	case ConnectorChannelKindDirect, ConnectorChannelKindGroup, ConnectorChannelKindTopic, ConnectorChannelKindMail, ConnectorChannelKindWebhook, ConnectorChannelKindSchedule, ConnectorChannelKindRepo, ConnectorChannelKindDoc, ConnectorChannelKindOther:
+		return true
+	}
+	return false
+}
+
+// ConnectorThingChannel: the conversation within a connector. Apps can group items by channel. An invalid channel is
+// omitted while the item is kept.
+type ConnectorThingChannel struct {
+	// Stable for the conversation within this connector.
+	ID   ConnectorChannelID   `json:"id"`
+	Kind ConnectorChannelKind `json:"kind"`
+	// What people read; the apps show the id without one.
+	Name string `json:"name,omitempty"`
 }
 
 // ConnectorOwnerPromise: A follow-up the owner promised in a reply in a selected Lark group's topic, on a thing of
@@ -10563,6 +10609,7 @@ var newDef = map[string]func() any{
 	"ConnectorMedia":                 func() any { return new(ConnectorMedia) },
 	"ConnectorCollectResult":         func() any { return new(ConnectorCollectResult) },
 	"ConnectorInboxThing":            func() any { return new(ConnectorInboxThing) },
+	"ConnectorThingChannel":          func() any { return new(ConnectorThingChannel) },
 	"ConnectorOwnerPromise":          func() any { return new(ConnectorOwnerPromise) },
 	"ConnectorTag":                   func() any { return new(ConnectorTag) },
 	"ConnectorThingExtra":            func() any { return new(ConnectorThingExtra) },

@@ -763,7 +763,24 @@ func (s *inboxMemStore) DoneInboxItems(_ context.Context, q db.InboxDoneQuery) (
 
 // DoneInboxDays counts the done rows per day in zone as the database does, through the count memory makes of its own
 // (inboxBook.doneDays).
-func (s *inboxMemStore) DoneInboxDays(_ context.Context, zone string, connectors bool) ([]db.InboxDay, error) {
+func (s *inboxMemStore) DoneInboxDays(ctx context.Context, zone string, connectors bool) ([]db.InboxDay, error) {
+	return s.DoneInboxDaysFiltered(ctx, zone, connectors, db.InboxSourceFilter{})
+}
+
+func (s *inboxMemStore) DoneInboxSources(_ context.Context, connectors bool) ([]db.InboxSourceLabel, error) {
+	s.imu.Lock()
+	defer s.imu.Unlock()
+	var out []db.InboxSourceLabel
+	for id, raw := range s.rows {
+		var item InboxItem
+		if s.done[id] != nil && json.Unmarshal(raw, &item) == nil && item.MergedInto == "" && (connectors || item.Connector == nil) {
+			out = append(out, db.InboxSourceLabel{Source: item.Source, Label: item.SourceLabel})
+		}
+	}
+	return out, s.fail
+}
+
+func (s *inboxMemStore) DoneInboxDaysFiltered(_ context.Context, zone string, connectors bool, filter db.InboxSourceFilter) ([]db.InboxDay, error) {
 	s.imu.Lock()
 	defer s.imu.Unlock()
 	if s.fail != nil {
@@ -781,7 +798,7 @@ func (s *inboxMemStore) DoneInboxDays(_ context.Context, zone string, connectors
 			b.items[id] = &it
 		}
 	}
-	return b.doneDays(loc, connectors), nil
+	return b.doneDays(loc, connectors, filter), nil
 }
 
 // writeFails makes every row write fail (on) or succeed again.

@@ -1,13 +1,40 @@
 // Whether anything feeds the inbox yet (docs/assistant/onboarding.md 4.5 "Rewriting the empty states"): an empty inbox with no source connected says
 // "No message sources yet" and lists the sources a few taps connect, not "All caught up". A source is connected when the hub has a mail
 // account, Feishu set up (feature lark), or a connector that brings items in and is signed in.
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { t } from "../i18n";
-import { api } from "./api";
+import { api, credentialOwner, subscribeCredentialOwner } from "./api";
 import { isEnabled, isSignedIn, listConnectors, otherConnectors, signsInHere, storesData, type HubConnector } from "./connectors";
 import { loadMailAccounts, useMailboxEnabled } from "./mail";
-import { ownedSub } from "./manager-choice";
-import { larkOn, useStore } from "./store";
+import { ownedSub, stampedHeaders } from "./manager-choice";
+import { larkOn, onHubEvent, useStore } from "./store";
+import type { InboxSourceChoice } from "./inbox-sources-wire";
+
+const noSourceOptions: InboxSourceChoice[] = [];
+
+export function useInboxSourceOptions(manager: string): InboxSourceChoice[] {
+  const offered = useStore((state) => state.features.includes("inbox_source_labels"));
+  const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
+  const [answer, setAnswer] = useState<{ manager: string; owner: string; options: InboxSourceChoice[] }>();
+  useEffect(() => {
+    setAnswer(undefined);
+    if (!offered) return;
+    let request = 0;
+    const load = async () => {
+      const seq = ++request;
+      try {
+        const result = await api<{ source_options?: InboxSourceChoice[] }>("/inbox/sources?sources=all", { headers: stampedHeaders(manager) });
+        if (seq === request && owner === credentialOwner()) setAnswer({ manager, owner, options: result.source_options ?? noSourceOptions });
+      } catch {
+        if (seq === request) setAnswer(undefined);
+      }
+    };
+    void load();
+    const off = onHubEvent("inbox", () => void load());
+    return () => { request++; off(); };
+  }, [offered, manager, owner]);
+  return offered && answer?.manager === manager && answer.owner === owner ? answer.options : noSourceOptions;
+}
 
 /** A source to connect from the empty inbox, and the settings page that does it. */
 export interface SourceOffer {

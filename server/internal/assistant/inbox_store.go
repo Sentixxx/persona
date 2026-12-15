@@ -37,6 +37,11 @@ type inboxBatchStore interface {
 	PutInboxItems(ctx context.Context, rows []db.InboxRow) error
 }
 
+type inboxSourceStore interface {
+	DoneInboxSources(context.Context, bool) ([]db.InboxSourceLabel, error)
+	DoneInboxDaysFiltered(context.Context, string, bool, db.InboxSourceFilter) ([]db.InboxDay, error)
+}
+
 type conversationInboxStore interface {
 	PutConversationInboxItems(ctx context.Context, machine, session string, rows []db.InboxRow) error
 }

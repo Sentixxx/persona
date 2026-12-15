@@ -80,7 +80,12 @@ func (s *Service) inboxHistoryRoutes() {
 			apierr.Write(w, http.StatusBadRequest, errInboxHistoryZone)
 			return
 		}
-		days, err := s.inboxDoneDays(r.Context(), tz, loc, r.URL.Query().Get("sources") == "all")
+		filter, err := inboxSourceFilter(r.URL.Query())
+		if err != nil {
+			apierr.Write(w, http.StatusBadRequest, err)
+			return
+		}
+		days, err := s.inboxDoneDays(r.Context(), tz, loc, r.URL.Query().Get("sources") == "all", filter)
 		if err != nil {
 			s.logf("inbox: history days: %v", err)
 			apierr.WriteCode(w, http.StatusServiceUnavailable, assistantwire.CodeInboxUnavailable, errInboxUnavailable)
@@ -108,9 +113,17 @@ func askedZone(tz string) (*time.Location, bool) {
 
 // inboxDoneDays counts the done items per calendar day in loc (named tz): the database's, or the ones memory holds
 // when there is none, as the history's pages are.
-func (s *Service) inboxDoneDays(ctx context.Context, tz string, loc *time.Location, connectors bool) ([]db.InboxDay, error) {
+func (s *Service) inboxDoneDays(ctx context.Context, tz string, loc *time.Location, connectors bool, filter db.InboxSourceFilter) ([]db.InboxDay, error) {
 	if st := s.inboxDB(); st != nil {
-		days, err := st.DoneInboxDays(ctx, tz, connectors)
+		var days []db.InboxDay
+		var err error
+		if filter == (db.InboxSourceFilter{}) {
+			days, err = st.DoneInboxDays(ctx, tz, connectors)
+		} else if filtered, ok := st.(inboxSourceStore); ok {
+			days, err = filtered.DoneInboxDaysFiltered(ctx, tz, connectors, filter)
+		} else {
+			return nil, errInboxUnavailable
+		}
 		if days == nil && err == nil {
 			days = []db.InboxDay{}
 		}
@@ -119,15 +132,15 @@ func (s *Service) inboxDoneDays(ctx context.Context, tz string, loc *time.Locati
 	b := &s.inbox
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.doneDays(loc, connectors), nil
+	return b.doneDays(loc, connectors, filter), nil
 }
 
 // doneDays counts the done items memory holds per calendar day in loc, newest day first, as the database counts them
 // (DoneInboxDays). Under b.mu.
-func (b *inboxBook) doneDays(loc *time.Location, connectors bool) []db.InboxDay {
+func (b *inboxBook) doneDays(loc *time.Location, connectors bool, filter db.InboxSourceFilter) []db.InboxDay {
 	counts := map[string]int{}
 	for _, it := range b.items {
-		if it.DoneAt != nil && (connectors || it.Connector == nil) {
+		if it.DoneAt != nil && (connectors || it.Connector == nil) && filter.Matches(it.Source, it.SourceLabel) {
 			counts[it.DoneAt.In(loc).Format(time.DateOnly)]++
 		}
 	}
@@ -141,7 +154,11 @@ func (b *inboxBook) doneDays(loc *time.Location, connectors bool) []db.InboxDay 
 
 // inboxHistoryQuery reads a history request's page.
 func inboxHistoryQuery(v url.Values) (db.InboxDoneQuery, error) {
-	q := db.InboxDoneQuery{Limit: inboxHistoryLimit, Connectors: v.Get("sources") == "all"}
+	filter, err := inboxSourceFilter(v)
+	q := db.InboxDoneQuery{Limit: inboxHistoryLimit, Connectors: v.Get("sources") == "all", InboxSourceFilter: filter}
+	if err != nil {
+		return q, err
+	}
 	if raw := v.Get("limit"); raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < 1 || n > inboxHistoryMax {
@@ -186,7 +203,7 @@ func (s *Service) inboxHistory(ctx context.Context, q db.InboxDoneQuery) (inboxH
 	b.mu.Lock()
 	for _, row := range rows {
 		var it InboxItem
-		if json.Unmarshal(row.Data, &it) != nil || it.ID == "" {
+		if json.Unmarshal(row.Data, &it) != nil || it.ID == "" || !q.Matches(it.Source, it.SourceLabel) {
 			continue
 		}
 		b.stored(&it)
@@ -205,7 +222,7 @@ func (s *Service) inboxHistory(ctx context.Context, q db.InboxDoneQuery) (inboxH
 func (b *inboxBook) doneItems(q db.InboxDoneQuery) []*InboxItem {
 	var out []*InboxItem
 	for _, it := range b.items {
-		if it.DoneAt == nil || !q.Connectors && it.Connector != nil {
+		if it.DoneAt == nil || !q.Connectors && it.Connector != nil || !q.Matches(it.Source, it.SourceLabel) {
 			continue
 		}
 		if !q.Before.IsZero() && !doneBefore(*it.DoneAt, it.ID, q.Before, q.BeforeID) {

@@ -375,6 +375,13 @@ func (h *Manager) inboxConfigView(ctx context.Context) assistantwire.InboxConfig
 		return true
 	})
 	slices.Sort(out.Extensions)
+	if h.connectors != nil {
+		for _, c := range h.connectors.All() {
+			if c.Manifest().Has(connector.CapInbox) && h.connectors.Enabled(c.ID()) {
+				out.SourceOptions = append(out.SourceOptions, assistantwire.InboxSourceChoice{Source: c.ID(), Name: c.Name()})
+			}
+		}
+	}
 	if h.cfg != nil {
 		out.Agent = h.cfg.Inbox.Agent
 		out.ReplyPolicy = cloneReplyPolicyConfig(h.cfg.Inbox.ReplyPolicy)

@@ -142,6 +142,16 @@ func (d *DB) StoredInboxSourceLabels(ctx context.Context) ([]InboxSourceLabel, e
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[InboxSourceLabel])
 }
 
+func (d *DB) DoneInboxSources(ctx context.Context, connectors bool) ([]InboxSourceLabel, error) {
+	rows, err := d.pool.Query(ctx, `SELECT DISTINCT source, coalesce(data->>'source_label', '') FROM inbox_items
+		WHERE done_at IS NOT NULL AND source IS NOT NULL AND coalesce(data->>'merged_into', '') = ''
+		AND ($1 OR json_typeof(data->'connector') IS DISTINCT FROM 'object')`, connectors)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[InboxSourceLabel])
+}
+
 // DoneInboxItemsByID returns the done items stored under ids (the history, whether the manager holds them or not); an
 // id with no row, or an open one, has none.
 func (d *DB) DoneInboxItemsByID(ctx context.Context, ids []string) ([][]byte, error) {
@@ -209,12 +219,17 @@ type InboxDay struct {
 // inbox_items_open; without them, each done row's connector, as the history's pages do.
 const doneInboxDaysSQL = `SELECT to_char(done_at AT TIME ZONE $1, 'YYYY-MM-DD') AS day, count(*) FROM inbox_items
 	WHERE done_at IS NOT NULL AND ($2 OR json_typeof(data->'connector') IS DISTINCT FROM 'object')
+	AND ($3 = '' OR source = $3) AND ($4 = '' OR ((data->>'source_label') <> '' AND data->>'source_label' = $4))
 	GROUP BY day ORDER BY day DESC`
 
 // DoneInboxDays counts the done items kept per calendar day in zone (an IANA name the caller has checked), newest
 // day first; days with none are left out.
 func (d *DB) DoneInboxDays(ctx context.Context, zone string, connectors bool) ([]InboxDay, error) {
-	rows, err := d.pool.Query(ctx, doneInboxDaysSQL, zone, connectors)
+	return d.DoneInboxDaysFiltered(ctx, zone, connectors, InboxSourceFilter{})
+}
+
+func (d *DB) DoneInboxDaysFiltered(ctx context.Context, zone string, connectors bool, filter InboxSourceFilter) ([]InboxDay, error) {
+	rows, err := d.pool.Query(ctx, doneInboxDaysSQL, zone, connectors, filter.Source, filter.SourceLabel)
 	if err != nil {
 		return nil, err
 	}

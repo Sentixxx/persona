@@ -5407,6 +5407,49 @@ export interface ConnectorInboxThing {
   meta?: unknown;
   parent?: ConnectorThingParent;
   owner_promise?: ConnectorOwnerPromise;
+  channel?: ConnectorThingChannel;
+}
+
+/**
+ * A connector's own id of one of its conversations: stable for it, compared only with ids of the same connector.
+ */
+export type ConnectorChannelID = string & { readonly __brand: "ConnectorChannelID" };
+/** A ConnectorChannelID from its raw string. */
+export function connectorChannelID(raw: string): ConnectorChannelID {
+  return raw as ConnectorChannelID;
+}
+
+/**
+ * What a channel is. A kind the hub does not know is kept as other.
+ */
+export type ConnectorChannelKind = "direct" | "group" | "topic" | "mail" | "webhook" | "schedule" | "repo" | "doc" | "other";
+export const CONNECTOR_CHANNEL_KINDS: readonly ConnectorChannelKind[] = ["direct", "group", "topic", "mail", "webhook", "schedule", "repo", "doc", "other"];
+
+/** A ConnectorChannelKind this app does not know, kept as it came. */
+export interface UnknownConnectorChannelKind {
+  unknown: string;
+}
+
+/** A raw ConnectorChannelKind: one this app knows, or UnknownConnectorChannelKind with the raw value. */
+export function parseConnectorChannelKind(raw: string): ConnectorChannelKind | UnknownConnectorChannelKind {
+  const known = CONNECTOR_CHANNEL_KINDS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownConnectorChannelKind = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * The conversation within a connector. Apps can group items by channel. An invalid channel is omitted while the item
+ * is kept.
+ */
+export interface ConnectorThingChannel {
+  /** Stable for the conversation within this connector. */
+  id: ConnectorChannelID;
+  kind: ConnectorChannelKind;
+  /** What people read; the apps show the id without one. */
+  name?: string;
 }
 
 /**

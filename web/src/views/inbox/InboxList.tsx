@@ -14,7 +14,8 @@ import { machineWithHub } from "../../lib/mesh";
 import { href, navigate, onLinkClick } from "../../lib/router";
 import { openedInInbox, openedItemState } from "../../lib/inbox-nav";
 import { restoreListScroll, useInboxListScroll, useInboxView } from "../../lib/inbox-view-memory";
-import { useInboxSources } from "../../lib/inbox-sources";
+import { useInboxSourceOptions, useInboxSources } from "../../lib/inbox-sources";
+import { inboxSourceKey } from "../../lib/inbox";
 import { subscriptionsHref, useInboxSourcesShown, useSubscriptionsShown } from "../../lib/subscriptions";
 import { type Manager } from "../../lib/managers";
 import { scoped, useScope, useScoped } from "../../lib/current-assistant";
@@ -202,7 +203,27 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
   // the hub's list of mail accounts is the default assistant's: with several, the Source menu's accounts are the ones the
   // current one's items name
   const chips = mailAccounts(mine.several ? [] : accounts, items);
-  const connectors = useMemo(() => connectorSources(items), [items]);
+  const sourceOptions = useInboxSourceOptions(mine.id);
+  const connectors = useMemo(() => {
+    const choices = connectorSources(items);
+    const seen = new Set(choices.map((choice) => choice.id));
+    for (const option of sourceOptions) {
+      if (option.source_label || ["lark", "larkcli", "feishu", "mail"].includes(option.source) || seen.has(option.source)) continue;
+      choices.push({ id: inboxSourceKey(option.source), name: option.name || option.source });
+      seen.add(option.source);
+    }
+    return choices;
+  }, [items, sourceOptions]);
+  const sourceLabels = useMemo(() => {
+    const labels = new Map<string, string>();
+    for (const item of items) {
+      if (item.source_label) labels.set(inboxSourceKey(item.source, item.source_label), item.source_label_name || item.source_label);
+    }
+    for (const option of sourceOptions) {
+      if (option.source_label) labels.set(inboxSourceKey(option.source, option.source_label), option.name || option.source_label);
+    }
+    return labels;
+  }, [items, sourceOptions]);
   const channels = useMemo(() => items.some(item => item.connector?.channel?.id), [items]);
   const failed = Boolean(error) && !items.length;
   const empty = !s.tiers.action.length && !s.tiers.working.length && !s.tiers.fyi.length && !s.tiers.noise.length && !agents.length;
@@ -221,7 +242,7 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
   // moves to the first filter's menu button (a button: no phone keyboard comes up for it).
   const filtersRow = useRef<HTMLDivElement>(null);
   // the sources to choose from: Lark, each mail account, each connector (the source groups' order)
-  const hasSources = sourceVisibility.lark || chips.length > 0 || connectors.length > 0;
+  const hasSources = sourceVisibility.lark || chips.length > 0 || connectors.length > 0 || sourceLabels.size > 0;
   // The Mail kind follows the same offered/retained rule as the Mail source entry (#17814).
   const kindFilters = visibleInboxKinds(KIND_FILTERS, sourceVisibility);
   const clearFilters = () => {
@@ -234,12 +255,12 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
   // Clean up all: the open items the list shows (its filters and search); the agents waiting are not items.
   const openInView = kind === "agent" ? [] : [...s.tiers.action, ...s.tiers.working, ...s.tiers.fyi, ...s.tiers.noise];
   const filterNames = [
-    source === "feishu" ? t("inbox-inboxlist.source_lark") : connectors.find((c) => c.id === source)?.name ?? mailShort(chips.find((a) => a.id === source)?.email ?? ""),
+    source === "feishu" ? t("inbox-inboxlist.source_lark") : sourceLabels.get(source) ?? connectors.find((c) => c.id === source)?.name ?? mailShort(chips.find((a) => a.id === source)?.email ?? ""),
     KIND_FILTERS.find((k) => k.key === kind)?.label ?? "",
     folder === UNFILED ? t("inbox-folders.unfiled") : folderCrumbs(folder).at(-1)?.name ?? "",
   ];
   // what each filter's button says: its choice, or "All …"; a source no longer listed by its id, so it can be seen and cleared
-  const sourceName = source ? filterNames[0] || source : t("inbox-inboxlist.all_sources");
+  const sourceName = filterNames[0] || t("inbox-inboxlist.all_sources");
   const kindName = kind ? filterNames[1] || kind : t("inbox-inboxlist.all_kinds");
   // what it covers, said only once the list is in: loading or after a failed read there is nothing to count yet, and
   // "Nothing to do" there claimed an Inbox nobody had read (audit item 84). Nothing open under filters or a search
@@ -493,6 +514,7 @@ export function InboxList({ selected, routed, picked = null, onPicked, listBesid
     ...(sourceVisibility.lark ? [choiceOf("feishu", t("inbox-inboxlist.source_lark"), source === "feishu", () => pickSource("feishu"))] : []),
     ...chips.map((a) => choiceOf(`mail:${a.id}`, mailShort(a.email), source === a.id, () => pickSource(a.id), { tip: a.email })),
     ...connectors.map((c) => choiceOf(`c:${c.id}`, c.name, source === c.id, () => pickSource(c.id))),
+    ...[...sourceLabels].map(([key, name]) => choiceOf(key, name, source === key, () => pickSource(key))),
   ].map((entry, i) => (i === 1 ? { ...entry, divider: true } : entry));
   const kindItems: MenuItem[] = [
     choiceOf("all", t("inbox-inboxlist.all_kinds"), !kind, () => pickKind("")),
@@ -951,7 +973,8 @@ const ItemRow = memo(function ItemRow({ it, selected, showAccount, folder, onEdi
   const meta = rowMeta(it, translated?.preview);
   const from = markdownInSummary(it) ? withoutMarks(meta) : meta; // an older assistant row's line is its Markdown (#9041)
   // a connector's own label ("review requested") was the row's tag: it leads the line, the mark says the kind
-  const said = it.connector?.label ? `${it.connector.label} · ${from}` : from;
+  const tag = it.connector?.label || (it.source === "assistant" ? it.account_name || it.source : "");
+  const said = tag ? [tag, from].filter(Boolean).join(" · ") : from;
   const unread = !done && !it.read;
   // a right click: "Done" / "Move back", then what it can be muted by (iOS: the row's long press)
   // (the menu key / Shift+F10 open it next to the row, see ui/context-menu.ts)
@@ -1004,7 +1027,9 @@ const ItemRow = memo(function ItemRow({ it, selected, showAccount, folder, onEdi
             </span>
           )}
           {it.merged_from && it.merged_from.length > 0 && <span className="mt-px block truncate text-submeta text-ink-3" data-merged>{t("inbox-inboxlist.merged_from", { count: it.merged_from.length + 1 })}</span>}
-          {showAccount && !isLark(it) && !it.connector && <span className="mt-px block truncate text-submeta text-ink-3">{it.account_name}</span>}
+          {it.source_label
+            ? <span className="mt-px block truncate text-submeta text-ink-3" data-inbox-source-label>{it.source_label_name || it.source_label}</span>
+            : showAccount && !isLark(it) && !it.connector && <span className="mt-px block truncate text-submeta text-ink-3">{it.account_name || it.source}</span>}
           {folder !== undefined && <FolderLine it={it} folder={folder} />}
         </span>
     </>

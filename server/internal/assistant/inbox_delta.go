@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 )
 
 // GET /api/v1/inbox?since=<cursor> (#4740, docs/protocol/protocol.md "Inbox delta"): the items added or changed since
@@ -40,7 +41,14 @@ const (
 // inboxShape is what a list holds besides its items' state: the connectors' items too (sources=all), done items'
 // chains cut to their newest entry (chain=last, #4742), and open folded noise omitted (folded=omit, #23145).
 // A cursor follows only a list of its own shape.
-type inboxShape struct{ all, lean, omitFolded bool }
+type inboxShape struct {
+	all, lean, omitFolded bool
+	filter                db.InboxSourceFilter
+}
+
+func (shape inboxShape) keeps(it *InboxItem) bool {
+	return (!shape.omitFolded || it.keepWithoutFoldedNoise()) && shape.filter.Matches(it.Source, it.SourceLabel)
+}
 
 // inboxSnapshot is a list a cursor names: each item's sum by id, and a sum of the whole (ids and sums in order).
 type inboxSnapshot struct {
@@ -149,7 +157,7 @@ func (k *inboxSnapshots) expire(now time.Time) {
 func (s *Service) writeInboxSince(ctx context.Context, w http.ResponseWriter, shape inboxShape, since string) {
 	raws, ids, asOf, ok := s.inboxListRawIDs(shape)
 	if !inboxListMemoOn || !ok {
-		s.writeInboxList(ctx, w, shape.all, shape.omitFolded)
+		s.writeInboxList(ctx, w, shape)
 		return
 	}
 	stored, known := s.inboxStoredSources(ctx)

@@ -118,7 +118,7 @@ func (s *Service) inboxListBytes(shape inboxShape, withIDs bool) ([][]byte, []st
 	rows := make([]inboxListRow, 0, len(b.items))
 	misses := 0
 	for _, it := range b.items {
-		if duplicates.hidden[it.ID] || !inboxShows(it, cutoff, cut, all) || (shape.omitFolded && !it.keepWithoutFoldedNoise()) {
+		if duplicates.hidden[it.ID] || !inboxShows(it, cutoff, cut, all) || !shape.keeps(it) {
 			continue
 		}
 		it.arrived(now)
@@ -213,22 +213,18 @@ type inboxListResponse struct {
 // writeInboxList writes GET /api/v1/inbox's answer for all (and POST /api/v1/inbox/refresh's): the bytes
 // apierr.WriteJSON writes of inboxListResponse, its keys in declaration order, HTML escaped as encoding/json escapes
 // them and a newline at the end, with each item's kept bytes in place.
-func (s *Service) writeInboxList(ctx context.Context, w http.ResponseWriter, all, omitFolded bool) {
+func (s *Service) writeInboxList(ctx context.Context, w http.ResponseWriter, shape inboxShape) {
 	stored, known := s.inboxStoredSources(ctx)
 	var presence *assistantwire.InboxStoredSources
 	if known {
 		presence = &stored
 	}
 	if inboxListMemoOn {
-		if items, _, asOf, ok := s.inboxListBytes(inboxShape{all: all, omitFolded: omitFolded}, false); ok && writeInboxItems(w, items, asOf, s.inboxTriage(), presence) {
+		if items, _, asOf, ok := s.inboxListBytes(shape, false); ok && writeInboxItems(w, items, asOf, s.inboxTriage(), presence) {
 			return
 		}
 	}
-	var keep func(*InboxItem) bool
-	if omitFolded {
-		keep = (*InboxItem).keepWithoutFoldedNoise
-	}
-	items, asOf := s.inboxListWhere(all, keep)
+	items, asOf := s.inboxListWhere(shape.all, shape.keeps)
 	apierr.WriteJSON(w, inboxListResponse{AsOf: asOf, Items: items, StoredSources: presence, Triage: s.inboxTriage()})
 }
 
