@@ -100,6 +100,7 @@ const (
 	cardCaptureSorted      = "capture_sorted"       // capture_sort.go
 	cardKBHistory          = "kb_history"           // kbhistory_service.go
 	cardUntagged           = "untagged"             // a push no source was named for
+	cardOwnerAccepted      = "owner_accepted"
 
 	// Per-why_owner decision and ask_escalate sources.
 	cardDecisionDirection        = "decision_direction"         // todo_ask.go pushDecision: why_owner priority or acceptance
@@ -179,6 +180,7 @@ var cardCategories = map[string]int{
 	cardDayRecap:      cardCatSubscribed, // the recap the owner subscribed to
 	cardBriefFallback: cardCatSubscribed, // the briefing the owner subscribed to, when its run failed
 	cardAgentDone:     cardCatSubscribed, // the owner's own "done" pushes setting
+	cardOwnerAccepted: cardCatSubscribed,
 
 	// 0, none of the six: a bug each time it reaches the owner.
 	cardConfirmOutbound:    cardCatNone, // work handed to another Agent: nobody outside sees it, the owner's identity is not used

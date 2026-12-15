@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/task/supervision/supervisionshadow"
 	"github.com/nwverse/persona/server/internal/assistant/visualevidence"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessiontree"
@@ -895,6 +896,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 				case closed && ownerDelivery.messageID() != "":
 					s.dropTaskReport(t.ID) // the checked reply or the committed notice carries this task's result
 				case closed && ledger && verdict == reviewAccepted:
+					s.pushOwnerAccepted(ctx, self, t, note, a.Reason)
 					// The conclusion is the one push about it: its card, not a line in the task report (#1226).
 					s.dropTaskReport(t.ID)
 					if cur, ok := s.todoNow(t.ID); ok {
@@ -1684,4 +1686,19 @@ func restated(t Todo, verdict string, d reviewDecision) error {
 			"task's agent (agent_send) and say in a line what you assumed. " + decisionElse)
 	}
 	return nil
+}
+
+// pushOwnerAccepted tells the owner on their phone that work they asked for themselves is accepted and closed (the
+// user_check case has its own "Please verify" card). Work another system or the assistant started stays quiet.
+func (s *Service) pushOwnerAccepted(ctx context.Context, self string, t Todo, note, reason string) {
+	if b, ok := s.briefOfTodo(t.ID); !ok || !ownerAsked(b) {
+		return
+	}
+	first, _, _ := strings.Cut(note, "\n")
+	body := cmp.Or(strings.TrimSpace(first), clip(oneLine(reason), 120), i18n.T(s.lang(ctx), "assistant-reports.verdict_done_default"))
+	c, _ := ctx.Value(toolCallerKey{}).(toolCaller) // the machine; the hub's own call carries none
+	// Asked: no separate finished push for this conversation follows (service.go push).
+	s.push(withCard(ctx, cardOwnerAccepted), Notification{Subtitle: "Persona", DeviceID: c.machine, SessionID: self, Title: t.Title, Body: body, Asked: true})
+	s.channelsPushed(c.machine, self, t.Title, body)
+	s.recordNotify(ctx, c.machine, self, "")
 }

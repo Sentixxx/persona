@@ -266,6 +266,57 @@ func newSupervisedService(t *testing.T) (*Service, *fakeHub, Todo) {
 	return newSupervisedServiceOn(t, nil)
 }
 
+func TestOwnerAcceptedPush(t *testing.T) {
+	owner := func(text string) *BriefRequest { return &BriefRequest{Text: text, At: time.Now()} }
+	for _, tc := range []struct {
+		name      string
+		by        string
+		req       *BriefRequest
+		userCheck bool
+		want      int
+	}{
+		{"owner asked", briefByOwner, owner("Fix login"), false, 1},
+		{"outside supervision", briefByOwner, owner("<外部督办> 请汇报进度"), false, 0},
+		{"assistant started", briefByAssistant, nil, false, 0},
+		{"empty request", briefByOwner, owner(" "), false, 0},
+		{"user_check", briefByOwner, owner("Fix login"), true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service, fleet, todo := newSupervisedService(t)
+			service.tbriefs.mu.Lock()
+			brief := service.tbriefs.briefs[service.tbriefs.links[todo.ID].Brief]
+			if brief == nil {
+				service.tbriefs.mu.Unlock()
+				t.Fatal("the task has no brief")
+			}
+			brief.rec.StartedBy, brief.rec.Request = tc.by, tc.req
+			service.tbriefs.mu.Unlock()
+			fleet.mu.Lock()
+			before := len(fleet.pushes)
+			fleet.mu.Unlock()
+			reviewTask(t, service, todo.ID, map[string]any{"verdict": "accepted", "note": "PR 已合并\n第二行", "user_check": tc.userCheck})
+			fleet.mu.Lock()
+			got := append([]Notification(nil), fleet.pushes[before:]...)
+			fleet.mu.Unlock()
+			var asked []Notification
+			for _, notification := range got {
+				if notification.Asked && notification.Title == todo.Title {
+					asked = append(asked, notification)
+				}
+			}
+			if len(asked) != tc.want {
+				t.Fatalf("pushes = %+v, want %d asked", got, tc.want)
+			}
+			if tc.want == 1 && (asked[0].Body != "PR 已合并" || asked[0].SessionID != "conv1") {
+				t.Fatalf("push = %+v", asked[0])
+			}
+			if count := cardsToday(t, service)[cardOwnerAccepted]; count.N != tc.want || tc.want > 0 && count.Category != cardCatSubscribed {
+				t.Fatalf("owner acceptance ledger = %+v, want %d subscribed", count, tc.want)
+			}
+		})
+	}
+}
+
 // newSupervisedServiceOn is newSupervisedService with st as its database (nil: none).
 func newSupervisedServiceOn(t *testing.T, st Store) (*Service, *fakeHub, Todo) {
 	t.Helper()
