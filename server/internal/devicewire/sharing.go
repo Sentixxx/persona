@@ -16,13 +16,14 @@ import (
 // the hub currently has exactly one owner_subject matching OwnerSubject (and
 // holding the owner_subjects SHARE fence on POST /ownership-claim).
 type Caller struct {
-	Kind                 string `json:"kind"`
-	Issuer               string `json:"issuer,omitempty"`
-	CredentialID         string `json:"credential_id,omitempty"`
-	OwnerSubject         string `json:"owner_subject,omitempty"`
-	BindingRevision      int64  `json:"binding_revision,omitempty"`
-	AdmissionID          string `json:"admission_id,omitempty"`
-	SingleOwnerSelfClaim bool   `json:"single_owner_self_claim,omitempty"`
+	Kind                 string  `json:"kind"`
+	Issuer               string  `json:"issuer,omitempty"`
+	CredentialID         string  `json:"credential_id,omitempty"`
+	OwnerSubject         string  `json:"owner_subject,omitempty"`
+	BindingRevision      int64   `json:"binding_revision,omitempty"`
+	AdmissionID          string  `json:"admission_id,omitempty"`
+	SingleOwnerSelfClaim bool    `json:"single_owner_self_claim,omitempty"`
+	ShareOrigin          *string `json:"share_origin,omitempty"`
 }
 type Submission struct {
 	ID           string `json:"submission_id"`

@@ -54,3 +54,15 @@ export interface MessagePage { revision: number; content_version: number; messag
 export interface PublicPage extends MessagePage {
   expires_at: string; publication_status: ShareMetadata["publication_status"]; poll_after_seconds: number;
 }
+
+export interface SharingSite {
+  origin: string;
+  default_origin?: string;
+  suggested_origin?: string;
+  source: "config" | "settings" | "default" | "";
+  ready: boolean;
+  http: boolean;
+  private_network?: boolean;
+  can_edit: boolean;
+  reason?: "config" | "private_network" | "member_hub" | "needs_admin" | "unavailable" | "";
+}

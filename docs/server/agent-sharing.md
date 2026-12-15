@@ -1,27 +1,43 @@
-# Agent session sharing
+# Agent and Assistant conversation sharing
 
-This contract applies to web, Android and Apple clients. Sharing is a manager-owned,
-read-only publication of sanitized, sealed logical messages. It is not a terminal
-subscription, a transcript download, or an alternate login credential.
+The owner publishes a selection of sanitized messages. The manager seals that
+selection and serves it through a read-only link. Anyone with the link can read
+the publication until it expires or the owner revokes it. The link grants no
+access to the terminal, original transcript, or account.
 
 ## Deployment and transport
 
-Configure the hub's `sharing.public_origin` explicitly, for example
-`http://share.example.test:18081` or `https://share.example.test`. Both HTTP and HTTPS
-are supported. The origin must have no userinfo, path, query, fragment, or invalid
-port and must differ from the authenticated application's configured origin.
-The same host with a different port is an independent origin. Links never use
-request Host or forwarded headers. HTTPS is recommended, not mandatory.
+Public sharing is off by default. The center hub checks these sources in order.
 
-The independent viewer is the web build's `public-share/index.html` plus its
-`share-assets/` graph, deployed beneath the normal web distribution. The hub
-serves only `/share/{token}`, `/share-assets/…`, and the exact public GET API on
-the configured sharing host. Every other path is a real 404, including the
-application shell, admin, health, pairing, WebSocket, manifests and workers.
-A missing independent build fails closed and is not replaced with the app shell;
-creation is unavailable until the hub hands a configured origin to the manager.
-The public origin must actually be routed to the hub by the deployment's listeners
-or reverse proxy; configuring a URL alone does not open a listener.
+1. `sharing.public_origin` in the hub configuration takes precedence and locks
+   the setting in the app. An invalid configured value disables sharing.
+2. The hub can use the `sharing_site` address saved in Settings.
+   `GET /api/v1/sharing/site` reports the source, readiness and editing permission.
+   Only a live full-role device enrolled under the hub's sole owner can save
+   `{"origin":"https://share.example.test"}` with `PUT /api/v1/sharing/site`.
+   An empty origin clears the saved value. Writes serialize and recheck ownership.
+   The hub ties this choice to the original owner, device and binding revision.
+   Adding a second owner or retiring the saving device invalidates the choice.
+   Older settings without this identity need confirmation again. The hub checks
+   sole ownership when issuing or copying a link and rejects links returned by
+   a manager with an outdated address.
+3. With `sharing.use_public_url` explicitly enabled, the hub can use its
+   configured public `public_url`. Otherwise a suggested address remains a
+   suggestion until the owner saves it.
+
+Use an HTTP or HTTPS origin without user information, path, query or fragment.
+Prefer HTTPS on a dedicated sharing domain. Private-network-only mode, loopback, private IP addresses and
+local-only hostnames are ineligible. A request Host or forwarded header cannot
+enable sharing. The operator must route the chosen origin to the hub and verify
+its public reachability. No setting opens a listener.
+
+The web distribution must include `public-share/index.html` and its independent
+`share-assets/` graph. Without the viewer or a valid public address, public
+reads and new links are unavailable. On a dedicated sharing host, only the
+viewer, its assets, favicons and the exact read API are served. Other paths
+return 404. On the hub's own origin, those sharing paths use the same anonymous
+handler while other requests keep the application's normal access checks.
+Assistant sharing also requires `sharing.assistant`, which defaults to false.
 
 ### Independent HTTP ingress
 
@@ -80,27 +96,27 @@ budget. The acknowledgement and proof are never returned to readers. This
 restores IP isolation, not a guarantee against distributed load; all resource and
 per-token bounds remain in force.
 
-Run it under a separate user service for persistence. Stop that service to close
-only the sharing port; it never signals or changes the upstream hub. Removing the
-sharing origin also requires the hub's normal configuration lifecycle. Use the
-same origin again for existing links: their origin cannot be reconstructed or
-retargeted from tokenless metadata. Check anonymous HTTP behavior at the configured
-origin; local browser checks do not prove external-network reachability.
+Run it under a separate user service for persistence. Stopping that service
+closes only the sharing port. A change to the configured origin requires the
+hub's normal configuration lifecycle. A saved site change takes effect online.
+Changing hosts does not revoke tokens. Distribute a fresh copy of the URL
+after an address change and revoke the publication to invalidate all copies.
 
-HTTP preview responses include `requires_insecure_transport_ack:true` and a
-localized `transport_warning`: the bearer link and selected content cross the
-network without encryption and may be obtained by a network observer. Creation
-and widening require `acknowledgement.insecure_transport:true` on HTTP, in addition
-to sensitivity confirmation. HTTPS previews return false and no transport warning.
+HTTP sends the bearer link and selected content in clear text. Catalogs and
+previews expose `requires_insecure_transport_ack` and a localized warning on
+HTTP. Creating or widening a share over HTTP always requires
+`acknowledgement.insecure_transport` set to true.
 
 All sharing responses, errors included, use no-store, nosniff, no-referrer,
 noindex/noarchive, a strict self-only script/style/connect CSP, no workers, no
-framing, no form submission, and same-origin resource policy. The sharing relay
-has a positive response-header allowlist: managers cannot set cookies, redirect,
-challenge for login, or supply arbitrary response headers. Public pages and APIs
-never inherit app cookies, bearer credentials, manager selectors, or operation
-receipts. Deployment proxy/access logs must mask both capability-bearing paths;
-application logs mask them too and suppress sharing panic payloads.
+framing, no form submission, and same-origin resource policy. The CSP includes
+`frame-ancestors 'none'`. The sharing relay allowlists response headers and
+strips app cookies, bearer credentials, manager selectors and operation receipts
+before forwarding public reads. The manager cannot set cookies or redirect the
+viewer. The token in a link can persist in browser history and reverse proxy
+logs even with `Referrer-Policy: no-referrer`. Use a dedicated domain to isolate
+sharing traffic and mask both capability-bearing paths in proxy and access logs.
+Application logs mask them and suppress sharing panic payloads.
 
 ## Trusted ownership
 
@@ -130,9 +146,23 @@ not revoke the subject's publications or the other credentials.
 
 On a hub with exactly one owner, that owner can claim any eligible unassigned
 non-Assistant session, including one started outside their devices. This grants
-access to the session's shareable history. An enrolled device must preview the
-content and explicitly confirm the claim. A pending delegation still requires
-its candidate's confirmation. Claiming a session does not publish it.
+access to the session's shareable history. An enrolled device can inspect the
+claim with `GET /api/v1/sessions/{mid}/{sid}/ownership-claim`. Only an explicit
+POST to the same path with `confirmed` set to true can claim it. The device can
+send the inspection ID and version together, or request fresh verification
+at confirmation without a preview. Both paths check the current source and
+ownership. Confirming a claim publishes no content. A
+delegated candidate can only confirm their own claim. Viewing a catalog never
+enrolls the first device, claims a session or publishes content.
+
+Assistant uses a separate manager binding. The hub checks its issuer, manager,
+owner subject and binding revision on each read. Unbinding cuts off existing
+links even if the same owner binds again later. Every published user turn needs
+a matching receipt for the owner's text from their enrolled device. A turn
+without that receipt is omitted. Only its associated final reply is eligible.
+Background summaries, inspection output, tool traces, Guest conversations and
+meeting sources are excluded. The manager checks all segments of a logical
+conversation, including historical segments, and refuses deleted conversations.
 
 An administrator can pair a new device and enroll it under an existing subject.
 That device can manage the same Assistant shares as the subject's other enrolled
@@ -210,6 +240,9 @@ Supported complete sources:
 - Codex append-only `event_msg`/`item_completed` rollout records with explicit
   task-start/task-complete boundaries. Duplicate `response_item` model context
   is never published.
+- Antigravity CLI conversations with a complete transcript, a listed session
+  and matching node state. A pane binds to its conversation UUID. Switching
+  the pane to another conversation prevents further projection from that source.
 
 Runtime Item-only streams without a complete native source/checkpoint are denied
 as `source_unsupported`; this includes runtimes whose current bridge exports only
@@ -248,7 +281,7 @@ Execution = {kind:"text",text}
 
 ShareMetadata = {
   share_id,revision,content_version,selection:{mode,count},
-  include_future,show_tools,created_at,updated_at,expires_at,
+  include_future,show_tools,open_at:"start"|"latest",created_at,updated_at,expires_at,
   status:"active"|"revoked"|"expired",
   publication_status:"frozen"|"live"|"paused",pause_reason:string|null
 }
@@ -259,10 +292,12 @@ One selection unit is a genuine human input or a completed assistant turn's fina
 initially collapsed by clients. Tools-off removes the entire execution field,
 including names, arguments, results and intermediate text. Thinking, attachments,
 images, active cards and runtime identity metadata are structurally excluded.
-Full allowed logical text is normalized and sanitized before display clipping;
-credential assignments, bearer tokens, credential-bearing URLs and complete or
-unterminated private-key blocks are redacted. Unknown prose can still be sensitive:
-preview plus explicit sensitivity acknowledgement remains mandatory.
+The projection normalizes and sanitizes text before clipping it for display.
+It removes internal markers and local paths and masks session references,
+credential assignments, bearer tokens, credential-bearing URLs and private keys.
+Tool output may still contain excerpts from files the Agent read. Review the
+selection before publishing sensitive conversations. The viewer initially
+collapses tool details and accepts a tool call that has no result yet.
 
 Native reply timestamps and trusted submission receipt times are used only to
 interleave displayed conversation content. They never prove provenance or future
@@ -283,39 +318,67 @@ routes also require that the named manager currently owns the machine.
 | Catalog continuation with `snapshot_id`, `cursor`, `limit` | Same sealed complete catalog; all/from resolve against the complete catalog, not loaded pages |
 | `POST /api/v1/sessions/{mid}/{sid}/share-preview` | Exact proposed policy below → `{preview_id,expires_at,policy_version:1,selected_count,omitted_count,messages,next_cursor,requires_insecure_transport_ack,transport_warning}` |
 | `GET /api/v1/sessions/{mid}/{sid}/share-preview/{preview_id}?cursor=&limit=100` | Same bound preview |
-| `POST /api/v1/agent-shares` | Creation below → 201 `{share:ShareMetadata,public_url}`; raw link returned once |
-| `GET /api/v1/agent-shares?machine=&session_id=` | `{shares:ShareMetadata[]}`; tokenless, same subject across devices |
+| `POST /api/v1/agent-shares` | 201 `{share:ShareMetadata,public_url}` |
+| `GET /api/v1/agent-shares?machine=&session_id=` | `{shares:ShareMetadata[]}` for the same owner across enrolled devices |
 | `GET /api/v1/agent-shares/{share_id}` | `{share,can_widen,reason}` |
+| `POST /api/v1/agent-shares/{share_id}/link` | `{}` → `{share,public_url,preserved_previous}` |
 | `GET /api/v1/agent-shares/{share_id}/messages?cursor=&limit=100` | `{revision,content_version,messages,next_cursor}` from sealed content, without reaching the node |
 | `PATCH /api/v1/agent-shares/{share_id}` | Policy change below → `{share}` |
 | `DELETE /api/v1/agent-shares/{share_id}` | `{expected_revision}` → `{share_id,revision,status:"revoked"}` |
 
-A denied catalog contains only `{can_share:false,reason,can_include_future:false,
-messages:[]}`, no content or handles. Capability reasons include `ownership_unbound`,
+Assistant uses `/api/v1/assistant-shares` for the same management operations,
+including `POST /api/v1/assistant-shares/{share_id}/link`. Its catalogs and
+previews live under `/api/v1/assistant-shares/conversations/{mid}/{sid}`.
+Assistant shares always exclude tools.
+
+A denied catalog returns no content or snapshot handles. It may indicate that
+the caller can claim the session. Capability reasons include `ownership_unbound`,
 `not_owner`, `owner_enrollment_required`, `source_unsupported`, `source_incomplete`,
 `source_limit`, `authority_unavailable` and `manager_unsupported`.
 
-Create preview:
+The owner can publish directly from a complete, unexpired catalog snapshot
+or request a preview on demand. The preview request specifies the exact policy.
 
 ```json
 {"operation":"create","snapshot_id":"<opaque>","snapshot_version":"<opaque>","selection":{"mode":"all"},"include_future":false,"show_tools":false,"expires_in_days":3}
 ```
 
-Creation uses that exact policy:
+When using a preview, send its ID, policy version and sensitivity confirmation.
+The preview belongs to the requesting owner and must match the selection,
+session, policy and current authority. A direct creation omits those three
+fields. Both paths require an explicit publish action and the HTTP confirmation
+when applicable.
 
 ```json
 {"client_request_id":"<UUID>","machine":"<opaque>","session_id":"<opaque>","snapshot_id":"<opaque>","snapshot_version":"<opaque>","selection":{"mode":"all"},"include_future":false,"show_tools":false,"expires_in_days":3,"acknowledgement":{"sensitive_content":true,"policy_version":1,"preview_id":"<opaque>","insecure_transport":true}}
 ```
 
-Future and tools default off; lifetime defaults to 3 days. Only 1, 3, 7 and 30 days
-are accepted. Every later expiry is capped at creation plus 30 days. The capability
-is canonical base64url of a 16-byte opaque roster routing handle plus a CSPRNG
-32-byte secret (64 characters, 256 bits of secret entropy). Only SHA-256 of the
-**complete token** is stored, never the raw token or a recoverable token secret.
-An identical committed creation replay returns 409 `creation_already_committed`
-with tokenless metadata; a changed request under the same UUID returns 409
-`idempotency_conflict`. A lost link is recovered by list, revoke and recreate,
-never by token reconstruction or automatic create retries.
+Future messages and tools default off. `open_at` defaults to `start` and can be
+set to `latest` without changing the selection. The lifetime defaults to 3 days.
+Only 1, 3, 7 and 30 days are accepted. Later expiry is capped at creation plus
+30 days. An identical creation replay returns 409 `creation_already_committed`
+with tokenless metadata. Reusing the UUID for a changed request returns 409
+`idempotency_conflict`.
+
+Each capability encodes a 16-byte opaque routing handle and 32 cryptographically
+random bytes as 64 base64url characters. The manager looks up SHA-256 of the
+complete token. It stores the recoverable copy as AES-256-GCM ciphertext in
+`token_sealed`, with key material outside Postgres. HKDF-SHA256 derives separate
+keys for link encryption and pagination signatures. AES-GCM authenticates the
+share ID as additional data. The manager can still decrypt older ciphertext
+without that binding and upgrades it on rewrap. Only the active share's owner
+can receive `public_url` in list or detail
+metadata after the manager verifies the token hash, routing handle and expiry.
+
+The manager migration `20261207174225_agent_share_recoverable_links.sql` keeps
+every existing primary hash. For an active historical hash-only row, the owner
+can POST to its link endpoint to issue one additional token. The manager records
+its unique `secondary_token_hash` and encrypted copy. The original link keeps
+working, and subsequent calls return the same additional link. An unrecoverable
+existing secondary link returns `share_link_unrecoverable` without replacing the
+hash. Revocation clears the recoverable copy and invalidates both links. To
+disable publication, remove the active origin and any fallback. Revoke unwanted
+links before re-enabling the site.
 
 Update preview uses `operation:"update"`, `share_id`, `expected_revision`,
 `expected_content_version`, proposed optional `include_future`, `show_tools`,
@@ -326,8 +389,9 @@ catalog/selection fields; the server uses the sealed selections.
 Safe PATCH narrowing needs only `expected_revision`, optional
 `remove_message_ids` (editor IDs), `show_tools:false`, `include_future:false`, or
 a shorter `expires_at`. It works without the source or current source authority.
-Replacement, tools-on, future-on/reactivation, or expiry extension needs
-`expected_content_version` and an exact matching preview acknowledgement.
+Replacement, enabling tools or future messages, reactivation and expiry extension
+require the expected content version or a matching bound preview. The web editor
+requests a preview for these changes.
 `remove_message_ids` and selection replacement are mutually exclusive.
 Policy changes advance revision; public content changes advance content version.
 Revoked and expired capabilities cannot be revived.
@@ -351,14 +415,28 @@ shares per cycle, rotating by last ingestion time; ordinary cadence is 15 second
 not a latency guarantee under unavailable or slow nodes. It never changes Follow
 state or opens an anonymous terminal subscription.
 
-```http
-GET /api/public/agent-shares/{token}?limit=100&cursor=<opaque>
-```
+The viewer opens `GET /share/{token}`. Both GET and HEAD check the same active
+publication before returning page metadata. A `meta=1` read returns only the
+sanitized title when available. The hub escapes it before inserting it into
+the document. The viewer requests its first window with
+`GET /api/public/agent-shares/{token}?from=default&limit=30`.
 
 ```text
-{revision,content_version,expires_at,publication_status,
- poll_after_seconds:15|30,messages:PublicMessage[],next_cursor:string|null}
+{revision,content_version,created_at,expires_at,publication_status,target_kind,
+ total_messages,open_at,poll_after_seconds:15|30,messages:PublicMessage[],
+ before_cursor:string|null,after_cursor:string|null,has_older,has_newer}
 ```
+
+Use one position parameter per request. `from` accepts `default`, `start` or
+`latest`. `before` and `after` take signed cursors bound to the token hash, share
+ID, revision, content version and position. `around` accepts a public message
+ID from this selection. The manager applies current privacy rules to stored
+Agent and Assistant messages before computing positions and counts, including
+for historical links. A missing or filtered anchor opens the configured first page.
+Opening at the end or paging back can never expand the published selection.
+The viewer preserves the reading position when it prepends older messages.
+Legacy requests without a position or with `cursor` still return `next_cursor`.
+Those stored cursor handles expire after five minutes.
 
 Public reads consume prepared Postgres content only. The token selects one original
 manager routing identity, with no fan-out/default fallback. Manager removal retires
@@ -366,13 +444,13 @@ its handle permanently; machine moves and remove/recreate advance assignment
 identity. Every successful public response carries separate private authority
 metadata in the bus envelope; the hub verifies it against the current authoritative
 roster and removes it. Moving a machine back does not revive old capabilities.
-Unknown/unavailable authority, invalid token, revoked or expired shares return the
-same generic 404 before cursor details. Stale revision/content cursors return 409
-`share_changed`. Cursor handles expire in five minutes, are reused for equivalent
-positions, and have bounded retention.
+Unknown authority, a removed binding, invalid token, revocation and expiry all
+return the same generic 404 before cursor validation. A stale revision or
+content version on a valid link returns 409 `share_changed`.
 
-The viewer uses escaped plain text and a separate emitted dependency graph without
-authenticated bootstrap, PWA, telemetry or credential storage. Requests use
+The independent viewer renders Markdown with GFM, CJK support and local syntax
+highlighting. Raw HTML stays text and images become links. It loads no external
+resources, authenticated application code, workers or telemetry. Requests use
 `credentials:"omit"`, `cache:"no-store"`, rejected redirects, one poll in flight,
 15-second live or 30-second static validation, hidden-tab pause, stale-content
 hiding before resume validation, local-expiry clearing, response fencing and
@@ -416,7 +494,8 @@ fixture, never the production database.
 - API5/function authorization: closed admin/CSRF boundary, ordinary enrolled device
   management only, exact anonymous exemption in direct and center dispatch.
 - API6/sensitive flows: preview bound to policy/actor/incarnation/assignment/revisions,
-  one-time capability, hash-only idempotency, no expiry/revoke revival.
+  owner-only link recovery, preserved historical hashes, scoped cursors, and
+  immediate loss of access after expiry, revocation or unbinding.
 - API8/configuration: independent HTTP or HTTPS origin, HTTP warning/ack, missing
   public build, strict CSP/security headers on success/error/panic, no app fallback.
 - API9/inventory: explicit manager/node capabilities and honest source denials,

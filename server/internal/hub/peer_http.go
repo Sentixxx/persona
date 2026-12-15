@@ -169,6 +169,9 @@ func (h *Hub) setupPeerHTTP(l *peerLink) {
 		BufferPool: &peerCopyBuffers,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme, pr.Out.URL.Host, pr.Out.Host = "http", "peer", "peer"
+			if pr.In.URL.Path == "/api/v1/sharing/site" || exactPublicShare(pr.In) {
+				pr.Out.Host = pr.In.Host
+			}
 			compat.SetHeader(pr.Out.Header, hdrPeerTTL, strconv.Itoa(meshTTLOf(pr.In.Context())-1))
 			pr.Out.Header.Del("X-Forwarded-For")
 		},
@@ -177,6 +180,11 @@ func (h *Hub) setupPeerHTTP(l *peerLink) {
 		ModifyResponse: finishUpgrade,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			if r.Context().Err() != nil {
+				return
+			}
+			if strings.HasPrefix(r.URL.Path, publicSharePrefix) {
+				shareHeaders(w)
+				shareNotFound(w)
 				return
 			}
 			writeCode(w, http.StatusBadGateway, "hub_unreachable", i18n.T(h.requestLang(r), "hub-peer_http.forward_failed", i18n.Args{"err": err.Error()}), nil)
@@ -584,6 +592,11 @@ func finishUpgrade(res *http.Response) error {
 func (h *Hub) forwardToCenter(w http.ResponseWriter, r *http.Request) {
 	c := h.centerID()
 	if h.meshForwardTo(w, r, c) {
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, publicSharePrefix) {
+		shareHeaders(w)
+		shareNotFound(w)
 		return
 	}
 	name := cmp.Or(h.hubNameOf(c), shortID(c))

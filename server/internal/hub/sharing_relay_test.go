@@ -94,6 +94,11 @@ func TestShareTrustedRelayAndAnonymousCenterDispatch(t *testing.T) {
 		if kind == "missing-authority" {
 			res.ShareAuthority = nil
 		}
+		if kind == "unverified-cursor" {
+			res.ShareAuthority = nil
+			res.Status = http.StatusConflict
+			res.Body = []byte(`{"code":"share_changed"}`)
+		}
 		if kind == "unsafe-error" {
 			res.Status = 500
 			res.Body = []byte(`{"code":"upstream","error":"` + token + `"}`)
@@ -182,6 +187,13 @@ func TestShareTrustedRelayAndAnonymousCenterDispatch(t *testing.T) {
 	w = request("GET", "http://share.example.test:18661/api/public/agent-shares/"+token, "", false)
 	if w.Code != 404 {
 		t.Fatal("public response without private authority accepted")
+	}
+	mu.Lock()
+	mode = "unverified-cursor"
+	mu.Unlock()
+	w = request("GET", "http://share.example.test:18661/api/public/agent-shares/"+token+"?before=stale", "", false)
+	if w.Code != http.StatusNotFound || strings.Contains(w.Body.String(), "share_changed") {
+		t.Fatal("unverified cursor response disclosed a publication")
 	}
 	mu.Lock()
 	mode = "unsafe-error"

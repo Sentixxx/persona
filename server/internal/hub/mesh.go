@@ -255,6 +255,9 @@ func (h *Hub) buildRecord() *hubRecord {
 		rec.Center, rec.Term = ms.group.Center, ms.group.Term
 	}
 	ms.mu.Unlock()
+	if h.isCenter() {
+		rec.SharingOrigin, _, rec.SharingDedicated = h.sharingOriginTarget()
+	}
 	rec.Machines = h.recordEntries() // how the manager reaches each (devices_link.go)
 	return rec
 }

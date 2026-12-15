@@ -31,6 +31,7 @@ func (managerOfflineError) Is(target error) bool { return target == apierr.ErrOf
 
 // devicesState is the hub's side of the manager's machines.
 type devicesState struct {
+	configSend      sync.Mutex
 	transportOwners map[string]string // manager-owned transport aliases, no session mapping
 	mu              sync.Mutex
 	// entries are hub.json's machines and those the admin page added since (handed to the manager).

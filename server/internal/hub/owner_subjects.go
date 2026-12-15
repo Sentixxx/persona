@@ -524,6 +524,7 @@ func (h *Hub) adminOwnerRoutes(mux *http.ServeMux) {
 			fail(w, err)
 			return
 		}
+		h.dropSharingSite(h.shareSite.value.Load())
 		w.WriteHeader(201)
 		writeJSON(w, out)
 	}))

@@ -351,10 +351,14 @@ func (d *Devices) currentShareAuthority(machine string) (devicewire.ShareAuthori
 	a, ok := d.cfg.ShareAuthorities[machine]
 	return a, ok && a.Issuer != "" && a.Generation != ""
 }
-func (d *Devices) sharingOrigin() (string, []byte) {
+func (d *Devices) sharingOrigin(ctx context.Context) (string, []byte) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.cfg.SharePublicOrigin, append([]byte(nil), d.cfg.ShareRoutingHandle...)
+	origin := d.cfg.SharePublicOrigin
+	if caller := devicewire.CallerOf(ctx); origin != "" && caller.Kind == "device" && caller.ShareOrigin != nil {
+		origin = *caller.ShareOrigin
+	}
+	return origin, append([]byte(nil), d.cfg.ShareRoutingHandle...)
 }
 
 func (d *Devices) shareSecretBox() *secretkey.Box {
@@ -380,11 +384,11 @@ func (d *Devices) mintShareToken(handle []byte) (string, error) {
 // recoverShareURL decrypts the owner's stored capability token for an active,
 // unexpired share and reconstructs the public URL. Revoked, expired, legacy
 // hash-only, or unverified rows return "".
-func (d *Devices) recoverShareURL(row db.ShareRow, meta shareMetadata) string {
+func (d *Devices) recoverShareURL(ctx context.Context, row db.ShareRow, meta shareMetadata) string {
 	if row.ID != meta.ID || !row.Expires.After(time.Now()) || meta.Status != "active" || !meta.Expires.After(time.Now()) || !row.Active || row.TokenSealed == "" {
 		return ""
 	}
-	origin, handle := d.sharingOrigin()
+	origin, handle := d.sharingOrigin(ctx)
 	if origin == "" || len(handle) != 16 {
 		return ""
 	}
@@ -403,7 +407,7 @@ func (d *Devices) recoverShareURL(row db.ShareRow, meta shareMetadata) string {
 	return origin + "/share/" + token
 }
 
-func (d *Devices) withOwnerURL(row db.ShareRow, meta shareMetadata, saved devicewire.ShareAuthority) shareMetadata {
+func (d *Devices) withOwnerURL(ctx context.Context, row db.ShareRow, meta shareMetadata, saved devicewire.ShareAuthority) shareMetadata {
 	if row.TargetKind == db.ShareTargetAgent {
 		authority, ok := d.currentShareAuthority(row.Machine)
 		if !ok || authority != saved || authority.Issuer != row.Issuer || d.isAssistantSession(row.Machine, row.Session) || d.isDerivedMachine(row.Machine) {
@@ -411,7 +415,7 @@ func (d *Devices) withOwnerURL(row db.ShareRow, meta shareMetadata, saved device
 			return meta
 		}
 	}
-	meta.PublicURL = d.recoverShareURL(row, meta)
+	meta.PublicURL = d.recoverShareURL(ctx, row, meta)
 	return meta
 }
 func (d *Devices) isDerivedMachine(machine string) bool {
@@ -1616,7 +1620,7 @@ func (d *Devices) preparePreview(ctx context.Context, t *db.ShareTx, p sharePoli
 	if _, err = d.requireAuthority(ctx, snap.Owner); err != nil {
 		return sharePreview{}, err
 	}
-	origin, handle := d.sharingOrigin()
+	origin, handle := d.sharingOrigin(ctx)
 	if origin == "" || len(handle) != 16 {
 		return sharePreview{}, shareFail("public_origin_unavailable")
 	}
@@ -1630,7 +1634,7 @@ func (d *Devices) preparePreview(ctx context.Context, t *db.ShareTx, p sharePoli
 // acknowledgement. Plain HTTP origins still enforce insecure_transport=true,
 // and older clients that send preview_id keep their preview validation intact.
 func (d *Devices) resolveShareForSave(ctx context.Context, t *db.ShareTx, ack shareAck, p sharePolicy, machine, session string) (sharePreview, error) {
-	origin, handle := d.sharingOrigin()
+	origin, handle := d.sharingOrigin(ctx)
 	if origin == "" || len(handle) != 16 {
 		return sharePreview{}, shareFail("public_origin_unavailable")
 	}

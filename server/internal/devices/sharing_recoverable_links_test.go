@@ -22,6 +22,43 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
+func TestShareRecoveryUsesAdmittedOriginDespiteStaleConfig(t *testing.T) {
+	devices := New(Options{})
+	devices.cfg.SharePublicOrigin = "https://saved.example.test"
+	devices.cfg.ShareRoutingHandle = make([]byte, 16)
+	token, err := devices.mintShareToken(devices.cfg.ShareRoutingHandle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := shareMetadata{ID: "first", Status: "active", Expires: time.Now().Add(time.Hour)}
+	row := db.ShareRow{ID: meta.ID, Active: true, Hash: shareHash([]byte(token)), Expires: meta.Expires}
+	for _, legacy := range []bool{true, false} {
+		if legacy {
+			row.TokenSealed, err = devices.shareSecretBox().Seal(token)
+		} else {
+			row.TokenSealed, err = devices.sealShareToken(row.ID, token)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, origin := range []string{"", "https://app.example.test"} {
+			ctx := devicewire.WithCaller(t.Context(), devicewire.Caller{Kind: "device", ShareOrigin: &origin})
+			want := ""
+			if origin != "" {
+				want = origin + "/share/" + token
+			}
+			if devices.recoverShareURL(ctx, row, meta) != want {
+				t.Fatalf("ignored admitted origin %q, legacy=%v", origin, legacy)
+			}
+			other := row
+			other.Hash = shareHash([]byte("other"))
+			if devices.recoverShareURL(ctx, other, meta) != "" {
+				t.Fatal("recovered an unverified token")
+			}
+		}
+	}
+}
+
 func TestShareEncryptedStorageAndOwnerOnlyRecovery(t *testing.T) {
 	ctx := context.Background()
 	dsn := os.Getenv(dbtest.Env)

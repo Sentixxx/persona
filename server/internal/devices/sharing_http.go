@@ -18,7 +18,6 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // Sharing handlers consume only caller context installed by the authenticated
@@ -89,7 +88,7 @@ func (d *Devices) shareRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/v1/admin/shares/{share_id}", wrap(d.shareAdminRevoke))
 }
 func (d *Devices) shareTransportInfo(r *http.Request) (bool, any) {
-	origin, _ := d.sharingOrigin()
+	origin, _ := d.sharingOrigin(r.Context())
 	if strings.HasPrefix(origin, "http://") {
 		return true, i18n.T(i18n.FromRequest(r).Or(i18n.En), "sharing.insecure_transport_warning")
 	}
@@ -419,7 +418,7 @@ func (d *Devices) shareCreate(w http.ResponseWriter, r *http.Request) error {
 		if active >= 20 || retained >= 1000 {
 			return shareFail("share_limit")
 		}
-		origin, handle := d.sharingOrigin()
+		origin, handle := d.sharingOrigin(r.Context())
 		if origin == "" || len(handle) != 16 {
 			return shareFail("public_origin_unavailable")
 		}
@@ -537,7 +536,7 @@ func (d *Devices) shareList(w http.ResponseWriter, r *http.Request) error {
 				s.Meta.Publication = "frozen"
 			}
 			s.Meta.OpenAt = normalizeShareOpenAt(s.Meta.OpenAt)
-			items = append(items, d.withOwnerURL(row, s.Meta, s.Authority))
+			items = append(items, d.withOwnerURL(r.Context(), row, s.Meta, s.Authority))
 		}
 		return nil
 	})
@@ -569,7 +568,7 @@ func (d *Devices) shareGet(w http.ResponseWriter, r *http.Request) error {
 		}
 		insecure, transportWarning := d.shareTransportInfo(r)
 		body = map[string]any{
-			"share":                           d.withOwnerURL(row, s.Meta, s.Authority),
+			"share":                           d.withOwnerURL(r.Context(), row, s.Meta, s.Authority),
 			"can_widen":                       canWiden,
 			"reason":                          reason,
 			"requires_insecure_transport_ack": insecure,
@@ -801,7 +800,7 @@ func (d *Devices) sharePatch(w http.ResponseWriter, r *http.Request) error {
 		if widening {
 			shareReport(w, s.Authority)
 		}
-		body = map[string]any{"share": d.withOwnerURL(row, s.Meta, s.Authority)}
+		body = map[string]any{"share": d.withOwnerURL(r.Context(), row, s.Meta, s.Authority)}
 		return nil
 	})
 	if err != nil {
@@ -829,7 +828,7 @@ func (d *Devices) shareIssueLink(w http.ResponseWriter, r *http.Request) error {
 		if _, err = d.requireAuthority(r.Context(), s.Owner); err != nil {
 			return err
 		}
-		if existingURL := d.recoverShareURL(row, s.Meta); existingURL != "" {
+		if existingURL := d.recoverShareURL(r.Context(), row, s.Meta); existingURL != "" {
 			metaOut := s.Meta
 			metaOut.PublicURL = existingURL
 			body = map[string]any{"share": metaOut, "public_url": existingURL, "preserved_previous": row.SecondaryHash != ""}
@@ -839,7 +838,7 @@ func (d *Devices) shareIssueLink(w http.ResponseWriter, r *http.Request) error {
 		if row.SecondaryHash != "" {
 			return shareFail("share_link_unrecoverable")
 		}
-		origin, handle := d.sharingOrigin()
+		origin, handle := d.sharingOrigin(r.Context())
 		if origin == "" || len(handle) != 16 {
 			return shareFail("public_origin_unavailable")
 		}
@@ -905,7 +904,7 @@ func (d *Devices) shareRevoke(w http.ResponseWriter, r *http.Request) error {
 func (d *Devices) shareReadPublic(w http.ResponseWriter, r *http.Request) error {
 	token := r.PathValue("token")
 	raw, err := base64.RawURLEncoding.DecodeString(token)
-	origin, handle := d.sharingOrigin()
+	origin, handle := d.sharingOrigin(r.Context())
 	if origin == "" || err != nil || len(raw) != 48 || base64.RawURLEncoding.EncodeToString(raw) != token || string(raw[:16]) != string(handle) {
 		return shareMissing()
 	}
@@ -942,22 +941,9 @@ func (d *Devices) shareReadPublic(w http.ResponseWriter, r *http.Request) error 
 		if d.isAssistantSession(s.Owner.Machine, s.Owner.SessionID) {
 			return shareMissing()
 		}
-		title, _, _, _ := sharePublicMetadata(s)
-		if r.URL.Query().Get("meta") == "1" {
-			body = publicShareMetaResponse{Title: title}
-			shareReport(w, s.Authority)
-			return nil
-		}
-		projection := devicewire.ShareProjection{Messages: s.Messages}
-		transcript.FilterShareProjection(&projection)
-		s.Messages = projection.Messages
-		res, err := d.publishedPage(t, r, tokenHash, s, s.Meta.Tools)
-		if err != nil {
-			return err
-		}
-		body = buildPublicShareResponse(s, res, len(s.Messages))
 		shareReport(w, s.Authority)
-		return nil
+		body, err = d.publishedResponse(t, r, tokenHash, s)
+		return err
 	})
 	if err != nil {
 		return err
@@ -1316,7 +1302,7 @@ func (d *Devices) shareAdminInventory(w http.ResponseWriter, r *http.Request) er
 		return err
 	}
 	var candidates []db.SessionShareClaimCandidate
-	if origin, _ := d.sharingOrigin(); origin != "" {
+	if origin, _ := d.sharingOrigin(r.Context()); origin != "" {
 		candidates, err = d.shareDB().AdminSessionClaimCandidates(r.Context(), c.Issuer, machineFilter)
 		if err != nil {
 			return err

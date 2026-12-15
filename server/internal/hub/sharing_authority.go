@@ -44,7 +44,7 @@ func (h *Hub) assistantReceiptAuthority(ctx context.Context, manager string, cal
 	store, ok := h.store.(interface {
 		AssistantReceiptAuthority(context.Context, string, devicewire.Caller) (*devicewire.AssistantShareAuthority, error)
 	})
-	if !ok || h.isMember() || h.sharingOrigin() == "" || !h.cfg.Sharing.Assistant || caller.Issuer != h.hubID() {
+	if !ok || h.isMember() || h.sharingOrigin() == "" || h.cfg.Sharing == nil || !h.cfg.Sharing.Assistant || caller.Issuer != h.hubID() {
 		return nil
 	}
 	auth, err := store.AssistantReceiptAuthority(ctx, manager, caller)
@@ -56,7 +56,7 @@ func (h *Hub) assistantReceiptAuthority(ctx context.Context, manager string, cal
 
 func (h *Hub) verifyAssistantBinding(ctx context.Context, conn *busConn, auth devicewire.AssistantShareAuthority) (bool, error) {
 	store := h.managerOwnerStore()
-	if store == nil || h.isMember() || h.sharingOrigin() == "" || !h.cfg.Sharing.Assistant ||
+	if store == nil || h.isMember() || h.sharingOrigin() == "" || h.cfg.Sharing == nil || !h.cfg.Sharing.Assistant ||
 		conn == nil || conn.ident.ID != string(auth.Manager) || string(auth.Issuer) != h.hubID() || auth.BindingRevision < 1 {
 		return false, nil
 	}

@@ -701,7 +701,7 @@ func (d *Devices) prepareAssistantPreview(ctx context.Context, t *db.ShareTx, p 
 		if err := t.Object(p.SnapshotID, "snapshot", actor, &checkSnap); err == nil && checkSnap.TargetKind == db.ShareTargetAssistant &&
 			checkSnap.Authority == auth && checkSnap.Version == p.SnapshotVersion && checkSnap.Machine == machine && checkSnap.Session == session &&
 			ownerMatches(devicewire.CallerOf(ctx), checkSnap.Owner) && (checkSnap.EmptyAfterFilter || len(checkSnap.Messages) == 0) {
-			origin, handle := d.sharingOrigin()
+			origin, handle := d.sharingOrigin(ctx)
 			insecure := origin != "" && len(handle) == 16 && strings.HasPrefix(origin, "http://")
 			return assistantSharePreview{
 				TargetKind: db.ShareTargetAssistant,
@@ -763,7 +763,7 @@ func (d *Devices) prepareAssistantPreview(ctx context.Context, t *db.ShareTx, p 
 		}
 		messages = append([]devicewire.ShareProjectionMessage(nil), sealed.Messages...)
 	}
-	origin, handle := d.sharingOrigin()
+	origin, handle := d.sharingOrigin(ctx)
 	if origin == "" || len(handle) != 16 {
 		return assistantSharePreview{}, false, shareFail("public_origin_unavailable")
 	}
@@ -907,7 +907,7 @@ func (d *Devices) assistantSharePreviewRead(w http.ResponseWriter, r *http.Reque
 // enforce insecure_transport=true, and older clients that send preview_id
 // keep their preview validation intact.
 func (d *Devices) resolveAssistantShareForSave(ctx context.Context, t *db.ShareTx, ack shareAck, p sharePolicy, machine, session string) (assistantSharePreview, error) {
-	origin, handle := d.sharingOrigin()
+	origin, handle := d.sharingOrigin(ctx)
 	if origin == "" || len(handle) != 16 {
 		return assistantSharePreview{}, shareFail("public_origin_unavailable")
 	}
@@ -1050,7 +1050,7 @@ func (d *Devices) assistantShareCreate(w http.ResponseWriter, r *http.Request) e
 		if active >= 20 || retained >= 1000 {
 			return shareFail("share_limit")
 		}
-		origin, handle := d.sharingOrigin()
+		origin, handle := d.sharingOrigin(r.Context())
 		if origin == "" || len(handle) != 16 {
 			return shareFail("public_origin_unavailable")
 		}
@@ -1181,7 +1181,7 @@ func (d *Devices) assistantShareList(w http.ResponseWriter, r *http.Request) err
 				s.Meta.Publication = "frozen"
 			}
 			s.Meta.OpenAt = normalizeShareOpenAt(s.Meta.OpenAt)
-			items = append(items, d.withOwnerURL(row, s.Meta, s.Authority))
+			items = append(items, d.withOwnerURL(r.Context(), row, s.Meta, s.Authority))
 		}
 		return nil
 	})
@@ -1211,7 +1211,7 @@ func (d *Devices) assistantShareGet(w http.ResponseWriter, r *http.Request) erro
 		}
 		insecure, transportWarning := d.shareTransportInfo(r)
 		body = map[string]any{
-			"share":                           d.withOwnerURL(row, s.Meta, s.Authority),
+			"share":                           d.withOwnerURL(r.Context(), row, s.Meta, s.Authority),
 			"can_widen":                       canWiden,
 			"reason":                          reason,
 			"requires_insecure_transport_ack": insecure,
@@ -1449,7 +1449,7 @@ func (d *Devices) assistantSharePatch(w http.ResponseWriter, r *http.Request) er
 		if widening {
 			shareReportAssistant(w, widenAuth)
 		}
-		body = map[string]any{"share": d.withOwnerURL(row, s.Meta, s.Authority)}
+		body = map[string]any{"share": d.withOwnerURL(r.Context(), row, s.Meta, s.Authority)}
 		return nil
 	})
 	if err != nil {
@@ -1473,7 +1473,7 @@ func (d *Devices) assistantShareIssueLink(w http.ResponseWriter, r *http.Request
 			return shareMissing()
 		}
 		auth := *s.AssistantAuthority
-		if existingURL := d.recoverShareURL(row, s.Meta); existingURL != "" {
+		if existingURL := d.recoverShareURL(r.Context(), row, s.Meta); existingURL != "" {
 			metaOut := s.Meta
 			metaOut.PublicURL = existingURL
 			body = map[string]any{"share": metaOut, "public_url": existingURL, "preserved_previous": row.SecondaryHash != ""}
@@ -1483,7 +1483,7 @@ func (d *Devices) assistantShareIssueLink(w http.ResponseWriter, r *http.Request
 		if row.SecondaryHash != "" {
 			return shareFail("share_link_unrecoverable")
 		}
-		origin, handle := d.sharingOrigin()
+		origin, handle := d.sharingOrigin(r.Context())
 		if origin == "" || len(handle) != 16 {
 			return shareFail("public_origin_unavailable")
 		}

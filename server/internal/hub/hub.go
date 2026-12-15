@@ -52,11 +52,12 @@ type Hub struct {
 	// tests: replaces os.Hostname
 	hostname func() (string, error)
 
-	cfg      *Config
-	version  string
-	build    update.Build    // channel, build number, where updates come from (docs/operations/hub-update.md)
-	upd      *updater        // updating itself to the publisher's release (selfupdate.go)
-	recovery recoveryService // read-only whole-install Recovery inventory (recovery_routes.go)
+	cfg       *Config
+	shareSite sharingSiteState
+	version   string
+	build     update.Build    // channel, build number, where updates come from (docs/operations/hub-update.md)
+	upd       *updater        // updating itself to the publisher's release (selfupdate.go)
+	recovery  recoveryService // read-only whole-install Recovery inventory (recovery_routes.go)
 	// quiesce and assistantProc pause the hub's own writers for a Web
 	// development snapshot (quiesce.go).
 	quiesce       writeQuiescer
@@ -390,6 +391,7 @@ func runHub(ctx context.Context, b update.Build, cfg *Config, budget *shutdownBu
 	// The machines are the manager's to connect (devices_link.go); until it reports them they show as before a
 	// restart (what it handed over), before the assistant's process starts and takes that hand-over.
 	h.loadMachineTrust(ctx) // before the manager connects them and the assistant asks (machine_trust.go)
+	h.loadSharingSite(ctx)  // in the manager's first hand-over (sharing_site.go)
 	h.startDevices(ctx)
 	go h.machineTrustLoop(ctx)
 	h.initMesh(ctx) // before the manager connects: a member leaves its computers to the center (mesh_group.go)

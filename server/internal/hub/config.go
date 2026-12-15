@@ -157,6 +157,7 @@ func (p AssistantProfile) ServiceBound() bool {
 }
 
 type SharingConfig struct {
+	UsePublicURL bool   `json:"use_public_url,omitempty"`
 	Assistant    bool   `json:"assistant,omitempty"`
 	PublicOrigin string `json:"public_origin,omitempty"`
 	// IngressKey authenticates only loopback sharing-ingress peer IPs, never content or management access.

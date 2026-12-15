@@ -216,6 +216,20 @@ func (d *DB) IsSoleOwnerSubject(ctx context.Context, issuer, subject string) (bo
 	return len(owners) == 1 && owners[0] == subject, nil
 }
 
+func (d *DB) SharingSiteOwnerCurrent(ctx context.Context, issuer, subject, credential string, revision int64) (bool, error) {
+	var role, kind string
+	err := d.pool.QueryRow(ctx, `SELECT t.role, t.kind
+		FROM device_tokens t JOIN owner_bindings b ON b.credential_id=t.id
+		WHERE t.id=$1 AND t.revoked_at IS NULL AND b.retired_at IS NULL
+		  AND b.issuer=$2 AND b.subject::text=$3 AND b.revision=$4
+		  AND NOT EXISTS (SELECT 1 FROM owner_subjects other WHERE other.issuer=b.issuer AND other.subject<>b.subject)`,
+		credential, issuer, subject, revision).Scan(&role, &kind)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && OrdinaryOwnerCredential(role, kind), err
+}
+
 // AdmitOwnerWithSingleOwnerFence bypasses the authentication cache like
 // AdmitOwner and, when issuer currently has exactly one owner_subjects row,
 // also holds a SHARE lock on owner_subjects for the lifetime of release.

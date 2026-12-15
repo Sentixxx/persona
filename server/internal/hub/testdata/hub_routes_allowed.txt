@@ -303,3 +303,5 @@ POST /api/v1/auth/browser-login/poll
 POST /api/v1/auth/browser-login/confirm
 POST /api/v1/auth/browser-login/approve
 GET /api/v1/auth/extension-loopback/{token} # same-machine loopback OAuth callback boundary, relays to manager
+GET /api/v1/sharing/site # the public address routed by the hub (sharing_site.go)
+PUT /api/v1/sharing/site # the public address routed by the hub (sharing_site.go)

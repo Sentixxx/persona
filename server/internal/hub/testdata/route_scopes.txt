@@ -532,6 +532,7 @@ agents.read          GET /api/v1/sessions/{mid}/{sid}/screen
 -                    GET /api/v1/sessions/{mid}/{sid}/skills
 -                    GET /api/v1/settings/account-language
 -                    GET /api/v1/settings/web-fonts
+-                    GET /api/v1/sharing/site
 -                    GET /api/v1/skills
 -                    GET /api/v1/subscriptions
 -                    GET /api/v1/subscriptions/-/graph
@@ -1180,6 +1181,7 @@ agents.control       PUT /api/v1/sessions/tree/config
 agents.control       PUT /api/v1/sessions/tree/settings
 -                    PUT /api/v1/settings/account-language
 -                    PUT /api/v1/settings/web-fonts
+-                    PUT /api/v1/sharing/site
 -                    PUT /api/v1/subscriptions/{id}
 todos.write          PUT /api/v1/tasks/{id}/agents/{mid}/{sid}
 todos.write          PUT /api/v1/tasks/{id}/external-run

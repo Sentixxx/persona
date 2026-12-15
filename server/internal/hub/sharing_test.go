@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -29,8 +32,8 @@ func TestShareOriginAndIndependentDispatcher(t *testing.T) {
 		t.Fatal("same host different port rejected")
 	}
 	cfg.PublicURL = cfg.Sharing.PublicOrigin
-	if h.sharingOrigin() != "" {
-		t.Fatal("same origin allowed")
+	if got, src, dedicated := h.sharingOriginTarget(); got != cfg.PublicURL || src != "config" || dedicated {
+		t.Fatal("explicit app origin must isolate only share routes")
 	}
 	cfg.PublicURL = "http://share.example.test:18660"
 	called := 0
@@ -348,5 +351,184 @@ func TestInjectSharePageMeta(t *testing.T) {
 		!strings.Contains(fallback, `<meta property="og:title" content="Shared conversation" />`) ||
 		!strings.Contains(fallback, `<meta name="twitter:title" content="Shared conversation" />`) {
 		t.Fatalf("unexpected fallback metadata: %s", fallback)
+	}
+}
+
+func TestShareDefaultSameOriginAndZeroCostProtections(t *testing.T) {
+	dir := t.TempDir()
+	assetsDir := filepath.Join(dir, "web", "public-share", "share-assets")
+	if err := os.MkdirAll(assetsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "web", "public-share", "index.html"), []byte("<!doctype html><title>Persona</title>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(assetsDir, "viewer.js"), []byte("console.log('isolated');"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &Config{PublicURL: "https://app.example.test", dir: dir}
+	h := &Hub{cfg: cfg}
+	if h.sharingOrigin() != "" {
+		t.Fatal("fresh hub enabled public sharing")
+	}
+	blocked := httptest.NewRecorder()
+	h.sharingDispatcher(http.NotFoundHandler()).ServeHTTP(blocked, httptest.NewRequest("GET", cfg.PublicURL+"/share-assets/viewer.js", nil))
+	if blocked.Code != 404 {
+		t.Fatalf("disabled sharing asset: %d", blocked.Code)
+	}
+	cfg.Sharing = &SharingConfig{UsePublicURL: true}
+	if got, src, dedicated := h.sharingOriginTarget(); got != "https://app.example.test" || src != "default" || dedicated {
+		t.Fatalf("default sharing target = (%q, %q, %v), want (https://app.example.test, default, false)", got, src, dedicated)
+	}
+
+	called := 0
+	handler := h.sharingDispatcher(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { called++; w.WriteHeader(http.StatusNoContent) }))
+
+	// Non-share app paths keep serving the authenticated app on the hub's own origin.
+	for _, p := range []string{"/", "/admin", "/api/v1/health", "/sw.js", "/manifest.webmanifest"} {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://app.example.test"+p, nil))
+		if w.Code != http.StatusNoContent {
+			t.Fatalf("same-origin app path %s = %d, want 204 pass-through", p, w.Code)
+		}
+	}
+	if called != 5 {
+		t.Fatalf("app handler called %d times, want 5", called)
+	}
+
+	// Share assets and favicons are served on the hub's own origin with strict CSP, noindex, no-store, and no cookies.
+	for _, tc := range []struct {
+		path string
+		ct   string
+	}{
+		{"/share-assets/viewer.js", "text/javascript"},
+		{"/favicon.ico", "image/x-icon"},
+		{"/favicon-light.png", "image/png"},
+		{"/favicon-dark.png", "image/png"},
+	} {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://app.example.test"+tc.path, nil))
+		if w.Code != http.StatusOK || !strings.Contains(w.Header().Get("Content-Type"), tc.ct) {
+			t.Fatalf("same-origin %s = %d %q", tc.path, w.Code, w.Header().Get("Content-Type"))
+		}
+		if !strings.Contains(w.Header().Get("Content-Security-Policy"), "script-src 'self'") || !strings.Contains(w.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") || w.Header().Get("X-Content-Type-Options") != "nosniff" ||
+			!strings.Contains(w.Header().Get("X-Robots-Tag"), "noindex") ||
+			w.Header().Get("Referrer-Policy") != "no-referrer" ||
+			w.Header().Get("Cache-Control") != "no-store" ||
+			w.Header().Get("X-Frame-Options") != "DENY" ||
+			w.Header().Get("Set-Cookie") != "" {
+			t.Fatalf("missing zero-cost protections on %s: %v", tc.path, w.Header())
+		}
+	}
+
+	// Invalid share paths never fall through to the app shell.
+	for _, p := range []string{"/share", "/share/invalid", "/share-assets/missing.js", "/public-share/index.html", "/api/public/agent-shares/invalid"} {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://app.example.test"+p, nil))
+		if w.Code != http.StatusNotFound || called != 5 {
+			t.Fatalf("invalid share path %s = %d (app called=%d), want 404 without fall-through", p, w.Code, called)
+		}
+		if !strings.Contains(w.Header().Get("Content-Security-Policy"), "default-src 'none'") ||
+			!strings.Contains(w.Header().Get("X-Robots-Tag"), "noindex") {
+			t.Fatalf("missing security headers on 404 %s: %v", p, w.Header())
+		}
+	}
+
+	// Private-only addresses and private_network_only mode never produce a default sharing origin.
+	for _, raw := range []string{
+		"",
+		"http://127.0.0.1:18660",
+		"http://localhost:18660", "https://127.1", "http://0177.0.0.1", "http://0x7f.0.0.1",
+		"http://" + netip.AddrFrom4([4]byte{192, 168, 1, 10}).String() + ":18660",
+		"http://" + netip.AddrFrom4([4]byte{10, 0, 0, 5}).String() + ":18660",
+		"http://" + netip.AddrFrom4([4]byte{172, 16, 4, 2}).String() + ":18660",
+		"http://" + netip.AddrFrom4([4]byte{100, 64, 1, 2}).String() + ":18660",
+		"http://[::1]:18660",
+		"http://[fd00::1]:18660",
+		"http://my-mac:18660",
+		"https://my-mac.local",
+		"https://hub.internal",
+		"https://router.home.arpa",
+	} {
+		ph := &Hub{cfg: &Config{PublicURL: raw, dir: dir, Sharing: &SharingConfig{UsePublicURL: true}}}
+		if got := ph.defaultSharingOrigin(); got != "" {
+			t.Fatalf("defaultSharingOrigin(%q) = %q, want empty", raw, got)
+		}
+		if got := ph.sharingOrigin(); got != "" {
+			t.Fatalf("sharingOrigin(%q) = %q, want empty", raw, got)
+		}
+	}
+	privateMode := &Hub{cfg: &Config{PublicURL: "https://app.example.test", dir: dir, Security: SecurityConfig{PrivateNetworkOnly: true}}}
+	if got := privateMode.defaultSharingOrigin(); got != "" {
+		t.Fatalf("PrivateNetworkOnly defaultSharingOrigin = %q, want empty", got)
+	}
+	if got := privateMode.sharingOrigin(); got != "" {
+		t.Fatalf("PrivateNetworkOnly sharingOrigin = %q, want empty", got)
+	}
+}
+func TestShareOriginNormalizesUppercaseDefaultPort(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{raw: "https://Share.Example.Test:443", want: "https://share.example.test"},
+		{raw: "http://Share.Example.Test:80", want: "http://share.example.test"},
+		{raw: "https://[2001:DB8::1]:443", want: "https://[2001:db8::1]"},
+	}
+	for _, tc := range cases {
+		if got := canonicalShareOrigin(tc.raw); got != tc.want {
+			t.Fatalf("canonicalShareOrigin(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+
+	// Same-origin PublicURL and PublicOrigin differing only by host casing and default port canonicalize together
+	// and run in same-origin mode (dedicated=false) so non-share routes stay on the app instead of returning 404.
+	for _, pair := range [][2]string{
+		{"https://Hub.Example.Test:443", "https://hub.example.test"},
+		{"https://hub.example.test", "https://Hub.Example.Test:443"},
+		{"http://Hub.Example.Test:80", "http://hub.example.test"},
+	} {
+		cfg := &Config{
+			PublicURL: pair[0],
+			Sharing:   &SharingConfig{PublicOrigin: pair[1]},
+		}
+		h := &Hub{cfg: cfg}
+		want := canonicalShareOrigin(pair[1])
+		if got, src, dedicated := h.sharingOriginTarget(); got != want || src != "config" || dedicated {
+			t.Fatalf("sharingOriginTarget() for PublicURL=%q PublicOrigin=%q = (%q, %q, %v), want (%q, config, false)", pair[0], pair[1], got, src, dedicated, want)
+		}
+	}
+
+	// A lowercase Host header sent by browsers must match a configured mixed-case default-port PublicOrigin
+	// instead of falling through to the authenticated app handler.
+	cfg := &Config{
+		PublicURL: "https://app.example.test",
+		Sharing:   &SharingConfig{PublicOrigin: "https://Share.Example.Test:443"},
+	}
+	cfg.dir = t.TempDir()
+	h := &Hub{cfg: cfg}
+	called := 0
+	handler := h.sharingDispatcher(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called++
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://share.example.test/admin", nil))
+	if w.Code != http.StatusNotFound || called != 0 {
+		t.Fatalf("share origin request fell through to app handler: status=%d called=%d, want 404/0", w.Code, called)
+	}
+}
+
+func TestShareAnonymousRequestDropsPrivateState(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "https://app.example.test"+publicSharePrefix+strings.Repeat("a", 64)+"?from=latest&limit=30", strings.NewReader("private"))
+	for _, key := range []string{ManagerHeader, "Authorization", "Cookie", "X-Forwarded-For", "Origin", "Referer"} {
+		req.Header.Set(key, "private")
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-Persona-Share-Ingress", "proof")
+	sanitized := publicShareAPIRequest(req)
+	if len(sanitized.Header) != 2 || sanitized.Header.Get("X-Persona-Share-Ingress") != "proof" || sanitized.Header.Get("Accept") != "application/json" || sanitized.Body != http.NoBody || sanitized.ContentLength != 0 || sanitized.URL.RawQuery != req.URL.RawQuery || req.Header.Get("Authorization") != "private" {
+		t.Fatal("anonymous request retained private state or lost ingress data")
 	}
 }

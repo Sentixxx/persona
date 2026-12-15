@@ -125,15 +125,16 @@ Requests live in memory for 5 minutes, with at most 128 pending; a restart drops
 
 ### Agent session sharing
 
-The trusted ownership, catalog/selection/preview, one-time capability, tokenless
-management and independent anonymous HTTP contract is in
-[Agent session sharing](../server/agent-sharing.md). Manager hello capability
-`agent_sharing.v1` negotiates these routes; node capabilities `share_projection.v1`
-and `creation_receipt.v1` negotiate complete source projection and durable new-start
-receipts. Unlike ordinary legacy API routes, sharing management never accepts URL
-tokens or a default manager, and the public route never inherits login credentials.
-An explicitly configured independent HTTP **or** HTTPS origin is supported; HTTP
-requires the localized transport warning and explicit risk acknowledgement.
+[Agent and Assistant conversation sharing](../server/agent-sharing.md) covers
+ownership, selection, optional previews, owner-only link recovery and anonymous
+read-only pagination. Manager hello capability `agent_sharing.v1` negotiates
+Agent sharing. Node capabilities `share_projection.v1` and `creation_receipt.v1`
+negotiate complete source projection and durable creation receipts. Assistant
+sharing requires separate authorization and a current owner binding.
+Management requires an explicit manager and an enrolled device. The public
+route drops login credentials. Public sharing defaults off. The hub can serve
+links on a dedicated site or its own explicitly enabled public address.
+HTTP requires a localized warning and explicit risk acknowledgement.
 
 ### Agent session archives
 

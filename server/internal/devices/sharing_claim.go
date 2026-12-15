@@ -94,7 +94,7 @@ func paramsHaveResume(params json.RawMessage) bool {
 }
 
 func (d *Devices) canClaimSession(ctx context.Context, machine, session string) (devicewire.ShareAuthority, string, bool) {
-	if origin, _ := d.sharingOrigin(); origin == "" {
+	if origin, _ := d.sharingOrigin(ctx); origin == "" {
 		return devicewire.ShareAuthority{}, "", false
 	}
 	store := d.shareDB()
@@ -134,7 +134,7 @@ func (d *Devices) canClaimSession(ctx context.Context, machine, session string) 
 
 func (d *Devices) claimSessionContext(ctx context.Context, machine, session string) (shareClaimTarget, error) {
 	c := devicewire.CallerOf(ctx)
-	if origin, _ := d.sharingOrigin(); origin == "" || c.Kind != "device" || c.CredentialID == "" || c.Issuer == "" || c.OwnerSubject == "" || c.BindingRevision < 1 || c.AdmissionID == "" || d.shareDB() == nil {
+	if origin, _ := d.sharingOrigin(ctx); origin == "" || c.Kind != "device" || c.CredentialID == "" || c.Issuer == "" || c.OwnerSubject == "" || c.BindingRevision < 1 || c.AdmissionID == "" || d.shareDB() == nil {
 		return shareClaimTarget{}, shareMissing()
 	}
 	owner, err := d.shareDB().SessionShareOwner(ctx, machine, session)
