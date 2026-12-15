@@ -268,6 +268,64 @@ func TestEchoFits(t *testing.T) {
 	}
 }
 
+func TestEchoMatchesWithAutomaticPromptContext(t *testing.T) {
+	for _, lang := range []struct{ segment, relay string }{
+		{"en", "English"}, {"zh-Hans", "简体中文"}, {"ja", "日本語"},
+	} {
+		relay := prompts.RenderRelayLater(prompts.RelayLater{
+			Language: lang.relay,
+			Items:    []prompts.RelayLaterItem{{FromTitle: "Background chat", Text: "A quiet note"}},
+		})
+		segment := prompts.RenderSegmentHandoff(prompts.SegmentHandoff{Language: lang.segment, Summary: "Earlier work"})
+		for _, tc := range []struct{ name, block string }{{"relay", relay}, {"segment", segment}} {
+			t.Run(lang.segment+"/"+tc.name, func(t *testing.T) {
+				const user = "Please check the invoice."
+				raw := tc.block + "\n" + user
+				now := time.Now()
+				for _, pair := range []struct{ sent, received string }{{raw, user}, {user, raw}} {
+					var log echoLog
+					log.expect(echoRecord{SessionID: "s", ClientMsgID: "sent", Text: pair.sent, SentAt: now})
+					items := []proto.Item{{ID: "line#0", Seq: 1, TS: now, Role: "user", Kind: proto.KindText, Text: pair.received}}
+					log.match("s", echoInTranscript, items)
+					sameTags(t, log.tag("s", echoInTranscript, items), map[string]string{"line#0": "sent"})
+				}
+				history := mapAgySteps([]agyStep{{Type: "USER_INPUT", Content: raw, key: "line", seq: 1}}, now, nil)
+				if len(history.items) != 1 || history.items[0].Text != user {
+					t.Errorf("Antigravity history did not emit only %q", user)
+				}
+			})
+		}
+	}
+}
+
+func TestEchoKeepsUserContextInMatching(t *testing.T) {
+	canonical := strings.TrimSpace(prompts.RenderSegmentHandoff(prompts.SegmentHandoff{Language: "en", Summary: "Quoted work"}))
+	for _, context := range []string{
+		strings.Replace(canonical, `url=""`, `url="https://example.com/quote"`, 1),
+		`<persona-context kind="context" title="Conversation continuity" url="">My continuation notes</persona-context>`,
+		prompts.RenderSessionHandoff("User chose to carry this conversation over", nil),
+	} {
+		const user = "Please check the invoice."
+		raw := context + "\n" + user
+		now := time.Now()
+		var log echoLog
+		log.expect(echoRecord{SessionID: "s", ClientMsgID: "sent", Text: user, SentAt: now})
+		item := proto.Item{ID: "line#0", Seq: 1, TS: now, Role: "user", Kind: proto.KindText, Text: raw}
+		if found := log.match("s", echoInTranscript, []proto.Item{item}); len(found) != 0 {
+			t.Errorf("echo matched a bare send to a line where the user included context %q", context)
+		}
+	}
+}
+
+func TestAgyAutomaticHandoffKeepsCompactText(t *testing.T) {
+	const user = "/compact notes"
+	raw := prompts.RenderSegmentHandoff(prompts.SegmentHandoff{Language: "en", Summary: "Earlier work", Text: user})
+	history := mapAgySteps([]agyStep{{Type: "USER_INPUT", Content: raw, key: "line", seq: 1}}, time.Now(), nil)
+	if len(history.items) != 1 || history.items[0].Kind != proto.KindText || history.items[0].Text != user {
+		t.Fatalf("expected a user message containing %q", user)
+	}
+}
+
 // Lines looked at and passed over are not looked at again: a later push only reads what is new.
 func TestEchoScansEachLineOnce(t *testing.T) {
 	t0 := time.Now()

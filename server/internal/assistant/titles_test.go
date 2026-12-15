@@ -6,7 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // titleTopic takes markdown only for syntax at the start of a line and a paired inline wrap; the same characters
@@ -42,6 +44,60 @@ func TestTitleTopic(t *testing.T) {
 		if got := titleTopic(in); got != want {
 			t.Errorf("titleTopic(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestAutoTitleIgnoresAutomaticPromptContext(t *testing.T) {
+	service, hub := titleService(t, nil)
+	for _, lang := range []struct{ segment, relay string }{
+		{"en", "English"}, {"zh-Hans", "简体中文"}, {"ja", "日本語"},
+	} {
+		relay := prompts.RenderRelayLater(prompts.RelayLater{
+			Language: lang.relay,
+			Items:    []prompts.RelayLaterItem{{FromTitle: "Background chat", Text: "A quiet note"}},
+		})
+		segment := prompts.RenderSegmentHandoff(prompts.SegmentHandoff{Language: lang.segment, Summary: "Earlier work"})
+		for _, tc := range []struct{ name, block string }{{"relay", relay}, {"segment", segment}} {
+			t.Run(lang.segment+"/"+tc.name, func(t *testing.T) {
+				const user = "Please check the invoice."
+				const quote = `<persona-context kind="quote" title="Selection" url="https://example.com/quote">Invoice total</persona-context>`
+				handoff := prompts.RenderSessionHandoff("The user selected this conversation.", nil)
+				visible := quote + "\n" + handoff + "\n" + user
+				item := proto.Item{Kind: proto.KindText, Role: "user", Text: strings.TrimSpace(tc.block) + "\n" + visible}
+				if got := transcript.DisplayUserPrompt(item); got != visible {
+					t.Fatalf("visible prompt = %q, want selection, explicit handoff and user text", got)
+				}
+				hub.setItems(item)
+				_, acknowledgement, found := strings.Cut(handoff, "</persona-context>")
+				if !found || strings.TrimSpace(acknowledgement) == "" {
+					t.Fatalf("missing handoff acknowledgement in %q", handoff)
+				}
+				want := strings.TrimSpace(acknowledgement) + "\n" + user
+				if first, _ := service.firstExchange(t.Context(), "server", "conversation"); first != want {
+					t.Errorf("title with explicit handoff = %q, want %q", first, want)
+				}
+				item.Text = strings.TrimSpace(tc.block) + "\n" + quote + "\n" + user
+				hub.setItems(item)
+				if first, _ := service.firstExchange(t.Context(), "server", "conversation"); first != user {
+					t.Errorf("title user text = %q, want %q", first, user)
+				}
+			})
+		}
+	}
+}
+
+func TestAutoTitleIgnoresClippedAutomaticContextInSavedHistory(t *testing.T) {
+	const reply = "I will check the invoice."
+	prompt := prompts.RenderSegmentHandoff(prompts.SegmentHandoff{Language: "en", Summary: "Earlier work", Text: "Check the invoice."})
+	preview, _, _ := strings.Cut(prompt, "\n\n")
+	service, hub := titleService(t, nil)
+	hub.setItems(
+		proto.Item{Kind: proto.KindText, Role: "user", Text: preview, Stored: &proto.StoredItem{SourceBytes: len(prompt)}},
+		proto.Item{Kind: proto.KindText, Role: "assistant", Text: reply},
+		proto.Item{Kind: proto.KindText, Role: "user", Text: "Next message"},
+	)
+	if first, got := service.firstExchange(t.Context(), "server", "conversation"); first != "" || got != reply {
+		t.Fatalf("saved title exchange = %q / %q, want only the first reply", first, got)
 	}
 }
 

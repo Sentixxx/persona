@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // Assistant conversations are titled "MMDD | kind | topic" (docs/assistant/assistant.md "Chat titles", the user's ask on 2026-11-01):
@@ -349,22 +350,24 @@ func (s *Service) firstExchange(ctx context.Context, machine, id string) (first,
 	if err := s.call(ctx, machine, DeviceSessionItems, map[string]any{"session_id": id, "after_seq": 0, "lazy_images": true}, &res); err != nil {
 		s.logf("title %s: %v", short(id), err)
 	}
+	hasPrompt := false
 	for _, it := range res.Items {
 		if it.Kind != proto.KindText || strings.TrimSpace(it.Text) == "" {
 			continue
 		}
 		if it.Role == "user" && !it.Queued { // a prompt: the first opens the turn, the next one ends it
-			if first != "" {
+			if hasPrompt {
 				break
 			}
-			first = it.Text
-		} else if it.Role == "assistant" && first != "" {
+			hasPrompt = true
+			first = transcript.DisplayUserPrompt(it)
+		} else if it.Role == "assistant" && hasPrompt {
 			reply = it.Text
 		}
 	}
-	if first == "" { // the list has the first message as the title of a conversation nobody named
+	if !hasPrompt { // the list has the first message as the title of a conversation nobody named
 		if c, ok := s.session(ctx, machine, id); ok {
-			first = c.Title
+			first = transcript.StripAutomaticPromptContext(c.Title)
 		}
 	}
 	// A conversation another one started (conversation_new) opens with a note on where it comes from: not its topic.

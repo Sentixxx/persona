@@ -213,7 +213,7 @@ func TestOnlyRingsAreRewritten(t *testing.T) {
 	}
 }
 
-func TestCardCompatItemsTouchesOnlyAssistantTextAndKeepsTheNodesSlice(t *testing.T) {
+func TestCardCompatItemsRewritesOnlyAssistantRingsAndKeepsTheNodesSlice(t *testing.T) {
 	items := []proto.Item{
 		{ID: "u", Role: "user", Kind: proto.KindText, Text: ringReply},
 		{ID: "a", Role: "assistant", Kind: proto.KindText, Text: ringReply},

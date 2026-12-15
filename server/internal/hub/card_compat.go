@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // featureCardRing: the client draws a ```persona-card of type ring (#3068). A client declares it in client_hello's
@@ -97,26 +98,31 @@ func toolViewCompatItems(allow bool, items []proto.Item) []proto.Item {
 	return out
 }
 
-// cardCompatItems is items as a client gets them: a copy with each assistant text's paseo-ui blocks written as cards
-// (paseoUIConverted), unsupported rings rewritten (ringCardsDowngraded), and complete Markdown reports
-// projected for older closeout cards. The node's slice is shared and never modified.
+// cardCompatItems projects assistant cards for the client and hides automatic
+// prompt context still present in a saved user item or an older node's output.
+// The node's slice is shared and never modified.
 func cardCompatItems(l i18n.Lang, ring, markdownCloseout bool, items []proto.Item) []proto.Item {
 	var out []proto.Item
 	for i := range items {
 		it := items[i]
-		if it.Kind != proto.KindText || it.Role != "assistant" {
+		if it.Kind != proto.KindText {
 			continue
 		}
 		text := it.Text
-		if !markdownCloseout && it.FullSize == 0 {
-			if report, ok := textfmt.FinalWorkReport(text); ok {
-				text = report.LegacyText(text)
+		switch it.Role {
+		case "user":
+			text = transcript.DisplayUserPrompt(it)
+		case "assistant":
+			if !markdownCloseout && it.FullSize == 0 {
+				if report, ok := textfmt.FinalWorkReport(text); ok {
+					text = report.LegacyText(text)
+				}
 			}
+			if !ring {
+				text = ringCardsDowngraded(l, text)
+			}
+			text = paseoUIConverted(l, text)
 		}
-		if !ring {
-			text = ringCardsDowngraded(l, text)
-		}
-		text = paseoUIConverted(l, text)
 		if text == it.Text {
 			continue
 		}

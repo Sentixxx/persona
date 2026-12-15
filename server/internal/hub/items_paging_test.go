@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -50,6 +51,42 @@ func TestSessionItemsForwardsOnlyTheGivenPaging(t *testing.T) {
 		if string(g) != string(e) {
 			t.Errorf("?%s: the node got %s, want %s", c.query, g, e)
 		}
+	}
+}
+
+func TestSessionItemsHideSavedAutomaticPromptContext(t *testing.T) {
+	const user = `<persona-context kind="context" title="Conversation continuity" url="https://example.com/quote">My notes</persona-context>
+Please check the invoice.`
+	relay := prompts.RenderRelayLater(prompts.RelayLater{
+		Language: "日本語",
+		Items:    []prompts.RelayLaterItem{{FromTitle: "Background chat", Text: "A quiet note"}},
+	})
+	segment := prompts.RenderSegmentHandoff(prompts.SegmentHandoff{Language: "en", Summary: "Prior segment", Text: relay + "\n" + user})
+	clipped, _, _ := strings.Cut(segment, "\n\n")
+	history := []proto.Item{
+		{ID: "u1#0", Seq: 1, ClientMsgID: "sent", Role: "user", Kind: proto.KindText, Text: segment},
+		{ID: "a1#0", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "I will check."},
+		{ID: "u2#0", Seq: 3, Role: "user", Kind: proto.KindText, Text: clipped, Stored: &proto.StoredItem{SourceBytes: len(segment)}},
+	}
+	m := wireNode(t, func(json.RawMessage) any {
+		return map[string]any{"items": history, "has_more": false}
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/m1/s1/items?before_seq=5", nil)
+	req.SetPathValue("sid", "s1")
+	w := httptest.NewRecorder()
+	(&Hub{}).sessionItems(w, req, m)
+	var page struct{ Items []proto.Item }
+	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil || w.Code != http.StatusOK || len(page.Items) != len(history) {
+		t.Fatalf("history response %d: %s (%v)", w.Code, w.Body, err)
+	}
+	if first := page.Items[0]; first.Text != user || first.ID != history[0].ID || first.ClientMsgID != history[0].ClientMsgID {
+		t.Errorf("history user item = %+v, want original IDs and user text %q", first, user)
+	}
+	if page.Items[1].Text != history[1].Text {
+		t.Errorf("assistant text = %q, want %q", page.Items[1].Text, history[1].Text)
+	}
+	if clipped := page.Items[2]; clipped.Text != "" || clipped.Stored == nil || clipped.Stored.SourceBytes != len(segment) {
+		t.Errorf("incomplete preview = %q, reference = %+v", clipped.Text, clipped.Stored)
 	}
 }
 

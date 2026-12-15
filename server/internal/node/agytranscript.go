@@ -1006,6 +1006,9 @@ func mapAgySteps(steps []agyStep, fallback time.Time, receipts map[string]bool) 
 					break
 				}
 				history.usage.turns++
+				if visible := transcript.StripAutomaticPromptContext(text); visible != text {
+					text = agyTrimSpace.ReplaceAllString(visible, "")
+				}
 				if text != "" {
 					add("0", "user", proto.KindText, text).ClientMsgID = step.ClientMsgID
 				}
