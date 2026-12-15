@@ -650,7 +650,7 @@ func (s *Service) resolveBindingFacts(
 		out.OriginLabel = mc(l, "source_hub_config")
 	default:
 		out.OriginKind = "native_default"
-		out.OriginLabel = mc(l, "origin_native_default", i18n.Args{"provider": providerName})
+		out.OriginLabel = nativeDefaultOrigin(l, effective.Provider, providerName)
 	}
 
 	if local != nil && local.Warning != "" {
@@ -678,6 +678,13 @@ func (s *Service) resolveBindingFacts(
 		}
 	}
 	return out
+}
+
+func nativeDefaultOrigin(lang i18n.Lang, provider, providerName string) string {
+	if provider == "launcher.claude" && providerName == mc(lang, "provider_claude_default") {
+		return providerName
+	}
+	return mc(lang, "origin_native_default", i18n.Args{"provider": providerName})
 }
 
 func (s *Service) resolvePurposeBinding(ctx context.Context, l i18n.Lang, p ModelPurpose, base ModelBinding, from string, providers []ModelProvider) *ResolvedBinding {

@@ -10,8 +10,26 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+func TestNativeDefaultOriginDoesNotRepeatDefault(t *testing.T) {
+	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		standIn := mc(lang, "provider_claude_default")
+		if got := nativeDefaultOrigin(lang, "launcher.claude", standIn); got != standIn {
+			t.Errorf("%s: plain claude origin = %q, want %q", lang, got, standIn)
+		}
+		want := mc(lang, "origin_native_default", i18n.Args{"provider": "Work Claude"})
+		if got := nativeDefaultOrigin(lang, "launcher.work", "Work Claude"); got != want {
+			t.Errorf("%s: named launcher origin = %q, want %q", lang, got, want)
+		}
+		want = mc(lang, "origin_native_default", i18n.Args{"provider": "claude"})
+		if got := nativeDefaultOrigin(lang, "launcher.claude", "claude"); got != want {
+			t.Errorf("%s: configured claude origin = %q, want %q", lang, got, want)
+		}
+	}
+}
 
 func TestModelsResolvedChainWarningsAndDeduplicatedProbe(t *testing.T) {
 	s, f, st := modelService(t)
