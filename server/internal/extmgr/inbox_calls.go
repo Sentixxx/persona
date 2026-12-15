@@ -1,6 +1,7 @@
 package extmgr
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -136,6 +137,11 @@ func (h *Manager) inboxAppCall(ctx context.Context, p assistantwire.AppCall) (js
 				}
 			}
 			out = res
+		}
+	case assistantwire.AppInbox + " " + assistantwire.InboxThreadPage:
+		var a assistantwire.InboxThreadPageParams
+		if err = json.Unmarshal(p.Params, &a); err == nil {
+			out, err = h.inboxThreadPage(ctx, a)
 		}
 	case assistantwire.AppInbox + " " + assistantwire.InboxOutboundPrepare:
 		var a assistantwire.InboxOutboundPrepareParams
@@ -319,6 +325,44 @@ func (h *Manager) connectorOf(id string) connector.Connector {
 		return nil
 	}
 	return h.connectors.Get(id)
+}
+
+// inboxThreadPage is the manager's read of a thread's newest messages (assistantwire.InboxThreadPage): a follow-up
+// waiting for a reply in a chat looks there for what came in since. Only an enabled connector that is usable now
+// answers; media and avatars are left out, the manager reads the text.
+func (h *Manager) inboxThreadPage(ctx context.Context, a assistantwire.InboxThreadPageParams) (connector.ThreadPage, error) {
+	if a.Thread == "" {
+		return connector.ThreadPage{}, errors.New("thread is required")
+	}
+	c := h.connectorOf(a.Source)
+	if c == nil || !h.connectors.Enabled(a.Source) {
+		return connector.ThreadPage{}, fmt.Errorf("no enabled connector %q", a.Source)
+	}
+	th, ok := connector.As[connector.Threads](c)
+	if !ok {
+		return connector.ThreadPage{}, fmt.Errorf("%s has no conversations to read", c.Name())
+	}
+	if st := connector.StatusOf(ctx, c); st.State != connector.StateOK {
+		return connector.ThreadPage{}, fmt.Errorf("%s: %s", c.Name(), cmp.Or(st.Error, st.State))
+	}
+	limit := connector.ThreadMost
+	if a.Limit > 0 {
+		limit = min(a.Limit, connector.ThreadMost)
+	}
+	page, err := th.Thread(ctx, a.Thread, "", limit)
+	if err != nil {
+		return connector.ThreadPage{}, err
+	}
+	page.Chat.Avatar = ""
+	page.Chat.Author = nil
+	page.Messages = slices.Clone(page.Messages)
+	for i := range page.Messages {
+		page.Messages[i].Sender.Avatar, page.Messages[i].Media = "", nil
+		if page.Messages[i].IsRecalled() {
+			page.Messages[i].Text, page.Messages[i].ReplyTo = "", nil
+		}
+	}
+	return page, nil
 }
 
 // inboxConfigView is what the inbox goes by of this code's: the triage rules and the AI twin's (settings over
