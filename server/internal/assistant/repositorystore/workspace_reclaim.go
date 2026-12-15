@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
@@ -19,17 +20,19 @@ import (
 func (d *Store) ReclaimCandidates(ctx context.Context, manager string, window taskworkspace.ReclaimWindow) ([]taskworkspace.ReclaimCandidate, error) {
 	var candidates []taskworkspace.ReclaimCandidate
 	err := d.Transaction(ctx, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT o.revision, o.record, t.done_at
+		rows, err := tx.Query(ctx, `SELECT o.revision, o.record, t.done_at, t.reopen_epoch
 			FROM task_workspace_operations o JOIN todos t ON t.id=o.todo_id
+			LEFT JOIN task_workspace_heads h ON h.todo_id=o.todo_id AND h.operation_id=o.operation_id
 			WHERE o.record->'plan'->'source'->>'manager'=$1 AND t.done_at IS NOT NULL
 			  AND (o.record ? 'reclaim_claim' OR (t.done_at BETWEEN $2 AND $3
-			    AND COALESCE(NULLIF(o.record->>'node_operation_id',''), o.operation_id)=o.operation_id
+			    AND (NULLIF(o.record->>'node_operation_id','') IS NULL OR o.record->>'node_operation_id'=o.operation_id)
 			    AND NOT EXISTS (SELECT 1 FROM task_workspace_operations successor
 			      WHERE successor.todo_id=o.todo_id AND successor.workspace_id=o.workspace_id
+			        AND successor.record #>> '{plan,source,machine_id}'=o.record #>> '{plan,source,machine_id}'
 			        AND successor.record->>'previous_operation_id'=o.operation_id
 			        AND successor.record->>'node_operation_id'=successor.operation_id)
 			    AND o.record->>'state' IN ('ready','cancelled','failed','cleaning')))
-			ORDER BY t.done_at, o.operation_id`, manager, window.Setting.Since, window.Cutoff)
+			ORDER BY t.done_at, h.operation_id IS NULL, o.operation_id`, manager, window.Setting.Since, window.Cutoff)
 		if err != nil {
 			return err
 		}
@@ -37,9 +40,9 @@ func (d *Store) ReclaimCandidates(ctx context.Context, manager string, window ta
 		for rows.Next() {
 			var r taskworkspace.Record
 			var raw []byte
-			var revision int64
+			var revision, reopenEpoch int64
 			var closed time.Time
-			if err := rows.Scan(&revision, &raw, &closed); err != nil {
+			if err := rows.Scan(&revision, &raw, &closed, &reopenEpoch); err != nil {
 				return err
 			}
 			if err := json.Unmarshal(raw, &r); err != nil {
@@ -47,7 +50,7 @@ func (d *Store) ReclaimCandidates(ctx context.Context, manager string, window ta
 			}
 			r.InferLegacyOrigins()
 			r.Revision = revision
-			candidates = append(candidates, taskworkspace.NewReclaimCandidate(r, closed))
+			candidates = append(candidates, taskworkspace.NewReclaimCandidate(r, closed, reopenEpoch))
 		}
 		return rows.Err()
 	})
@@ -55,11 +58,12 @@ func (d *Store) ReclaimCandidates(ctx context.Context, manager string, window ta
 }
 
 func lockReclaimCandidate(ctx context.Context, tx pgx.Tx, candidate taskworkspace.ReclaimCandidate) (*taskworkspace.Record, error) {
-	old, closedAt := candidate.Snapshot()
+	old, _ := candidate.Snapshot()
 	todo, op := old.Plan.Source.TodoID, old.OperationID
 	var closed *time.Time
-	err := tx.QueryRow(ctx, `SELECT done_at FROM todos WHERE id=$1 FOR UPDATE`, todo).Scan(&closed)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && (closed == nil || !closed.Equal(closedAt)) {
+	var reopenEpoch int64
+	err := tx.QueryRow(ctx, `SELECT done_at, reopen_epoch FROM todos WHERE id=$1 FOR UPDATE`, todo).Scan(&closed, &reopenEpoch)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (closed == nil || !candidate.MatchesClosure(*closed, reopenEpoch)) {
 		return nil, workspaceProblem("not_ready", op)
 	}
 	if err != nil {
@@ -74,14 +78,15 @@ func lockReclaimCandidate(ctx context.Context, tx pgx.Tx, candidate taskworkspac
 	return r, err
 }
 
-func checkWorkspaceReferences(ctx context.Context, tx pgx.Tx, record *taskworkspace.Record) error {
+func checkWorkspaceReferences(ctx context.Context, tx pgx.Tx, record *taskworkspace.Record, machines []string) error {
 	var busy bool
 	err := tx.QueryRow(ctx, `SELECT EXISTS (
 		SELECT 1 FROM task_workspace_operations op
 		WHERE op.todo_id=$1 AND op.operation_id<>$2 AND op.workspace_id=$3
+		AND (NULLIF(op.record #>> '{plan,source,machine_id}','') IS NULL OR op.record #>> '{plan,source,machine_id}'=ANY($4::text[]))
 		AND (op.record ? 'reclaim_claim' OR jsonb_array_length(NULLIF(op.record->'uses','null'))>0
 			OR (op.record->>'previous_operation_id'=$2 AND op.record->>'node_operation_id'=op.operation_id))
-	)`, record.Plan.Source.TodoID, record.OperationID, record.WorkspaceID).Scan(&busy)
+	)`, record.Plan.Source.TodoID, record.OperationID, record.WorkspaceID, machines).Scan(&busy)
 	if err != nil {
 		return err
 	}
@@ -93,10 +98,10 @@ func checkWorkspaceReferences(ctx context.Context, tx pgx.Tx, record *taskworksp
 		AND state='confirmed' AND role='delivery' AND NULLIF(meta_json->>'released_at','') IS NULL
 	) SELECT n.workspace_path, n.workspace_base_cwd, b.external_ref IS NOT NULL
 		FROM session_tree_nodes n FULL JOIN bound b ON b.external_ref=n.machine_id || '/' || n.session_id
-		WHERE (b.external_ref IS NOT NULL OR n.machine_id=$2 OR n.runtime_machine=$2)
+		WHERE (b.external_ref IS NOT NULL OR n.machine_id=ANY($2::text[]) OR n.runtime_machine=ANY($2::text[]))
 		AND (n.state IS NULL OR n.state NOT IN ('completed','failed','canceled') OR n.hibernating
 			OR n.handover_pending OR n.resident OR n.retry_after IS NOT NULL OR n.workspace_dirty)`,
-		record.Plan.Source.TodoID, record.Plan.Source.MachineID)
+		record.Plan.Source.TodoID, machines)
 	if err != nil {
 		return err
 	}
@@ -123,16 +128,33 @@ func checkWorkspaceReferences(ctx context.Context, tx pgx.Tx, record *taskworksp
 	return rows.Err()
 }
 
-func (d *Store) CheckWorkspaceClaim(ctx context.Context, candidate taskworkspace.ReclaimCandidate, proofs []taskworkspace.MergeProof) error {
+func checkRetentionWindow(ctx context.Context, tx pgx.Tx, op string, closedAt time.Time, window taskworkspace.ReclaimWindow) error {
+	var setting taskworkspace.RetentionSetting
+	if err := tx.QueryRow(ctx, `SELECT value FROM settings WHERE key=$1 FOR SHARE`, taskworkspace.RetentionSettingKey).Scan(&setting); err != nil {
+		return err
+	}
+	if !window.Includes(closedAt) || setting.Override != window.Setting.Override || !setting.Since.Equal(window.Setting.Since) {
+		return workspaceProblem("retention_changed", op)
+	}
+	return nil
+}
+
+func (d *Store) CheckWorkspaceClaim(ctx context.Context, candidate taskworkspace.ReclaimCandidate, proofs []taskworkspace.MergeProof, window taskworkspace.ReclaimWindow) error {
 	return d.Transaction(ctx, func(tx pgx.Tx) error {
 		record, err := lockReclaimCandidate(ctx, tx, candidate)
 		if err != nil {
 			return err
 		}
-		if record.ReclaimClaim == nil || !record.ReclaimClaim.PriorState.Valid() || len(record.Uses) != 0 {
+		prior, closedAt := candidate.Snapshot()
+		if record.ReclaimClaim == nil || prior.ReclaimClaim == nil || record.ReclaimClaim.Attempt != prior.ReclaimClaim.Attempt ||
+			!record.ReclaimClaim.ExpiresAt.Equal(prior.ReclaimClaim.ExpiresAt) || time.Until(record.ReclaimClaim.ExpiresAt) <= taskworkspace.RPCTimeout ||
+			!slices.Equal(record.ReclaimClaim.Selected, prior.ReclaimClaim.Selected) || !record.ReclaimClaim.PriorState.Valid() || len(record.Uses) != 0 {
 			return workspaceProblem("not_ready", record.OperationID)
 		}
-		if err := checkWorkspaceReferences(ctx, tx, record); err != nil {
+		if err := checkRetentionWindow(ctx, tx, record.OperationID, closedAt, window); err != nil {
+			return err
+		}
+		if err := checkWorkspaceReferences(ctx, tx, record, candidate.OccupancyMachines()); err != nil {
 			return err
 		}
 		current, err := workspaceDeliveryProofs(ctx, tx, record)
@@ -146,20 +168,40 @@ func (d *Store) CheckWorkspaceClaim(ctx context.Context, candidate taskworkspace
 	})
 }
 
+func (d *Store) ReconcileWorkspaceLease(ctx context.Context, candidate taskworkspace.ReclaimCandidate, now time.Time) error {
+	return d.Transaction(ctx, func(tx pgx.Tx) error {
+		record, err := lockReclaimCandidate(ctx, tx, candidate)
+		if err != nil {
+			return err
+		}
+		if record.ReclaimClaim == nil {
+			return workspaceProblem("not_ready", record.OperationID)
+		}
+		if record.ReclaimClaim.ExpiresAt.IsZero() {
+			record.ReclaimClaim.StartLease(now)
+			record.Revision++
+			if err := writeTaskWorkspace(ctx, tx, record); err != nil {
+				return err
+			}
+		}
+		return db.ExpireWorkspaceClaimsTx(ctx, tx, record.Plan.Source.TodoID, now)
+	})
+}
+
 // ClaimWorkspaceReclaim serializes with reopening and use admission on the
 // todo row. The transaction ends before the Manager calls the Node.
 func (d *Store) ClaimWorkspaceReclaim(ctx context.Context, candidate taskworkspace.ReclaimCandidate, window taskworkspace.ReclaimWindow) (*taskworkspace.Record, []taskworkspace.MergeProof, error) {
-	return d.claimWorkspaceReclaim(ctx, candidate, window, nil, 0, time.Time{})
+	return d.claimWorkspaceReclaim(ctx, candidate, window, nil, time.Now())
 }
 
-func (d *Store) ClaimSelectedWorkspaceReclaim(ctx context.Context, candidate taskworkspace.ReclaimCandidate, window taskworkspace.ReclaimWindow, selected []repositorywire.StorageTarget, reopenEpoch int64, now time.Time) (*taskworkspace.Record, []taskworkspace.MergeProof, error) {
-	if len(selected) == 0 {
+func (d *Store) ClaimSelectedWorkspaceReclaim(ctx context.Context, candidate taskworkspace.ReclaimCandidate, window taskworkspace.ReclaimWindow, selected []repositorywire.StorageTarget, now time.Time) (*taskworkspace.Record, []taskworkspace.MergeProof, error) {
+	if len(selected) == 0 || len(selected) > proto.StorageSelectionLimit {
 		return nil, nil, workspaceProblem("invalid_input", "")
 	}
-	return d.claimWorkspaceReclaim(ctx, candidate, window, selected, reopenEpoch, now)
+	return d.claimWorkspaceReclaim(ctx, candidate, window, selected, now)
 }
 
-func (d *Store) claimWorkspaceReclaim(ctx context.Context, candidate taskworkspace.ReclaimCandidate, window taskworkspace.ReclaimWindow, selected []repositorywire.StorageTarget, reopenEpoch int64, now time.Time) (*taskworkspace.Record, []taskworkspace.MergeProof, error) {
+func (d *Store) claimWorkspaceReclaim(ctx context.Context, candidate taskworkspace.ReclaimCandidate, window taskworkspace.ReclaimWindow, selected []repositorywire.StorageTarget, now time.Time) (*taskworkspace.Record, []taskworkspace.MergeProof, error) {
 	var claimed *taskworkspace.Record
 	var merges []taskworkspace.MergeProof
 	err := d.Transaction(ctx, func(tx pgx.Tx) error {
@@ -168,30 +210,19 @@ func (d *Store) claimWorkspaceReclaim(ctx context.Context, candidate taskworkspa
 			return err
 		}
 		_, closedAt := candidate.Snapshot()
-		eligible := window.Includes(closedAt)
-		if selected != nil {
-			var currentEpoch int64
-			if err := tx.QueryRow(ctx, `SELECT reopen_epoch FROM todos WHERE id=$1`, r.Plan.Source.TodoID).Scan(&currentEpoch); err != nil {
-				return err
-			}
-			eligible = currentEpoch == reopenEpoch && !closedAt.After(window.Cutoff) && r.ReclaimClaim == nil
-		}
-		if !eligible || len(r.Uses) != 0 || r.NodeOperationID != "" && r.NodeOperationID != r.OperationID {
+		if !window.Includes(closedAt) || selected != nil && r.ReclaimClaim != nil || len(r.Uses) != 0 ||
+			r.Plan.Source.MachineID == "" || r.WorkspaceID == "" || r.NodeOperationID == "" ||
+			r.NodeOperationID != r.OperationID || r.InputDigest != taskworkspace.InputKey(r.Plan) {
 			return workspaceProblem("not_ready", r.OperationID)
 		}
 		if r.ReclaimClaim != nil && r.ReclaimClaim.Attempt < 0 {
 			return workspaceProblem("operation_busy", r.OperationID)
 		}
-		if err := checkWorkspaceReferences(ctx, tx, r); err != nil {
+		if err := checkWorkspaceReferences(ctx, tx, r, candidate.OccupancyMachines()); err != nil {
 			return err
 		}
-		var setting taskworkspace.RetentionSetting
-		if err := tx.QueryRow(ctx, `SELECT value FROM settings WHERE key=$1 FOR SHARE`, taskworkspace.RetentionSettingKey).Scan(&setting); err != nil &&
-			!(selected != nil && errors.Is(err, pgx.ErrNoRows)) {
+		if err := checkRetentionWindow(ctx, tx, r.OperationID, closedAt, window); err != nil {
 			return err
-		}
-		if setting.Override != window.Setting.Override || !setting.Since.Equal(window.Setting.Since) {
-			return workspaceProblem("retention_changed", r.OperationID)
 		}
 		switch r.State {
 		case "ready", "cancelled", "failed", "cleaning":
@@ -205,10 +236,10 @@ func (d *Store) claimWorkspaceReclaim(ctx context.Context, candidate taskworkspa
 		if r.ReclaimClaim == nil {
 			r.Revision++
 			r.ReclaimClaim = &taskworkspace.ReclaimClaim{Attempt: r.Revision, PriorState: repositorywire.WorkspaceReclaimPriorState(r.State)}
+			r.ReclaimClaim.StartLease(now)
 			if selected != nil {
 				r.ReclaimClaim.Attempt = -r.Revision
 				r.ReclaimClaim.Selected = selected
-				r.ReclaimClaim.StartedAt = now
 			}
 			r.State = "cleaning"
 			if err := writeTaskWorkspace(ctx, tx, r); err != nil {
@@ -232,8 +263,7 @@ func (d *Store) SaveWorkspaceReclaim(ctx context.Context, candidate taskworkspac
 		}
 		r.ReclaimError = reply.Error
 		if r.ReclaimClaim != nil && r.ReclaimClaim.PriorState.Valid() && reply.ReclaimAttempt == taskworkspace.ClaimAttempt(*r) &&
-			reply.OperationID == r.OperationID && reply.NodeOperationID == r.OperationID && reply.WorkspaceID == r.WorkspaceID &&
-			reply.InputDigest == r.InputDigest && reply.Plan.Digest == r.Plan.Digest {
+			r.MatchesReclaimReceipt(reply) {
 			r.State = string(r.ReclaimClaim.PriorState)
 			if reply.Cleanup != nil {
 				if err := taskworkspace.ValidateCleanup(reply); err != nil {

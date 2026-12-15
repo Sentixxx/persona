@@ -23,6 +23,7 @@ const testTodoID = "todo_workspace"
 type workspaceTestHost struct{ *platformtest.FakeBase }
 
 func (h workspaceTestHost) ManagerIdentity() string                                       { return "assistant" }
+func (workspaceTestHost) PhysicalAliases(machine string) []string                         { return []string{machine} }
 func (workspaceTestHost) WorkspaceBusy(taskworkspace.Record) bool                         { return false }
 func (workspaceTestHost) ReleaseStoppedUses(context.Context, *taskworkspace.Record) error { return nil }
 

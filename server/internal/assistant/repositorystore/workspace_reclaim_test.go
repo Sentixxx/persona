@@ -6,9 +6,143 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
+
+func TestWorkspaceReclaimLeaseNanosecondBoundary(t *testing.T) {
+	store := backendDB(t)
+	ctx := t.Context()
+	const operation = "op_lease"
+	backendPlan(t, store, operation, nil)
+	record, err := store.BeginTaskWorkspace(ctx, "backend", operation, "assistant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.State, record.NodeOperationID = "failed", operation
+	if _, err := store.SaveTaskWorkspaceResult(ctx, "backend", operation, record.Revision, *record); err != nil {
+		t.Fatal(err)
+	}
+	closed := time.Now().UTC().Truncate(time.Microsecond)
+	window := taskworkspace.ReclaimWindow{Setting: taskworkspace.RetentionSetting{Since: closed.Add(-time.Hour), Override: "immediate"}, Cutoff: closed}
+	if err := store.PutSetting(ctx, taskworkspace.RetentionSettingKey, window.Setting); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpdateTodo(ctx, "backend", nil, nil, new(true), closed); err != nil {
+		t.Fatal(err)
+	}
+	candidates, err := store.ReclaimCandidates(ctx, "assistant", window)
+	if err != nil || len(candidates) != 1 {
+		t.Fatalf("candidates: %v, %v", candidates, err)
+	}
+	for _, fraction := range []time.Duration{123 * time.Nanosecond, 987 * time.Nanosecond} {
+		claimed, _, err := store.claimWorkspaceReclaim(ctx, candidates[0], window, nil, closed.Add(fraction))
+		if err != nil {
+			t.Fatal(err)
+		}
+		attempt := candidates[0].WithRecord(*claimed)
+		deadline := claimed.ReclaimClaim.ExpiresAt
+		if err := store.ReconcileWorkspaceLease(ctx, attempt, deadline.Add(-time.Nanosecond)); err != nil {
+			t.Fatal(err)
+		}
+		if current, err := store.TaskWorkspace(ctx, "backend", operation); err != nil || current == nil || current.ReclaimClaim == nil {
+			t.Fatalf("released a live claim before %v: %+v, %v", deadline, current, err)
+		}
+		if err := store.ReconcileWorkspaceLease(ctx, attempt, deadline); err != nil {
+			t.Fatal(err)
+		}
+		current, err := store.TaskWorkspace(ctx, "backend", operation)
+		if err != nil || current == nil || current.ReclaimClaim != nil || current.State != "failed" || current.Revision != claimed.Revision+1 {
+			t.Fatalf("claim still held at %v: %+v, %v", deadline, current, err)
+		}
+		candidates[0] = attempt.WithRecord(*current)
+	}
+}
+
+func TestWorkspaceReclaimRechecksTreeAndRetention(t *testing.T) {
+	st := backendDB(t)
+	ctx := t.Context()
+	const op = "op_tree_guard"
+	plan := backendPlan(t, st, op, nil)
+	record, err := st.BeginTaskWorkspace(ctx, "backend", op, "assistant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.State = "failed"
+	record.NodeOperationID = op
+	record, err = st.SaveTaskWorkspaceResult(ctx, "backend", op, record.Revision, *record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	window := taskworkspace.ReclaimWindow{Setting: taskworkspace.RetentionSetting{Since: now.Add(-time.Hour), Override: "immediate"}, Cutoff: now}
+	if err := st.PutSetting(ctx, taskworkspace.RetentionSettingKey, window.Setting); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpdateTodo(ctx, "backend", nil, nil, new(true), now); err != nil {
+		t.Fatal(err)
+	}
+	original := taskworkspace.NewReclaimCandidate(*record, now, 0)
+	if _, err := st.UpdateTodo(ctx, "backend", nil, nil, new(false), now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpdateTodo(ctx, "backend", nil, nil, new(true), now); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.ClaimWorkspaceReclaim(ctx, original, window); err == nil {
+		t.Fatal("a reopen with the same completion time did not invalidate the old claim")
+	}
+	rows, err := st.ReclaimCandidates(ctx, "assistant", window)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("new completion: %+v %v", rows, err)
+	}
+	claimed, proofs, err := st.ClaimWorkspaceReclaim(ctx, rows[0], window)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := rows[0].WithRecord(*claimed)
+	if err := st.CheckWorkspaceClaim(ctx, candidate, proofs, window); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Transaction(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO session_tree_nodes
+			(machine_id,session_id,root_machine,root_session,depth,max_depth,max_active_children,max_tree_active,workspace_path)
+			VALUES ($1,'tree',$1,'tree',0,1,1,1,$2)`, plan.Source.MachineID, plan.RootPath+"/nested")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CheckWorkspaceClaim(ctx, candidate, proofs, window); err == nil {
+		t.Fatal("a new tree occupant did not invalidate the claim")
+	}
+	if err := st.Transaction(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE session_tree_nodes SET machine_id='absorbed',root_machine='absorbed' WHERE session_id='tree'`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CheckWorkspaceClaim(ctx, candidate.WithAliases([]string{"absorbed"}), proofs, window); err == nil {
+		t.Fatal("an active tree under a physical alias did not invalidate the claim")
+	}
+	if err := st.Transaction(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE session_tree_nodes SET state='completed' WHERE session_id='tree'`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CheckWorkspaceClaim(ctx, candidate, proofs, window); err != nil {
+		t.Fatal(err)
+	}
+	disabled := window.Setting
+	disabled.Override = taskworkspace.RetentionOff
+	if err := st.PutSetting(ctx, taskworkspace.RetentionSettingKey, disabled); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CheckWorkspaceClaim(ctx, candidate, proofs, window); err == nil {
+		t.Fatal("retention changed while the claim was outstanding")
+	}
+}
 
 func TestWorkspaceMergeProofRequiresCurrentDeliveryBinding(t *testing.T) {
 	st := backendDB(t)
@@ -33,6 +167,7 @@ func TestWorkspaceMergeProofRequiresCurrentDeliveryBinding(t *testing.T) {
 	}
 	// The delivery evidence survives even if preparation was interrupted.
 	r.State = "failed"
+	r.NodeOperationID = op
 	if r, err = st.SaveTaskWorkspaceResult(ctx, todo, op, r.Revision, *r); err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +221,7 @@ func TestWorkspaceMergeProofRequiresCurrentDeliveryBinding(t *testing.T) {
 		}) {
 			t.Fatalf("claim evidence: %+v %v, want %+v", got, err, want)
 		}
-		check := st.CheckWorkspaceClaim(ctx, candidate(), got)
+		check := st.CheckWorkspaceClaim(ctx, candidate(), got, window)
 		if (check != nil) != (len(claimed.DeliveryMerges) > 1) {
 			t.Fatalf("conflicting delivery evidence must block removal: %+v, %v", claimed.DeliveryMerges, check)
 		}

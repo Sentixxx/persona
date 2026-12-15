@@ -221,6 +221,27 @@ func (d *Store) DeleteRepoMirror(ctx context.Context, machineID, repoID string) 
 	})
 }
 
+func (d *Store) FinishStorageMirrorRemoval(ctx context.Context, machine, repo string, expected time.Time, disable bool, now time.Time) error {
+	return d.Transaction(ctx, func(tx pgx.Tx) error {
+		if expected.IsZero() {
+			if !disable {
+				return nil
+			}
+			return tx.QueryRow(ctx, `INSERT INTO repo_mirrors
+				(machine_id, repo_id, enabled, auto_sync, manual_only, sync_interval_minutes, updated_at)
+				VALUES ($1,$2,false,false,false,$3,$4) ON CONFLICT DO NOTHING RETURNING updated_at`,
+				machine, repo, repository.DefaultMirrorSyncIntervalMinutes, now).Scan(&now)
+		}
+		return tx.QueryRow(ctx, `UPDATE repo_mirrors SET
+			last_synced_at=NULL, last_head_commit='', last_default_ref='', last_error='', disk_bytes=0, consecutive_failures=0,
+			enabled=enabled AND NOT $4, auto_sync=auto_sync AND NOT $4, manual_only=manual_only AND NOT $4,
+			next_sync_at=CASE WHEN $4 THEN NULL ELSE next_sync_at END,
+			updated_at=GREATEST($5,updated_at + interval '1 microsecond')
+			WHERE machine_id=$1 AND repo_id=$2 AND updated_at=$3 RETURNING updated_at`,
+			machine, repo, expected, disable, now).Scan(&now)
+	})
+}
+
 func nullableRepoMirrorTime(t time.Time) *time.Time {
 	if t.IsZero() {
 		return nil

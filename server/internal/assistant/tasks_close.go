@@ -103,16 +103,20 @@ type closedTasksHost struct{ *Service }
 
 func (h closedTasksHost) ManagerIdentity() string { return h.managerIdentity() }
 
+func (h closedTasksHost) PhysicalAliases(machine string) []string { return h.physicalAliases(machine) }
+
 func (h closedTasksHost) WorkspaceBusy(record taskworkspace.Record) bool {
 	source := record.Plan.Source
 	if h.taskStartOnWay(source.TodoID) {
 		return true
 	}
-	machine := h.canonical(source.MachineID)
+	machines := h.PhysicalAliases(source.MachineID)
 	h.admission.mu.Lock()
 	defer h.admission.mu.Unlock()
-	if h.admission.machineClaims[machine] > 0 || h.admission.machineClaims[source.MachineID] > 0 {
-		return true
+	for _, machine := range machines {
+		if h.admission.machineClaims[machine] > 0 {
+			return true
+		}
 	}
 	for _, active := range h.admission.groupClaims {
 		if active > 0 {

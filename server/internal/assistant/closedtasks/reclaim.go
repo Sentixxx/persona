@@ -19,6 +19,7 @@ const MaxWorktreeTTLHours = taskworkspace.MaxRetentionHours
 type ReclaimHost interface {
 	platform.Base
 	ManagerIdentity() string
+	PhysicalAliases(string) []string
 	WorkspaceBusy(taskworkspace.Record) bool
 	ReleaseStoppedUses(context.Context, *taskworkspace.Record) error
 }
@@ -42,8 +43,9 @@ func (c Component) call(ctx context.Context, method string, req taskworkspace.Re
 
 type reclaimStore interface {
 	TaskWorkspace(context.Context, string, string) (*taskworkspace.Record, error)
-	CheckWorkspaceClaim(context.Context, taskworkspace.ReclaimCandidate, []taskworkspace.MergeProof) error
+	CheckWorkspaceClaim(context.Context, taskworkspace.ReclaimCandidate, []taskworkspace.MergeProof, taskworkspace.ReclaimWindow) error
 	ReclaimCandidates(context.Context, string, taskworkspace.ReclaimWindow) ([]taskworkspace.ReclaimCandidate, error)
+	ReconcileWorkspaceLease(context.Context, taskworkspace.ReclaimCandidate, time.Time) error
 	ClaimWorkspaceReclaim(context.Context, taskworkspace.ReclaimCandidate, taskworkspace.ReclaimWindow) (*taskworkspace.Record, []taskworkspace.MergeProof, error)
 	SaveWorkspaceReclaim(context.Context, taskworkspace.ReclaimCandidate, taskworkspace.Record) error
 	TakeWorkspaceMergeProbes(context.Context, taskworkspace.ReclaimCandidate) ([]string, error)
@@ -179,16 +181,32 @@ func (c Component) ReclaimClosed(ctx context.Context, now time.Time) {
 		if ctx.Err() != nil {
 			return
 		}
-		if err := c.reclaimClosed(ctx, st, candidate, window); err != nil {
+		if err := c.reclaimClosed(ctx, st, candidate, window, now); err != nil {
 			r, _ := candidate.Snapshot()
 			c.host.Logf("closed workspace %s retained: %v", r.OperationID, err)
 		}
 	}
 }
 
-func (c Component) reclaimClosed(ctx context.Context, st reclaimStore, candidate taskworkspace.ReclaimCandidate, window taskworkspace.ReclaimWindow) error {
+func hasWorkspaceReceipt(record *taskworkspace.Record) bool {
+	return record != nil && record.WorkspaceID != "" && record.OperationID != "" && record.NodeOperationID == record.OperationID &&
+		record.Plan.Source.MachineID != "" && record.Plan.Source.TodoID != "" && record.Plan.Digest != "" &&
+		record.InputDigest == taskworkspace.InputKey(record.Plan)
+}
+
+func (c Component) reclaimClosed(ctx context.Context, st reclaimStore, candidate taskworkspace.ReclaimCandidate, window taskworkspace.ReclaimWindow, now time.Time) error {
 	r, closedAt := candidate.Snapshot()
-	abort := !window.Includes(closedAt)
+	if r.ReclaimClaim != nil && !now.Before(r.ReclaimClaim.ExpiresAt) {
+		return st.ReconcileWorkspaceLease(ctx, candidate, now)
+	}
+	if r.ReclaimClaim != nil && r.ReclaimClaim.Attempt < 0 {
+		if now.Sub(r.ReclaimClaim.StartedAt) < 2*time.Minute || !c.storageNodeReachable(ctx, r.Plan.Source.MachineID) {
+			return nil
+		}
+		_, err := c.finishSelectedStorage(ctx, st, candidate, nil, window, nil)
+		return err
+	}
+	abort := !window.Includes(closedAt) || !hasWorkspaceReceipt(&r)
 	if abort && r.ReclaimClaim == nil {
 		return nil
 	}
@@ -228,7 +246,7 @@ func (c Component) reclaimClosed(ctx context.Context, st reclaimStore, candidate
 				return err
 			}
 			r = *current
-			candidate = taskworkspace.NewReclaimCandidate(r, closedAt)
+			candidate = candidate.WithRecord(r)
 		}
 		if len(r.Uses) != 0 {
 			return skip(problem("worktree_in_use"))
@@ -239,7 +257,7 @@ func (c Component) reclaimClosed(ctx context.Context, st reclaimStore, candidate
 		if err != nil {
 			return skip(err.(*taskworkspace.Problem))
 		}
-		if seen.OperationID != r.OperationID || seen.NodeOperationID != r.OperationID || seen.WorkspaceID != r.WorkspaceID || seen.InputDigest != r.InputDigest || seen.Plan.Digest != r.Plan.Digest {
+		if !r.MatchesReclaimReceipt(seen) {
 			return skip(problem("identity_mismatch"))
 		}
 		if reader, ok := c.host.(interface {
@@ -259,21 +277,26 @@ func (c Component) reclaimClosed(ctx context.Context, st reclaimStore, candidate
 		abort = true
 	}
 	if !abort {
+		candidate = candidate.WithAliases(c.host.PhysicalAliases(source.MachineID))
 		claimed, evidence, err := st.ClaimWorkspaceReclaim(ctx, candidate, window)
 		if err != nil {
-			return err
+			if r.ReclaimClaim == nil {
+				return err
+			}
+			abort = true
+		} else {
+			r, merges = *claimed, evidence
+			candidate = candidate.WithRecord(r).WithAliases(c.host.PhysicalAliases(source.MachineID))
 		}
-		r, merges = *claimed, evidence
-		candidate = taskworkspace.NewReclaimCandidate(r, closedAt)
 	}
 	if r.ReclaimClaim == nil {
 		return nil
 	}
-	if !abort && (st.CheckWorkspaceClaim(ctx, candidate, merges) != nil || c.host.WorkspaceBusy(r)) {
+	if !abort && (st.CheckWorkspaceClaim(ctx, candidate, merges, window) != nil || c.host.WorkspaceBusy(r)) {
 		abort = true
 	}
 	req := r.Request()
-	req.Reclaim = &taskworkspace.ReclaimRequest{Attempt: r.ReclaimClaim.Attempt, Abort: abort, Merges: merges}
+	req.Reclaim = &taskworkspace.ReclaimRequest{Attempt: r.ReclaimClaim.Attempt, Abort: abort, Merges: merges, ExpiresAt: r.ReclaimClaim.ExpiresAt}
 	result, err := c.call(ctx, taskworkspace.ReclaimMethod, req)
 	if err != nil {
 		result.Error = err.(*taskworkspace.Problem)

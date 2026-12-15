@@ -23,6 +23,30 @@ func TestBackendWorkspaceCapabilityFieldsAreAdditive(t *testing.T) {
 	}
 }
 
+func TestReclaimReceiptRequiresMachineAndPhysicalWorkspace(t *testing.T) {
+	record := Record{WorkspaceID: "ws", OperationID: "op", NodeOperationID: "op"}
+	record.Plan.RootPath, record.Plan.Source.MachineID = "/workspace/task", "box-a"
+	record.Plan.Digest, record.InputDigest = Hash(record.Plan), InputKey(record.Plan)
+	if !record.MatchesReclaimReceipt(record) {
+		t.Fatal("rejected the original physical receipt")
+	}
+	for name, change := range map[string]func(*Record){
+		"machine":   func(reply *Record) { reply.Plan.Source.MachineID = "box-b" },
+		"workspace": func(reply *Record) { reply.WorkspaceID = "other" },
+		"operation": func(reply *Record) { reply.OperationID = "replacement" },
+		"alias":     func(reply *Record) { reply.NodeOperationID = "previous" },
+		"missing":   func(reply *Record) { reply.NodeOperationID = "" },
+		"input":     func(reply *Record) { reply.InputDigest = "other" },
+		"plan":      func(reply *Record) { reply.Plan.Digest = "other" },
+	} {
+		reply := record
+		change(&reply)
+		if record.MatchesReclaimReceipt(reply) || reply.MatchesReclaimReceipt(record) {
+			t.Errorf("same path overrode mismatched %s", name)
+		}
+	}
+}
+
 func TestWorkspaceMirrorBudgetUsesOnlyNegotiatedRemoteHints(t *testing.T) {
 	var request Request
 	request.Plan.Source.Repositories.Repositories = []repositorywire.PreparationRepository{

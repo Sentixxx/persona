@@ -376,4 +376,42 @@ func TestBackendWorkspaceReplacesHeadAcrossMachinesWithSamePath(t *testing.T) {
 	if first.OperationID != next.OperationID || second.OperationID != retired.OperationID {
 		t.Fatalf("reclaim candidates = %s, %s", first.OperationID, second.OperationID)
 	}
+	if first.Plan.Source.MachineID != "box-b" || second.Plan.Source.MachineID != "box-a" ||
+		first.WorkspaceID == second.WorkspaceID || first.Plan.RootPath != second.Plan.RootPath || second.NodeOperationID != "" {
+		t.Fatalf("independent workspace identities changed: %+v, %+v", first, second)
+	}
+	if err := d.PutSetting(ctx, taskworkspace.RetentionSettingKey, window.Setting); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.ClaimWorkspaceReclaim(ctx, candidates[1], window); err == nil {
+		t.Fatal("claimed a retired workspace without a physical node receipt")
+	}
+	claimed, _, err := d.ClaimWorkspaceReclaim(ctx, candidates[0], window)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt := candidates[0].WithRecord(*claimed)
+	reply := *claimed
+	reply.ReclaimAttempt = taskworkspace.ClaimAttempt(*claimed)
+	reply.State, reply.Cleanup = "removed", &taskworkspace.CleanupResult{Removed: true}
+	reply.Plan.Source.MachineID = second.Plan.Source.MachineID
+	if err := d.SaveWorkspaceReclaim(ctx, attempt, reply); err != nil {
+		t.Fatal(err)
+	}
+	current, err := d.TaskWorkspace(ctx, "backend", first.OperationID)
+	if err != nil || current == nil || current.ReclaimClaim == nil || current.Cleanup != nil {
+		t.Fatalf("a different machine acknowledged the claim: %+v, %v", current, err)
+	}
+	reply.Plan.Source.MachineID = first.Plan.Source.MachineID
+	if err := d.SaveWorkspaceReclaim(ctx, attempt, reply); err != nil {
+		t.Fatal(err)
+	}
+	current, err = d.TaskWorkspace(ctx, "backend", first.OperationID)
+	if err != nil || current == nil || current.State != "removed" || current.ReclaimClaim != nil {
+		t.Fatalf("the correct receipt did not finish cleanup: %+v, %v", current, err)
+	}
+	other, err := d.TaskWorkspace(ctx, "backend", second.OperationID)
+	if err != nil || other == nil || other.Revision != retired.Revision || other.State != "cancelled" || other.Cleanup != nil || other.ReclaimClaim != nil {
+		t.Fatalf("cleanup changed the other machine's workspace: %+v, %v", other, err)
+	}
 }
