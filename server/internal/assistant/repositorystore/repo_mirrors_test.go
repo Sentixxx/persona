@@ -6,8 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/nwverse/persona/server/internal/assistant/repository"
+	repository "github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -61,6 +62,7 @@ func TestRepoMirrorsStoreCRUDAndQueries(t *testing.T) {
 	syncedAt := now.Add(time.Minute)
 	nextSync := now.Add(31 * time.Minute)
 	if err := d.SaveRepoMirrorSyncResult(ctx, "dev1", "repo_web", repository.RepoMirrorSyncUpdate{
+		ExpectedUpdatedAt:   saved.UpdatedAt,
 		LastSyncedAt:        &syncedAt,
 		LastHeadCommit:      "0123456789abcdef0123456789abcdef01234567",
 		LastDefaultRef:      "refs/heads/main",
@@ -85,7 +87,8 @@ func TestRepoMirrorsStoreCRUDAndQueries(t *testing.T) {
 
 	// A sync update preserves last_synced_at when nil and clears next_sync_at when nil.
 	if err := d.SaveRepoMirrorSyncResult(ctx, "dev1", "repo_web", repository.RepoMirrorSyncUpdate{
-		UpdatedAt: now.Add(90 * time.Second),
+		ExpectedUpdatedAt: stored.UpdatedAt,
+		UpdatedAt:         now.Add(90 * time.Second),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +136,8 @@ func TestCreateOnDemandRepoMirrorKeepsSavedConfig(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := d.CreateOnDemandRepoMirror(ctx, "dev1", "repo_disabled", now.Add(time.Minute))
+	policy := repository.DefaultRepoMirrorPolicy()
+	got, err := d.CreateOnDemandRepoMirror(ctx, "dev1", "repo_disabled", policy, now.Add(time.Minute))
 	if err != nil || got == nil || got.Enabled || got.AutoSync || got.SyncIntervalMinutes != 60 || !got.UpdatedAt.Equal(now) {
 		t.Fatalf("expected the saved opt-out after enrollment conflict: %+v, %v", got, err)
 	}
@@ -146,7 +150,7 @@ func TestCreateOnDemandRepoMirrorKeepsSavedConfig(t *testing.T) {
 	for i := range callers {
 		wg.Go(func() {
 			<-start
-			records[i], errs[i] = d.CreateOnDemandRepoMirror(ctx, "dev1", "repo_web", now.Add(time.Duration(i)*time.Second))
+			records[i], errs[i] = d.CreateOnDemandRepoMirror(ctx, "dev1", "repo_web", policy, now.Add(time.Duration(i)*time.Second))
 		})
 	}
 	close(start)
@@ -162,6 +166,128 @@ func TestCreateOnDemandRepoMirrorKeepsSavedConfig(t *testing.T) {
 	}
 	if due, err := d.ListDueAutoSyncRepoMirrors(ctx, now.Add(time.Hour)); err != nil || len(due) != 0 {
 		t.Fatalf("on-demand enrollment should not schedule periodic sync: %+v, %v", due, err)
+	}
+	policy.Mode = repository.RepoMirrorAutoSync
+	auto, err := d.CreateOnDemandRepoMirror(ctx, "dev2", "repo_web", policy, now)
+	if err != nil || auto == nil || !auto.Enabled || !auto.AutoSync || !auto.NextSyncAt.Equal(now.Add(30*time.Minute)) {
+		t.Fatalf("auto-sync enrollment = %+v, %v", auto, err)
+	}
+	if due, err := d.ListDueAutoSyncRepoMirrors(ctx, now.Add(29*time.Minute)); err != nil || len(due) != 0 {
+		t.Fatalf("cold enrollment entered the due queue: %+v, %v", due, err)
+	}
+	if due, err := d.ListDueAutoSyncRepoMirrors(ctx, now.Add(time.Hour)); err != nil || len(due) != 1 {
+		t.Fatalf("enrolled mirror never became due: %+v, %v", due, err)
+	}
+}
+
+func TestRepoMirrorSyncResultUsesSelectedRowVersion(t *testing.T) {
+	d := open(t)
+	ctx := t.Context()
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	const machine, repo = "dev1", "repo_web"
+	policy := repository.DefaultRepoMirrorPolicy()
+	policy.Mode = repository.RepoMirrorAutoSync
+	started, err := d.CreateOnDemandRepoMirror(ctx, machine, repo, policy, now)
+	if err != nil || started == nil {
+		t.Fatalf("enroll = %+v, %v", started, err)
+	}
+
+	// Both operations can read the same application clock time.
+	next := now.Add(45 * time.Minute)
+	cfg := *started
+	cfg.SyncIntervalMinutes, cfg.NextSyncAt = 45, next
+	edited, err := d.UpsertRepoMirrorConfig(ctx, cfg)
+	if err != nil || !edited.UpdatedAt.After(started.UpdatedAt) {
+		t.Fatalf("interval edit did not advance version: %+v, %v", edited, err)
+	}
+	update := repository.RepoMirrorSyncUpdate{
+		ExpectedUpdatedAt: started.UpdatedAt, UpdatedAt: now.Add(time.Minute),
+		LastSyncedAt: &now, NextSyncAt: &started.NextSyncAt,
+		LastHeadCommit: "late-head", HasDiskBytes: true, DiskBytes: 4096,
+	}
+	if err := d.SaveRepoMirrorSyncResult(ctx, machine, repo, update); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := d.RepoMirror(ctx, machine, repo)
+	if err != nil || stored == nil || !stored.NextSyncAt.Equal(next) || stored.LastHeadCommit != "" ||
+		stored.DiskBytes != 0 || stored.SyncIntervalMinutes != 45 {
+		t.Fatalf("late result changed edited config: %+v, %v", stored, err)
+	}
+
+	update.ExpectedUpdatedAt = edited.UpdatedAt
+	cfg.AutoSync, cfg.ManualOnly = false, true
+	manual, err := d.UpsertRepoMirrorConfig(ctx, cfg)
+	if err != nil || !manual.UpdatedAt.After(edited.UpdatedAt) {
+		t.Fatalf("manual edit did not advance version: %+v, %v", manual, err)
+	}
+	if err := d.SaveRepoMirrorSyncResult(ctx, machine, repo, update); err != nil {
+		t.Fatal(err)
+	}
+	stored, err = d.CreateOnDemandRepoMirror(ctx, machine, repo, policy, now.Add(time.Minute))
+	if err != nil || stored == nil || !stored.ManualOnly || !stored.Enabled || stored.AutoSync || stored.DiskBytes != 0 || !stored.NextSyncAt.IsZero() || stored.LastHeadCommit != "" {
+		t.Fatalf("late result or enrollment changed manual config: %+v, %v", stored, err)
+	}
+	update.ExpectedUpdatedAt = manual.UpdatedAt
+	cfg.Enabled, cfg.ManualOnly = false, false
+	if _, err := d.UpsertRepoMirrorConfig(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SaveRepoMirrorSyncResult(ctx, machine, repo, update); err != nil {
+		t.Fatal(err)
+	}
+	stored, err = d.CreateOnDemandRepoMirror(ctx, machine, repo, policy, now.Add(time.Minute))
+	if err != nil || stored == nil || stored.Enabled || stored.DiskBytes != 0 || !stored.NextSyncAt.IsZero() || stored.LastHeadCommit != "" {
+		t.Fatalf("late result or enrollment changed disabled config: %+v, %v", stored, err)
+	}
+
+	if err := d.DeleteRepoMirror(ctx, machine, repo); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SaveRepoMirrorSyncResult(ctx, machine, repo, update); err != nil {
+		t.Fatal(err)
+	}
+	if stored, err := d.RepoMirror(ctx, machine, repo); err != nil || stored != nil {
+		t.Fatalf("late result restored deleted config: %+v, %v", stored, err)
+	}
+
+	rebuilt, err := d.CreateOnDemandRepoMirror(ctx, machine, repo, policy, now.Add(time.Minute))
+	if err != nil || rebuilt == nil {
+		t.Fatalf("re-enroll = %+v, %v", rebuilt, err)
+	}
+	if err := d.SaveRepoMirrorSyncResult(ctx, machine, repo, update); err != nil {
+		t.Fatal(err)
+	}
+	if stored, err := d.RepoMirror(ctx, machine, repo); err != nil || stored == nil ||
+		!stored.NextSyncAt.Equal(rebuilt.NextSyncAt) || stored.LastHeadCommit != "" {
+		t.Fatalf("late result changed rebuilt config: %+v, %v", stored, err)
+	}
+}
+
+func TestLegacyAndManualOnlyMirrorsCoexist(t *testing.T) {
+	d := open(t)
+	ctx := t.Context()
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	if err := d.Transaction(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO repo_mirrors (machine_id,repo_id,enabled,auto_sync,updated_at)
+			VALUES ('old-node','repo_web',TRUE,FALSE,$1)`, now)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.UpsertRepoMirrorConfig(ctx, repository.RepoMirrorRecord{
+		MachineID: "manual-node", RepoID: "repo_web", Enabled: true, ManualOnly: true, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	policy := repository.DefaultRepoMirrorPolicy()
+	for machine, manual := range map[string]bool{"old-node": false, "manual-node": true} {
+		got, err := d.CreateOnDemandRepoMirror(ctx, machine, "repo_web", policy, now.Add(time.Minute))
+		if err != nil || got == nil || !got.Enabled || got.AutoSync || got.ManualOnly != manual || !got.NextSyncAt.IsZero() {
+			t.Fatalf("enrollment overwrote %s's override: %+v, %v", machine, got, err)
+		}
+	}
+	if due, err := d.ListDueAutoSyncRepoMirrors(ctx, now.Add(24*time.Hour)); err != nil || len(due) != 0 {
+		t.Fatalf("foreground-only rows entered the background queue: %+v, %v", due, err)
 	}
 }
 

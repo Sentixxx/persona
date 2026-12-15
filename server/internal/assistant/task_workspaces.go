@@ -58,13 +58,7 @@ func (s *Service) backendWorkspaceCall(ctx context.Context, method string, req t
 	var result taskworkspace.Record
 	timeout := taskworkspace.RPCTimeout
 	if method == "prepare" {
-		remoteRepos := 0
-		for _, source := range req.Plan.Source.Repositories.Repositories {
-			if source.Local == nil {
-				remoteRepos++
-			}
-		}
-		timeout = taskworkspace.PrepareTimeout(remoteRepos)
+		timeout = req.PrepareTimeout()
 	}
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -188,9 +182,9 @@ func (s *Service) prepareBackendWorkspace(ctx context.Context, id, op string, re
 			}
 		}
 	}
-	req := r.Request()
-	req.MirrorRepos = s.prepareEnabledMirrorsForWorkspace(ctx, r)
-	result, err := s.backendWorkspaceCall(ctx, "prepare", req)
+	result, err := s.repoMirrors().PrepareWorkspace(ctx, r.Request(), support.MirrorCacheOnly, func(ctx context.Context, req taskworkspace.Request) (taskworkspace.Record, error) {
+		return s.backendWorkspaceCall(ctx, "prepare", req)
+	})
 	if err != nil {
 		result = *r
 		result.Error = err.(*taskworkspace.Problem)

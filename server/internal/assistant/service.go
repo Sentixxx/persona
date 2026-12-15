@@ -27,6 +27,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistant/references"
+	"github.com/nwverse/persona/server/internal/assistant/repomirrors"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistant/saved"
@@ -425,10 +426,10 @@ type Service struct {
 
 	topicFollowups topicFollowupBook // topic_followup.go: activity in already linked task topics
 
-	reviewDismissals  taskReviewDismissalBook // task_review_dismissals.go
-	supervisorSettles supervisorSettleBook    // decision_supervisor_reply.go: exact choices waiting for their send (#13041)
-	repoRootsMu       sync.Mutex              // pr_number_ref.go: one write of the repository roots at a time
-	repoMirrors       repoMirrorSyncState     // repo_mirrors.go: opt-in low-frequency periodic mirror sync
+	reviewDismissals     taskReviewDismissalBook // task_review_dismissals.go
+	supervisorSettles    supervisorSettleBook    // decision_supervisor_reply.go: exact choices waiting for their send (#13041)
+	repoRootsMu          sync.Mutex              // pr_number_ref.go: one write of the repository roots at a time
+	repomirrorsComponent atomic.Pointer[repomirrors.Component]
 	// ownerVerifiesAll: every deployed task asks the owner to verify, not only the big ones (ownerVerifies; tests).
 	ownerVerifiesAll         bool
 	later                    laterBook    // later.go: questions that can wait for a briefing
@@ -676,7 +677,7 @@ func New(o Options) *Service {
 	s.registerTreeModules(reg)
 	s.resourceRoutes()
 	s.repositoryRoutes()
-	s.repoMirrorRoutes()
+	reg.Register(s.repoMirrors())
 	s.taskRoutes()
 	s.viewActionRoutes()
 	s.todayRoutes()
