@@ -30,7 +30,7 @@ const outboundIdentityKey = "assistant.outbound_identity"
 // can tighten it for deterministic timeout fallback verification.
 var (
 	outboundChatTitleTimeout = 1500 * time.Millisecond
-	outboundPrepareWait      = 5 * time.Second
+	outboundPrepareWait      = 10 * time.Second
 )
 
 var (

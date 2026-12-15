@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -713,4 +714,349 @@ func TestLarkCLIOutboundReplyAndThreadFidelity(t *testing.T) {
 	if err != nil || exclDMSend.Outcome != connectorwire.OutboundOutcomeRefused {
 		t.Fatalf("excluded DM send = %+v, err=%v, want refused", exclDMSend, err)
 	}
+}
+
+func countCLILogLines(t *testing.T, logPath, substr string) int {
+	t.Helper()
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0
+		}
+		t.Fatal(err)
+	}
+	count := 0
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		if line != "" && strings.Contains(line, substr) {
+			count++
+		}
+	}
+	return count
+}
+
+func writeBarrierOutboundCLI(t *testing.T, logPath, readyDir, goDir string) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "fake-lark-barrier.sh")
+	script := `#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> "` + logPath + `"
+if [ "${1:-}" = "--profile" ]; then
+  shift 2
+fi
+if [ "${1:-}" = "auth" ] && [ "${2:-}" = "status" ]; then
+  printf 'ready\n' > "` + readyDir + `/auth.fifo"
+  IFS= read -r _ < "` + goDir + `/auth.fifo"
+  printf '%s\n' '{"appId":"cli_example","brand":"feishu","identities":{"user":{"status":"ready","openId":"ou_example_owner","userName":"Example Owner","tokenStatus":"valid","scopes":["im:chat:read","im:message:readonly","im:message:send_as_user","im:chat.members:read"]}}}'
+  exit 0
+fi
+if [ "${1:-}" = "im" ] && [ "${2:-}" = "chats" ] && [ "${3:-}" = "get" ]; then
+  printf 'ready\n' > "` + readyDir + `/chat.fifo"
+  IFS= read -r _ < "` + goDir + `/chat.fifo"
+  printf '%s\n' '{"ok":true,"data":{"chat_id":"oc_example_group","name":"Example Team","chat_mode":"group","chat_type":"group"}}'
+  exit 0
+fi
+printf '%s\n' '{"ok":true,"data":{}}'
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+func startFIFOBarrier(t *testing.T, names []string) (readyDir, goDir string, arrived <-chan string, release func(...string), cleanup func()) {
+	t.Helper()
+	dir := t.TempDir()
+	readyDir = filepath.Join(dir, "ready")
+	goDir = filepath.Join(dir, "go")
+	if err := os.MkdirAll(readyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(goDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	readyFiles := make(map[string]*os.File, len(names))
+	goFiles := make(map[string]*os.File, len(names))
+	closeAll := func() {
+		for _, f := range readyFiles {
+			_ = f.Close()
+		}
+		for _, f := range goFiles {
+			_ = f.Close()
+		}
+	}
+	for _, name := range names {
+		rp := filepath.Join(readyDir, name+".fifo")
+		gp := filepath.Join(goDir, name+".fifo")
+		if err := makeThreadTestFIFO(rp); err != nil {
+			closeAll()
+			t.Fatal(err)
+		}
+		if err := makeThreadTestFIFO(gp); err != nil {
+			closeAll()
+			t.Fatal(err)
+		}
+		// Open both FIFOs synchronously with O_RDWR before launching readers or
+		// returning: writes to readyF/goF never block even if a subprocess exits
+		// early, and cleanup wakes every blocked Read without ENXIO races.
+		rf, err := os.OpenFile(rp, os.O_RDWR, 0)
+		if err != nil {
+			closeAll()
+			t.Fatal(err)
+		}
+		readyFiles[name] = rf
+		gf, err := os.OpenFile(gp, os.O_RDWR, 0)
+		if err != nil {
+			closeAll()
+			t.Fatal(err)
+		}
+		goFiles[name] = gf
+	}
+
+	arrCh := make(chan string, len(names))
+	var readyWG sync.WaitGroup
+	for _, name := range names {
+		rf := readyFiles[name]
+		readyWG.Add(1)
+		go func(k string, f *os.File) {
+			defer readyWG.Done()
+			buf := make([]byte, 32)
+			n, err := f.Read(buf)
+			if err == nil && n > 0 && strings.HasPrefix(string(buf[:n]), "ready") {
+				arrCh <- k
+			}
+		}(name, rf)
+	}
+
+	var (
+		mu       sync.Mutex
+		released = make(map[string]bool, len(names))
+		closed   bool
+	)
+	release = func(targets ...string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if closed {
+			return
+		}
+		if len(targets) == 0 {
+			targets = names
+		}
+		for _, name := range targets {
+			if released[name] {
+				continue
+			}
+			if gf, ok := goFiles[name]; ok {
+				released[name] = true
+				_, _ = gf.WriteString("go\n")
+			}
+		}
+	}
+
+	var cleanupOnce sync.Once
+	cleanup = func() {
+		cleanupOnce.Do(func() {
+			mu.Lock()
+			if !closed {
+				for _, name := range names {
+					if !released[name] {
+						released[name] = true
+						_, _ = goFiles[name].WriteString("go\n")
+					}
+					_, _ = readyFiles[name].WriteString("abort\n")
+				}
+			}
+			mu.Unlock()
+			readyWG.Wait()
+			mu.Lock()
+			if !closed {
+				closed = true
+				closeAll()
+			}
+			mu.Unlock()
+		})
+	}
+	t.Cleanup(cleanup)
+	return readyDir, goDir, arrCh, release, cleanup
+}
+
+func TestLarkCLIOutboundPreparePreflightConcurrencyAndReuse(t *testing.T) {
+	requirePOSIXThreadTest(t)
+
+	logPath := filepath.Join(t.TempDir(), "barrier.log")
+	names := []string{"chat", "auth"}
+	readyDir, goDir, arrived, release, cleanup := startFIFOBarrier(t, names)
+	bin := writeBarrierOutboundCLI(t, logPath, readyDir, goDir)
+
+	r := adapter.New(adapter.Config{Bin: bin, Profile: "example", Timeout: 5 * time.Second})
+	c := NewWithRunner(r)
+
+	prepCtx, cancel := context.WithTimeout(i18n.With(context.Background(), i18n.En), 5*time.Second)
+	defer cancel()
+
+	type prepOutcome struct {
+		res connectorwire.OutboundPrepareResult
+		err error
+	}
+	done := make(chan prepOutcome, 1)
+	go func() {
+		res, err := c.PrepareOutbound(prepCtx, connectorwire.OutboundPrepare{
+			Channel: "larkcli",
+			Target:  "oc_example_group",
+			Text:    "Shipping now.",
+			ReplyTo: "om_example_parent_1",
+		})
+		done <- prepOutcome{res: res, err: err}
+	}()
+
+	seen := map[string]bool{}
+	deadline := time.After(4 * time.Second)
+	for len(seen) < len(names) {
+		select {
+		case k := <-arrived:
+			seen[k] = true
+		case <-deadline:
+			release()
+			cancel()
+			<-done
+			_, _ = r.AuthStatus(context.Background())
+			cleanup()
+			t.Fatalf("preflight calls did not execute concurrently; arrived=%v want=%v", seen, names)
+		}
+	}
+
+	release()
+	out := <-done
+	cleanup()
+
+	if out.err != nil || !out.res.Supported || len(out.res.Options) != 2 {
+		t.Fatalf("concurrent PrepareOutbound = %+v, err=%v", out.res, out.err)
+	}
+	for _, opt := range out.res.Options {
+		if opt.Disabled {
+			t.Fatalf("expected enabled option %s, got %+v", opt.OptionKey, opt)
+		}
+		if opt.ResolvedName != "Example Team" {
+			t.Fatalf("option %s ResolvedName = %q, want Example Team", opt.OptionKey, opt.ResolvedName)
+		}
+	}
+	if got := countCLILogLines(t, logPath, "+messages-mget"); got != 0 {
+		t.Fatalf("+messages-mget invoked %d times, want 0", got)
+	}
+}
+
+func TestLarkCLIOutboundPreparePreflightExclusionZeroLeakage(t *testing.T) {
+	requirePOSIXThreadTest(t)
+	enCtx := i18n.With(context.Background(), i18n.En)
+	wantExcluded := i18n.T(i18n.En, "assistant-outbound.larkcli_chat_excluded")
+
+	t.Run("direct-chats exclusion skips speculative mget and leaks zero metadata", func(t *testing.T) {
+		logPath := filepath.Join(t.TempDir(), "excl-dm.log")
+		bin := writeFakeOutboundCLI(t, logPath)
+		t.Setenv("LARKCLI_OUTBOUND_AUTH", "send_as_user")
+		r := adapter.New(adapter.Config{Bin: bin, Profile: "example", Timeout: 5 * time.Second})
+		c := NewWithRunner(r)
+		if err := c.SetManagedInboxVisibility(nil, true); err != nil {
+			t.Fatal(err)
+		}
+
+		res, err := c.PrepareOutbound(enCtx, connectorwire.OutboundPrepare{
+			Channel: "larkcli",
+			Target:  "oc_example_bot_dm",
+			Text:    "Private reply",
+			ReplyTo: "om_example_bot_dm",
+		})
+		if err != nil || !res.Supported || len(res.Options) != 2 {
+			t.Fatalf("direct-excluded prepare = %+v, err=%v", res, err)
+		}
+		for _, opt := range res.Options {
+			if !opt.Disabled || opt.UnavailableReason != wantExcluded ||
+				opt.ResolvedName != "" || opt.Detail != "" || opt.Hint != "" ||
+				opt.ChatScope != connectorwire.OutboundChatScopeUnknown {
+				t.Fatalf("direct-excluded option leaked metadata: %+v", opt)
+			}
+		}
+		if got := countCLILogLines(t, logPath, "+messages-mget"); got != 0 {
+			t.Fatalf("direct-chats excluded DM invoked +messages-mget %d times, want 0", got)
+		}
+	})
+
+	t.Run("exclusion during concurrent preflight hides all metadata", func(t *testing.T) {
+		logPath := filepath.Join(t.TempDir(), "excl-toctou-cancel.log")
+		names := []string{"chat", "auth"}
+		readyDir, goDir, arrived, release, cleanup := startFIFOBarrier(t, names)
+		bin := writeBarrierOutboundCLI(t, logPath, readyDir, goDir)
+
+		r := adapter.New(adapter.Config{Bin: bin, Profile: "example", Timeout: 5 * time.Second})
+		c := NewWithRunner(r)
+
+		prepCtx, cancel := context.WithTimeout(enCtx, 5*time.Second)
+		defer cancel()
+
+		type prepOutcome struct {
+			res connectorwire.OutboundPrepareResult
+			err error
+		}
+		done := make(chan prepOutcome, 1)
+		go func() {
+			res, err := c.PrepareOutbound(prepCtx, connectorwire.OutboundPrepare{
+				Channel: "larkcli",
+				Target:  "oc_example_group",
+				Text:    "Sensitive reply",
+				ReplyTo: "om_example_parent_1",
+			})
+			done <- prepOutcome{res: res, err: err}
+		}()
+
+		seen := map[string]bool{}
+		deadline := time.After(4 * time.Second)
+		for len(seen) < len(names) {
+			select {
+			case k := <-arrived:
+				seen[k] = true
+			case <-deadline:
+				release()
+				cancel()
+				<-done
+				_, _ = r.AuthStatus(context.Background())
+				cleanup()
+				t.Fatalf("TOCTOU preflight calls did not enter concurrently; arrived=%v", seen)
+			}
+		}
+
+		if err := c.SetManagedInboxVisibility([]string{"oc_example_group"}, false); err != nil {
+			release()
+			cancel()
+			<-done
+			_, _ = r.AuthStatus(context.Background())
+			cleanup()
+			t.Fatal(err)
+		}
+
+		release("chat", "auth")
+		var out prepOutcome
+		select {
+		case out = <-done:
+		case <-time.After(3 * time.Second):
+			release()
+			cancel()
+			<-done
+			_, _ = r.AuthStatus(context.Background())
+			cleanup()
+			t.Fatal("PrepareOutbound hung after exclusion")
+		}
+		release()
+		cleanup()
+
+		if out.err != nil || !out.res.Supported || len(out.res.Options) != 2 {
+			t.Fatalf("TOCTOU-excluded prepare = %+v, err=%v", out.res, out.err)
+		}
+		for _, opt := range out.res.Options {
+			if !opt.Disabled || opt.UnavailableReason != wantExcluded ||
+				opt.ResolvedName != "" || opt.Detail != "" || opt.Hint != "" ||
+				opt.ChatScope != connectorwire.OutboundChatScopeUnknown {
+				t.Fatalf("TOCTOU-excluded option leaked metadata: %+v", opt)
+			}
+		}
+	})
 }

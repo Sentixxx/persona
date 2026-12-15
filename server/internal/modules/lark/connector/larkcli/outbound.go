@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/connectorwire"
@@ -92,8 +93,16 @@ func (c *Connector) PrepareOutbound(ctx context.Context, req connectorwire.Outbo
 		}, nil
 	}
 
-	botChat, botErr := c.runner.GetChatAs(ctx, "bot", target)
-	auth, authErr := c.runner.AuthStatus(ctx)
+	var (
+		botChat   adapter.Chat
+		botErr    error
+		auth      adapter.AuthStatus
+		authErr   error
+		preflight sync.WaitGroup
+	)
+	preflight.Go(func() { botChat, botErr = c.runner.GetChatAs(ctx, "bot", target) })
+	preflight.Go(func() { auth, authErr = c.runner.AuthStatus(ctx) })
+	preflight.Wait()
 
 	var (
 		chatType string
