@@ -22,6 +22,21 @@ function hostOf(src: string): string {
 const gateClass =
   "my-0.5 inline-flex items-center gap-1.5 rounded-chip bg-inset px-2.5 py-1 text-label text-ink-2 shadow-btn hover:bg-hover hover:text-ink";
 
+export function ExternalImageConsent({ src, alt, failed, onAllow }: { src: string; alt: string; failed?: boolean; onAllow: () => void }) {
+  return (
+    <button
+      type="button"
+      className={gateClass}
+      title={alt || src}
+      data-external-image={failed ? "retry" : "gate"}
+      onClick={onAllow}
+    >
+      <Icon name="image" size={14} />
+      <span className="[overflow-wrap:anywhere]">{t(failed ? "ui-externalimage.image_retry" : "ui-externalimage.image_load", { host: hostOf(src) })}</span>
+    </button>
+  );
+}
+
 /** A picture inside a line of text: the line's height, its own width. */
 const INLINE: CSSProperties = { display: "inline", height: "1.2em", width: "auto", maxWidth: "none", verticalAlign: "-0.25em", borderRadius: 3 };
 
@@ -34,19 +49,7 @@ export function ExternalImageGate({ node: _node, src = "", alt = "", ...rest }: 
   const [gate, setGate] = useState<GateState>("idle");
   if (through && !ask) return <SignedImg src={remoteImageURL(src, INLINE_SIZE)} alt={alt} decoding="async" loading="lazy" style={INLINE} />;
   if (gate !== "loading") {
-    const host = hostOf(src);
-    return (
-      <button
-        type="button"
-        className={gateClass}
-        title={alt || src}
-        data-external-image={gate === "failed" ? "retry" : "gate"}
-        onClick={() => setGate("loading")}
-      >
-        <Icon name="image" size={14} />
-        <span>{t(gate === "failed" ? "ui-externalimage.image_retry" : "ui-externalimage.image_load", { host })}</span>
-      </button>
-    );
+    return <ExternalImageConsent src={src} alt={alt} failed={gate === "failed"} onAllow={() => setGate("loading")} />;
   }
   // The src reaches an <img> only after the tap, and the request carries no Referer header.
   const load = through ? remoteImageURL(src, VIEWER_SIZE) : src;

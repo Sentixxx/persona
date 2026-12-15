@@ -4,9 +4,32 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
 )
+
+func TestDecisionImageRequiresExactRoundAndPublicSlot(t *testing.T) {
+	now := time.Now().UTC()
+	evidence := &Evidence{Screenshots: []Screenshot{{Committed: true}, {TodoImage: "attachment"}, {Path: "private.png", UploadError: CodeInvalidFormat}}}
+	view := evidence.ToTodoView()
+	view.BindImages("example", now)
+	key := "decision-" + now.Format(time.RFC3339Nano) + "-"
+	if len(view.Screenshots) != 2 || view.Screenshots[0].ImageURL != "/api/v1/todos/example/images/"+key+"0" || view.Screenshots[1].ImageURL != "" {
+		t.Fatalf("unexpected URLs %+v", view)
+	}
+	if index, ok := ImageSlot(key+"0", now, evidence); !ok || index != 0 {
+		t.Fatal("missing valid slot")
+	}
+	for _, suffix := range []string{"", "00", "1", "2", "4", "-1", "0?x"} {
+		if _, ok := ImageSlot(key+suffix, now, evidence); ok {
+			t.Errorf("accepted slot %q", suffix)
+		}
+	}
+	if _, ok := ImageSlot(key+"0", now.Add(time.Nanosecond), evidence); ok {
+		t.Fatal("accepted a previous round")
+	}
+}
 
 func TestEvidenceRejectsInvalidSources(t *testing.T) {
 	for _, input := range []Evidence{

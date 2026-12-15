@@ -156,11 +156,12 @@ func acceptCardDue(a *acceptAsk) bool {
 }
 
 type acceptBook struct {
-	mu      sync.Mutex
-	writing sync.Mutex // serializes outside raises and their caller refs
-	loaded  bool
-	asks    map[string]*acceptAsk       // by todo id
-	outside map[string]*outsideDecision // by outside decision id
+	decisionScratchRoot string
+	mu                  sync.Mutex
+	writing             sync.Mutex // serializes outside raises and their caller refs
+	loaded              bool
+	asks                map[string]*acceptAsk       // by todo id
+	outside             map[string]*outsideDecision // by outside decision id
 }
 
 // loadAcceptLocked reads the asks once and reports whether they are in memory; s.accept.mu is held. A failed read

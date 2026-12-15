@@ -518,9 +518,14 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 	}
 	// The knowledge base in its directory, kept as its manager.json's kb section says (over the hub's hello). The model
 	// providers' keys are sealed with its own secret.key.
+	var scratchRoot string
+	if filepath.IsAbs(o.HostDataDir) {
+		scratchRoot = filepath.Join(o.HostDataDir, "assistant", ".scratch")
+	}
 	svc = New(Options{Hub: bh, Store: func() Store { return assistantStore }, Logf: logf, Devices: devs,
-		ModulesOff: modulesOff, // the built-in modules switched off (modules.go)
-		KB:         &knowledge.Options{Dir: o.KBDir, KeyDir: o.HandlesDir}, SecretKey: o.SecretKey,
+		DecisionScratchRoot: scratchRoot,
+		ModulesOff:          modulesOff, // the built-in modules switched off (modules.go)
+		KB:                  &knowledge.Options{Dir: o.KBDir, KeyDir: o.HandlesDir}, SecretKey: o.SecretKey,
 		Trust: devs, AgentDirs: devs, HerdrSessions: devs, OrcaChats: devs, ID: o.ID, Build: version, RepositoryConfig: o.ConfigFile,
 		RemoteImageCache: filepath.Join(home, "cache", "remote-images")})
 	// A node can reconnect before the scheduler starts. Its restored approval

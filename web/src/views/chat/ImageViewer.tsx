@@ -30,6 +30,7 @@ const ImageEditor = lazyPage(() => import("./ImageEditor").then((m) => m.ImageEd
 export interface ViewerImage {
   id: string;
   src: string;
+  referrerPolicy?: ReferrerPolicy;
   mime?: string;
   /** The original reference in a reply, separate from the authenticated URL used to display it. */
   image?: QuoteComment["image"];
@@ -476,6 +477,7 @@ export function ImageViewer({
             key={`${cur.id}:${usingFallback}`}
             ref={picture}
             src={signedPreviewSrc}
+            referrerPolicy={cur.referrerPolicy}
             alt=""
             draggable={false}
             onLoad={(e) => setNatural({ width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight })}

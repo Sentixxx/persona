@@ -203,6 +203,7 @@ func (s *Service) todoAsksInZone(ctx context.Context, loc *time.Location, ids ma
 			}
 			if w.ask.VisualEvidence.HasAny() && s.visualDecisionVisible(ctx, w.todo, &w.ask) {
 				a.VisualEvidence = w.ask.VisualEvidence.ToTodoView()
+				a.VisualEvidence.BindImages(w.todo, w.ask.AskedAt)
 				if plain := formatVisualEvidencePlain(l, w.ask.VisualEvidence); plain != "" {
 					if a.Question != "" {
 						a.Question += "\n\n" + plain

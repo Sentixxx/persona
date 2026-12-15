@@ -10,8 +10,13 @@ import (
 	_ "image/png"
 	"net/http"
 	"net/url"
+	"path/filepath"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/localimage"
+	"github.com/nwverse/persona/server/internal/assistant/visualevidence"
+	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
@@ -147,7 +152,13 @@ func (s *Service) todoImageHandler(notFound func(http.ResponseWriter)) http.Hand
 			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
 			return
 		}
-		img, err := s.todoImageContent(r.Context(), r.PathValue("id"), r.PathValue("image"))
+		var img db.TodoImage
+		var err error
+		if strings.HasPrefix(r.PathValue("image"), "decision-") {
+			img, err = s.decisionImageContent(r.Context(), r.PathValue("id"), r.PathValue("image"))
+		} else {
+			img, err = s.todoImageContent(r.Context(), r.PathValue("id"), r.PathValue("image"))
+		}
 		if errors.Is(err, db.ErrTodoImageNotFound) {
 			notFound(w)
 			return
@@ -162,6 +173,41 @@ func (s *Service) todoImageHandler(notFound func(http.ResponseWriter)) http.Hand
 		h.Set("Cache-Control", "private, no-store")
 		_, _ = w.Write(img.Data)
 	}
+}
+
+func (s *Service) decisionImageContent(ctx context.Context, todoID, imageID string) (db.TodoImage, error) {
+	for _, round := range s.acceptanceRoundsOf(ctx, false, map[string]bool{todoID: true}) {
+		ask := &round.ask
+		index, valid := visualevidence.ImageSlot(imageID, ask.AskedAt, ask.VisualEvidence)
+		if !valid || round.todo != todoID || !s.visualDecisionVisible(ctx, todoID, ask) {
+			break
+		}
+		task, ok := s.todoNow(todoID)
+		if !ok {
+			break
+		}
+		readCtx, cancel := context.WithTimeout(ctx, visualevidence.PerImageTimeout)
+		data, _, err := s.readVisualScreenshotBytes(readCtx, task, ask.VisualEvidence.Screenshots[index])
+		cancel()
+		mime, _, valid := botcard.DetectImageMIME(data)
+		if err == nil && valid && s.visualDecisionVisible(ctx, todoID, ask) {
+			return db.TodoImage{Mime: mime, Data: data}, nil
+		}
+	}
+	return db.TodoImage{}, db.ErrTodoImageNotFound
+}
+
+func (s *Service) readVisualScreenshotBytes(ctx context.Context, task Todo, shot visualevidence.Screenshot) ([]byte, string, error) {
+	path, err := visualevidence.ValidateImagePathSyntax(shot.Path)
+	if err != nil || !filepath.IsAbs(path) {
+		return nil, visualevidence.CodeInvalidPath, errors.New("invalid image path")
+	}
+	root := s.accept.decisionScratchRoot
+	if (shot.MachineID == "" || s.sameMachine(shot.MachineID, s.settings(ctx).MachineID)) && localimage.WithinRoot(root, path) {
+		_, data, code, err := localimage.ReadContext(ctx, root, path)
+		return data, code, err
+	}
+	return nil, visualevidence.CodeInvalidPath, errors.New("image outside allowed roots")
 }
 
 func (s *Service) todoImageContent(ctx context.Context, todoID, imageID string) (db.TodoImage, error) {

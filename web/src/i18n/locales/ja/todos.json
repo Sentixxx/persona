@@ -132,6 +132,7 @@
   "images_limit": "画像は最大{max}枚までです",
   "images_section": "画像 · {count}",
   "image_label": "画像 {n}",
+  "image_unavailable": "画像を利用できません",
   "image_open": "「{name}」を開く",
   "images_loading": "画像を読み込んでいます…",
   "image_retry": "「{name}」の読み込みを再試行",

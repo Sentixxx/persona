@@ -14,6 +14,7 @@ import { askOptions, openAsk, type Todo } from "../lib/todos";
 import { Button, toast } from "../ui/atoms";
 import { RecommendedTag } from "../ui/RecommendedTag";
 import { StatusMark } from "../ui/StatusMark";
+import { DecisionVisualEvidence } from "./assistant/DecisionVisualEvidence";
 
 function requiresDetailReview(todo: Todo): boolean {
   const ask = openAsk(todo);
@@ -94,6 +95,7 @@ function OverviewDecisionRow({ todo }: { todo: Todo }) {
           </span>
         )}
       </a>
+      {ask?.visual_evidence?.screenshots?.length ? <div className="px-3 pb-2.5"><DecisionVisualEvidence ask={ask} todo={todo} /></div> : null}
       <div className="flex flex-wrap items-center gap-1.5 px-3 pb-2 pl-10.5">
         {answered ? (
           <span className="inline-flex items-center gap-1 text-label text-green">

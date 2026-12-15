@@ -132,6 +132,7 @@
   "images_limit": "Up to {max} images",
   "images_section": "Images · {count}",
   "image_label": "Image {n}",
+  "image_unavailable": "Image unavailable",
   "image_open": "Open {name}",
   "images_loading": "Loading images…",
   "image_retry": "Retry reading {name}",

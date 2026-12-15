@@ -25,6 +25,7 @@ import type { MenuItem } from "../../ui/menu-model";
 import { RecommendedTag } from "../../ui/RecommendedTag";
 import { BriefingMark } from "./BriefingMark";
 import { DecisionContent, decisionMachine } from "./DecisionContent";
+import { DecisionVisualEvidence } from "./DecisionVisualEvidence";
 
 /** Where answering the round stands: not yet, being sent, or answered (with what the row then says). */
 type Answering = { state: "idle" } | { state: "busy"; key: string } | { state: "done"; text: string };
@@ -303,6 +304,7 @@ export function DecisionRow({ todo, ask, rowKey, admission, onBusyChange, onAnsw
           {ask.cost_of_waiting && <span data-decision-cost>{t("assistant-decisionrow.cost", { cost: ask.cost_of_waiting })}</span>}
         </p>
       )}
+      {ask.visual_evidence?.screenshots?.length ? <DecisionVisualEvidence ask={ask} todo={todo} /> : null}
       {canExpand && (
         <button
           type="button"
