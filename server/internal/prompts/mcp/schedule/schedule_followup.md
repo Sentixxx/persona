@@ -9,6 +9,17 @@ For approved recurring work advancing a supervised to-do, pass its explicit `tod
   "type": "object",
   "required": ["prompt"],
   "properties": {
+    "wake_on": {
+      "type": "object",
+      "description": "Run early on a new reply. Use at as deadline, a chat ID or WhatsApp JID, thread only for larkcli. Requires the chat read tool. Group from must resolve to stable sender IDs at setup. Names alone cannot trigger a run.",
+      "required": ["source", "chat"],
+      "properties": {
+        "source": {"type": "string", "enum": ["lark", "larkx", "larkcli", "whatsapp"]},
+        "chat": {"type": "string"},
+        "thread": {"type": "string"},
+        "from": {"type": "array", "items": {"type": "string"}, "maxItems": 20}
+      }
+    },
     "todo_id": {
       "type": "string",
       "description": "explicit supervised to-do this recurring follow-up advances"
@@ -24,7 +35,7 @@ For approved recurring work advancing a supervised to-do, pass its explicit `tod
     },
     "cron": {
       "type": "string",
-      "description": "repeat on a cron expression instead of at / every: minute hour day-of-month month day-of-week in the user's time zone, e.g. */30 9-18 * * 1-5"
+      "description": "minute hour day-of-month month day-of-week, e.g. */30 9-18 * * 1-5"
     },
     "prompt": {
       "type": "string",
@@ -42,12 +53,12 @@ For approved recurring work advancing a supervised to-do, pass its explicit `tod
     "push": {
       "type": "string",
       "enum": ["every", "asked"],
-      "description": "every (default for a new task): each run's answer is pushed to the user; asked: only what a run sends with notify_user, for a task that watches something or a standing loop (a patrol, a daily round). Continuing this conversation, a run's answer is then not pushed or sent to channels; from Main chat it runs in its own conversation instead. Omit to keep an existing task's"
+      "description": "every (default) pushes each answer. asked pushes only notify_user, with no answer copies to channels. From Main chat it uses its own chat. Omit to keep."
     },
     "inbox": {
       "type": "string",
       "enum": ["off", "worthy", "every"],
-      "description": "what of a run goes into the user's Inbox, independent of push: off (default for a new task), worthy (a run puts a row there with inbox_post only when it finds something worth a look), every (every run ends with a row made by Persona). Set it only when the user asked for it. Omit to keep an existing task's"
+      "description": "Independent of push. off (default), worthy (use inbox_post for worthwhile results), every (Persona adds a row). Omit to keep."
     },
     "until": {
       "type": ["string", "null"],
@@ -55,7 +66,7 @@ For approved recurring work advancing a supervised to-do, pass its explicit `tod
     },
     "launcher": {
       "type": "string",
-      "description": "this task's own launcher, instead of Main chat's (a name on the computer where its runs start). Needs new_conversation: true: a follow-up that continues this conversation runs on that conversation's launcher. Empty clears the override and follows Main chat again. Omit to keep an existing task's"
+      "description": "Launcher on the target computer. Requires new_conversation. Empty restores Main chat's. Omit to keep."
     },
     "model": {
       "type": "string",

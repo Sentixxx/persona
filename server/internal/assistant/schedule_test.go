@@ -1532,6 +1532,49 @@ func (c *wakeChat) readCount() int {
 	return len(c.reads)
 }
 
+type wakeReadTools struct {
+	guestExt
+	hidden, writable, wrongSource bool
+}
+
+func (tools *wakeReadTools) AgentTools(context.Context, bool) ([]proto.Tool, []proto.Tool) {
+	var offered []proto.Tool
+	if !tools.hidden {
+		for _, source := range wakeOnSources {
+			offered = append(offered, proto.Tool{Name: source + "_messages"})
+		}
+	}
+	return nil, offered
+}
+
+func (tools *wakeReadTools) ConnectorTool(name string) bool {
+	return strings.HasSuffix(name, "_messages")
+}
+
+func (tools *wakeReadTools) ToolAccess(name string) (bool, bool) {
+	return tools.ConnectorTool(name), !tools.writable
+}
+
+func (tools *wakeReadTools) InboxVisibilitySource(name string) (string, bool) {
+	if tools.wrongSource {
+		return "other", true
+	}
+	return strings.CutSuffix(name, "_messages")
+}
+
+func (c *wakeChat) allowReads(service *Service, hub *fakeHub) *wakeReadTools {
+	tools := &wakeReadTools{}
+	service.SetExtensions(tools)
+	hub.answerApp(AppInbox, assistantwire.InboxConfigMethod, func(json.RawMessage) (any, error) {
+		return assistantwire.InboxConfig{}, nil
+	})
+	hub.answerApp(assistantwire.AppPhone, assistantwire.PhoneTools, func(json.RawMessage) (any, error) {
+		return map[string]any{}, nil
+	})
+	c.answer(hub)
+	return tools
+}
+
 // answer makes f read the chat from c.
 func (c *wakeChat) answer(f *fakeHub) {
 	f.answerApp(AppInbox, assistantwire.InboxThreadPage, func(params json.RawMessage) (any, error) {
@@ -1571,11 +1614,11 @@ func followupArgs(t *testing.T, args map[string]any) json.RawMessage {
 // schedule_followup's wake_on is checked before anything is saved: a one-off only, a source it knows, a chat it can
 // read now, and in a group the people whose reply it waits for.
 func TestScheduleFollowupWakeOnIsChecked(t *testing.T) {
-	f := newFakeHub()
+	f := newFakeHub().withMachine()
 	f.settings = &Settings{Timezone: "Asia/Shanghai"}
 	h := newStorelessService(t, f)
 	chat := &wakeChat{}
-	chat.answer(f)
+	chat.allowReads(h, f)
 	chat.set("group", chatMsg("m0", "u-sam", "Sam", "earlier", time.Now().Add(-time.Hour)))
 	wake := map[string]any{"source": "larkx", "chat": "c1", "from": []string{"u-sam"}}
 	for name, tc := range map[string]struct {
@@ -1584,7 +1627,7 @@ func TestScheduleFollowupWakeOnIsChecked(t *testing.T) {
 	}{
 		"every":          {map[string]any{"every": "30m", "prompt": "p", "wake_on": wake}, "one-off"},
 		"cron":           {map[string]any{"cron": "0 9 * * *", "prompt": "p", "wake_on": wake}, "one-off"},
-		"unknown source": {map[string]any{"at": "2h", "prompt": "p", "wake_on": map[string]any{"source": "mail", "chat": "c1"}}, "larkx or larkcli"},
+		"unknown source": {map[string]any{"at": "2h", "prompt": "p", "wake_on": map[string]any{"source": "mail", "chat": "c1"}}, "lark, larkx, larkcli or whatsapp"},
 		"no chat":        {map[string]any{"at": "2h", "prompt": "p", "wake_on": map[string]any{"source": "larkx"}}, "chat is required"},
 		"larkx topic":    {map[string]any{"at": "2h", "prompt": "p", "wake_on": map[string]any{"source": "larkx", "chat": "c1", "thread": "t1"}}, "leave thread out"},
 		"not an object":  {map[string]any{"at": "2h", "prompt": "p", "wake_on": "c1"}, "must be an object"},
@@ -1632,10 +1675,111 @@ func TestScheduleFollowupWakeOnIsChecked(t *testing.T) {
 	}
 }
 
-// What counts as a reply: someone else's message (one of from, by id or name), after the wait was set; never one that woke an earlier wait, an event, or the user's own.
+func TestWakeOnRequiresVisibleChatRead(t *testing.T) {
+	for _, reason := range []string{"no connector", "wrong source", "write tool", "hidden", "denied by session", "guest", "supervise", "background", "wrong machine", "excluded chat", "unverified type", "missing policy"} {
+		t.Run(reason, func(t *testing.T) {
+			hub := newFakeHub().withMachine()
+			service := newStorelessService(t, hub)
+			chat := &wakeChat{}
+			chat.page.Chat = connector.ThreadChat{ID: waDM, Kind: "dm"}
+			tools := chat.allowReads(service, hub)
+			ctx := t.Context()
+			machine := "server"
+			switch reason {
+			case "no connector":
+				service.SetExtensions(nil)
+			case "wrong source":
+				tools.wrongSource = true
+			case "write tool":
+				tools.writable = true
+			case "hidden":
+				tools.hidden = true
+			case "denied by session":
+				var rule assistantwire.SessionToolVisibility
+				rule.Machine, rule.Session = "server", "src"
+				rule.Denylist = []string{"whatsapp_messages"}
+				service.toolVisibility.current.Store(&assistantwire.ToolVisibilityPolicies{Sessions: []assistantwire.SessionToolVisibility{rule}})
+				if service.toolVisibilityRefusal(ctx, machine, "src", "whatsapp_messages") == nil || service.toolVisibilityRefusal(ctx, machine, "src", "schedule_followup") != nil {
+					t.Fatal("the session must allow scheduling while refusing the read tool")
+				}
+			case "guest":
+				if err := service.guestSet(ctx, machine, "src", []string{"whatsapp_messages"}); err != nil {
+					t.Fatal(err)
+				}
+			case "supervise":
+				ctx = withToolSet(ctx, json.RawMessage(`{"tool_set":"supervise"}`))
+			case "background":
+				setSettings(t, service, func(settings *Settings) { settings.BackgroundSupervisor = "src" })
+			case "wrong machine":
+				machine = "other"
+			case "excluded chat", "unverified type", "missing policy":
+				hub.answerApp(AppInbox, assistantwire.InboxConfigMethod, func(json.RawMessage) (any, error) {
+					if reason == "missing policy" {
+						return nil, errors.New("unavailable")
+					}
+					visibility := &assistantwire.InboxVisibilityConfig{Sources: []string{"whatsapp"}, DirectChats: reason == "unverified type"}
+					if reason == "excluded chat" {
+						visibility.Chats = []string{waDM}
+					}
+					return assistantwire.InboxConfig{Visibility: visibility}, nil
+				})
+			}
+			_, err := service.toolScheduleFollowup(ctx, machine, "src", followupArgs(t, map[string]any{
+				"at": "1h", "prompt": "Read reply", "wake_on": map[string]any{"source": "whatsapp", "chat": waDM},
+			}))
+			if err == nil || chat.readCount() != 0 || len(service.tasksView(ctx, func(task Task) bool { return task.WakeOn != nil })) != 0 {
+				t.Fatalf("unauthorized wait: %v, page reads %d", err, chat.readCount())
+			}
+		})
+	}
+}
+
+func TestWakeOnBindsGroupSendersAtSetup(t *testing.T) {
+	for _, source := range wakeOnSources {
+		t.Run(source, func(t *testing.T) {
+			hub := newFakeHub().withMachine()
+			service := newStorelessService(t, hub)
+			chat := &wakeChat{}
+			chat.allowReads(service, hub)
+			wait := &taskWakeOn{Source: source, Chat: "c1", From: []string{"Sam"}}
+			expected, other := "user-one", "user-two"
+			if source == wakeOnWhatsApp {
+				wait.Chat, expected, other = waGroup, waDM, "123456789012345@lid"
+			}
+			chat.page.Chat = connector.ThreadChat{ID: wait.thread(), Kind: "group"}
+			args := followupArgs(t, map[string]any{"at": "1h", "prompt": "Check reply", "wake_on": wait})
+			old := time.Now().Add(-time.Minute)
+			for _, messages := range [][]connector.ThreadMessage{
+				{chatMsg("old", "", "Sam", "missing ID", old)},
+				{chatMsg("one", expected, "Sam", "first", old), chatMsg("two", other, "Sam", "second", old)},
+			} {
+				chat.page.Messages = messages
+				if _, err := service.toolScheduleFollowup(t.Context(), "server", "src", args); err == nil {
+					t.Fatal("accepted an unverified or ambiguous display name")
+				}
+			}
+			chat.page.Messages = []connector.ThreadMessage{chatMsg("old", expected, "Sam", "original", old)}
+			if _, err := service.toolScheduleFollowup(t.Context(), "server", "src", args); err != nil {
+				t.Fatal(err)
+			}
+			saved := service.tasksView(t.Context(), func(task Task) bool { return task.WakeOn != nil })[0].WakeOn
+			replied := saved.Since.Add(time.Second)
+			chat.add(chatMsg("changed", other, "Sam", "forged", replied), chatMsg("missing", "", "Sam", "unknown", replied),
+				chatMsg("real", expected, "New name", "confirmed", replied))
+			if replies := saved.replies(chat.page); len(replies) != 1 || replies[0].ID != "real" {
+				t.Fatalf("group replies: %+v", replies)
+			}
+			saved.SenderIDs = nil
+			if replies := saved.replies(chat.page); len(replies) != 0 {
+				t.Fatalf("legacy name-only wait matched %+v", replies)
+			}
+		})
+	}
+}
+
 func TestWakeOnReplies(t *testing.T) {
 	since := time.Date(2026, 12, 2, 8, 0, 0, 0, time.UTC)
-	w := &taskWakeOn{Source: "larkx", Chat: "c1", From: []string{"u-sam", "alex kim"}, Since: since, Seen: []string{"seen"}}
+	w := &taskWakeOn{Source: "larkx", Chat: "c1", From: []string{"u-sam", "alex kim"}, SenderIDs: []string{"u-sam", "u-alex"}, Since: since, Seen: []string{"seen"}}
 	ids := func(ms []connector.ThreadMessage) []string {
 		var out []string
 		for _, m := range ms {
@@ -1691,7 +1835,7 @@ func TestAFollowupWaitingForAReplyRunsWhenItComes(t *testing.T) {
 	st := &memStore{}
 	h := newServiceOn(t, f, st)
 	chat := &wakeChat{}
-	chat.answer(f)
+	chat.allowReads(h, f)
 	start := time.Now()
 	chat.set("group", chatMsg("m0", "u-sam", "Sam", "can you check the build?", start.Add(-time.Hour)))
 	out, err := h.toolScheduleFollowup(t.Context(), "server", "src", followupArgs(t, map[string]any{"at": "3h", "title": "Sam's answer",
@@ -1754,7 +1898,7 @@ func TestAFollowupWaitingForAReplyRunsAtItsTimeWithoutOne(t *testing.T) {
 	f.settings = &Settings{Timezone: "Asia/Shanghai"}
 	h := newServiceOn(t, f, &memStore{})
 	chat := &wakeChat{}
-	chat.answer(f)
+	chat.allowReads(h, f)
 	chat.set("dm")
 	if _, err := h.toolScheduleFollowup(t.Context(), "server", "src", followupArgs(t, map[string]any{"at": "30m", "prompt": "Check on Sam.",
 		"new_conversation": true, "wake_on": map[string]any{"source": "larkx", "chat": "c1"}})); err != nil {
@@ -1783,11 +1927,11 @@ func TestAFollowupWaitingForAReplyRunsAtItsTimeWithoutOne(t *testing.T) {
 // counts the reply that woke it, even one a source's clock dates after the new wait. Asked without wake_on, it no
 // longer waits.
 func TestAWokenRunWaitingAgainSkipsTheReplyThatWokeIt(t *testing.T) {
-	f := newFakeHub()
+	f := newFakeHub().withMachine()
 	f.settings = &Settings{Timezone: "Asia/Shanghai"}
 	h := newStorelessService(t, f)
 	chat := &wakeChat{}
-	chat.answer(f)
+	chat.allowReads(h, f)
 	ahead := time.Now().Add(time.Hour) // a source clock ahead of the hub's
 	chat.set("group", chatMsg("m1", "u-sam", "Sam", "not yet", ahead))
 	since := time.Now().Add(-time.Minute)
@@ -1937,7 +2081,7 @@ func TestWakeOnConcurrentDeadlineAndReply(t *testing.T) {
 	hub.ownModels = true
 	service := newServiceOn(t, hub, &memStore{})
 	chat := &wakeChat{}
-	chat.answer(hub)
+	chat.allowReads(service, hub)
 	chat.set("dm")
 	if _, err := service.toolScheduleFollowup(t.Context(), "server", "src", followupArgs(t, map[string]any{
 		"at": "30m", "prompt": "Check the reply.", "new_conversation": true,
@@ -1963,5 +2107,216 @@ func TestWakeOnConcurrentDeadlineAndReply(t *testing.T) {
 	}
 	if text, _ := hub.lastSend(t)["text"].(string); strings.Count(text, "Other: answer") != 1 {
 		t.Fatalf("reply count in %q", text)
+	}
+}
+
+// The WhatsApp connector keys a chat by its JID: its Inbox things carry it as Thread and inbox.thread_page reads it.
+const (
+	waUserServer  = "s.whatsapp.net"
+	waGroupServer = "g.us"
+)
+
+var (
+	waDM    = jid("15551234567", waUserServer)
+	waGroup = jid("120363000000000000", waGroupServer)
+)
+
+// jid spells a WhatsApp JID from its parts.
+func jid(user, server string) string { return user + "@" + server }
+
+func TestWakeOnWhatsAppNormalizesJIDsAndRejectsOthers(t *testing.T) {
+	for in, want := range map[string]string{
+		jid("15551234567", waUserServer):             waDM,
+		" whatsapp:" + waDM + " ":                    waDM,
+		jid("chat:15551234567", waUserServer):        waDM,
+		jid("+15551234567", "S.WhatsApp.Net"):        waDM,
+		jid("whatsapp:+15551234567", waUserServer):   waDM,
+		jid("120363000000000000", waGroupServer):     waGroup,
+		jid("chat:120363000000000000", "G.US"):       waGroup,
+		"123456789012345@lid":                        "123456789012345@lid",
+		jid("15550000000-1600000000", waGroupServer): jid("15550000000-1600000000", waGroupServer),
+		"a_b.c@broadcast":                            "a_b.c@broadcast",
+	} {
+		w, err := normalizeWakeOn(&taskWakeOn{Source: " whatsapp ", Chat: in})
+		if err != nil {
+			t.Errorf("normalizeWakeOn(whatsapp, %q): %v", in, err)
+			continue
+		}
+		if w.Source != wakeOnWhatsApp || w.Chat != want {
+			t.Errorf("normalizeWakeOn(whatsapp, %q) = %+v, want chat %q", in, w, want)
+			continue
+		}
+		// The chat is read and deduplicated by the JID alone, whatever form the caller passed.
+		if w.chatID() != want || w.thread() != want || w.key() != "whatsapp\x00"+want {
+			t.Errorf("%q: chatID %q thread %q key %q, want the bare JID %q", in, w.chatID(), w.thread(), w.key(), want)
+		}
+	}
+
+	for name, bad := range map[string]*taskWakeOn{
+		"empty":                {Source: "whatsapp", Chat: ""},
+		"blank":                {Source: "whatsapp", Chat: "   "},
+		"bare prefix":          {Source: "whatsapp", Chat: "whatsapp:"},
+		"bare chat prefix":     {Source: "whatsapp", Chat: "chat:"},
+		"number without JID":   {Source: "whatsapp", Chat: "15551234567"},
+		"no user":              {Source: "whatsapp", Chat: jid("", waUserServer)},
+		"no server":            {Source: "whatsapp", Chat: "15551234567@"},
+		"two ats":              {Source: "whatsapp", Chat: jid("a@b", waGroupServer)},
+		"inner space":          {Source: "whatsapp", Chat: jid("1555 1234567", waUserServer)},
+		"newline":              {Source: "whatsapp", Chat: jid("15551234567", waUserServer+"\nx@"+waGroupServer)},
+		"tab":                  {Source: "whatsapp", Chat: jid("15551234567\t", waUserServer)},
+		"device colon":         {Source: "whatsapp", Chat: jid("15551234567:12", waUserServer)},
+		"two prefixes":         {Source: "whatsapp", Chat: jid("whatsapp:chat:120363000000000000", waGroupServer)},
+		"other prefix":         {Source: "whatsapp", Chat: jid("doc:120363000000000000", waGroupServer)},
+		"bad character":        {Source: "whatsapp", Chat: jid("1555#1234567", waUserServer)},
+		"non-ascii":            {Source: "whatsapp", Chat: jid("１５５５", waUserServer)},
+		"thread":               {Source: "whatsapp", Chat: waGroup, Thread: "t1"},
+		"blank from":           {Source: "whatsapp", Chat: waDM, From: []string{" "}},
+		"too many from":        {Source: "whatsapp", Chat: waGroup, From: make([]string, wakeOnFromMost+1)},
+		"larkx keeps its rule": {Source: "larkx", Chat: "whatsapp:" + waDM},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if w, err := normalizeWakeOn(bad); err == nil {
+				t.Fatalf("normalizeWakeOn(%+v) = %+v, want an error", bad, w)
+			}
+		})
+	}
+
+	_, err := normalizeWakeOn(&taskWakeOn{Source: "mail", Chat: "c1"})
+	if err == nil || !strings.Contains(err.Error(), "lark, larkx, larkcli or whatsapp") {
+		t.Fatalf("unknown source error = %v, want it to list lark, larkx, larkcli or whatsapp", err)
+	}
+	if _, err := normalizeWakeOn(&taskWakeOn{Source: "whatsapp", Chat: waGroup, Thread: "t1"}); err == nil || !strings.Contains(err.Error(), "leave thread out") {
+		t.Fatalf("whatsapp thread error = %v, want leave thread out", err)
+	}
+	// Only larkcli still takes a thread.
+	if _, err := normalizeWakeOn(&taskWakeOn{Source: "larkcli", Chat: "oc_1", Thread: "omt_1"}); err != nil {
+		t.Fatalf("larkcli thread: %v", err)
+	}
+}
+
+func TestWakeOnWhatsAppFromMatchesJIDNumberAndName(t *testing.T) {
+	sam := connector.ThreadPerson{ID: waDM, Name: "Sam Lee"}
+	samDevice := connector.ThreadPerson{ID: jid("15551234567:12", waUserServer), Name: "Sam Lee"}
+	lid := connector.ThreadPerson{ID: "123456789012345@lid", Name: "Kim"}
+	noID := connector.ThreadPerson{Name: "Sam Lee"}
+	for _, tc := range []struct {
+		from string
+		p    connector.ThreadPerson
+		want bool
+	}{
+		{waDM, sam, true},
+		{jid("15551234567", "S.WHATSAPP.NET"), sam, true},
+		{jid("+15551234567", waUserServer), sam, true},
+		{"15551234567", sam, true},
+		{"+15551234567", sam, true},
+		{"sam lee", sam, true},
+		{"SAM LEE", noID, true},
+		{waDM, samDevice, true},
+		{"+15551234567", samDevice, true},
+		{"123456789012345@lid", lid, true},
+		{"123456789012345", lid, true},
+		{"kim", lid, true},
+		{"1555123456", sam, false},
+		{"155512345678", sam, false},
+		{jid("15551234567", waGroupServer), sam, false},
+		{"15551234567@lid", lid, false},
+		{"Sam", sam, false},
+		{"15551234567", noID, false},
+		{jid("123456789012345", waUserServer), lid, false},
+	} {
+		w := &taskWakeOn{Source: wakeOnWhatsApp, Chat: waGroup, From: []string{tc.from}}
+		if got := w.counts(tc.p); got != tc.want {
+			t.Errorf("whatsapp from %q counts %+v = %v, want %v", tc.from, tc.p, got, tc.want)
+		}
+	}
+	// Other sources keep whole matching: a number does not match a JID there.
+	for _, src := range []string{connector.Lark, "larkx", "larkcli"} {
+		w := &taskWakeOn{Source: src, Chat: "c1", From: []string{"+15551234567"}}
+		if w.counts(sam) {
+			t.Errorf("%s: a number matched a WhatsApp JID sender", src)
+		}
+		if !(&taskWakeOn{Source: src, Chat: "c1", From: []string{waDM}}).counts(sam) {
+			t.Errorf("%s: whole id match broke", src)
+		}
+	}
+	// An empty from counts anyone in a direct chat and no one in a group.
+	if !(&taskWakeOn{Source: wakeOnWhatsApp, Chat: waDM, Direct: true}).counts(sam) {
+		t.Error("whatsapp DM with empty from should count the other side")
+	}
+	if (&taskWakeOn{Source: wakeOnWhatsApp, Chat: waGroup}).counts(sam) {
+		t.Error("whatsapp group with empty from should count no one")
+	}
+}
+
+func TestWakeOnWhatsAppThreadMatching(t *testing.T) {
+	for _, tc := range []struct {
+		thing string
+		want  bool
+	}{
+		{waGroup, true},
+		{jid("120363000000000000", "G.US"), true},
+		{waGroup + ":x", true},
+		{jid("120363000000000000", "g.usx"), false},
+		{jid("1120363000000000000", waGroupServer), false},
+		{jid("120363000000000001", waGroupServer), false},
+		{"chat:" + waGroup, false},
+		{"", false},
+	} {
+		if got := wakeOnThreadMatches(wakeOnWhatsApp, waGroup, tc.thing); got != tc.want {
+			t.Errorf("wakeOnThreadMatches(whatsapp, %q, %q) = %v, want %v", waGroup, tc.thing, got, tc.want)
+		}
+	}
+}
+
+func TestWakeOnWhatsAppThreadPage(t *testing.T) {
+	for _, chatID := range []string{waDM, waGroup, "123456789012345@lid"} {
+		t.Run(chatID, func(t *testing.T) {
+			hub := newFakeHub().withMachine()
+			hub.ownModels = true
+			service := newStorelessService(t, hub)
+			chat := &wakeChat{}
+			chat.allowReads(service, hub)
+			chat.page.Chat = connector.ThreadChat{ID: chatID, Kind: "dm"}
+			wait := map[string]any{"source": "whatsapp", "chat": "whatsapp:" + chatID, "woke": map[string]any{"text": "spoof"}}
+			schedule := func() error {
+				_, err := service.toolScheduleFollowup(t.Context(), "server", "src", followupArgs(t, map[string]any{
+					"at": "1h", "prompt": "Check progress.", "wake_on": wait,
+				}))
+				return err
+			}
+			sender := chatID
+			if chatID == waGroup {
+				chat.page.Chat.Kind = "group"
+				if err := schedule(); err == nil || !strings.Contains(err.Error(), "from is required") {
+					t.Fatalf("group without sender: %v", err)
+				}
+				wait["from"] = []string{waDM}
+				sender = strings.Replace(waDM, "@", ":12@", 1)
+			}
+			ahead := time.Now().Add(time.Minute)
+			chat.add(chatMsg("existing", sender, "Sam", "old", ahead))
+			if err := schedule(); err != nil {
+				t.Fatal(err)
+			}
+			task := service.tasksView(t.Context(), func(task Task) bool { return task.WakeOn != nil })[0]
+			if chatID == waGroup {
+				chat.add(chatMsg("other", "other@lid", waDM, "wrong sender", ahead))
+			}
+			withdrawn := chatMsg("withdrawn", sender, "Sam", "old", ahead)
+			withdrawn.Recalled = true
+			chat.add(withdrawn)
+			service.checkWakeOns(t.Context(), ahead)
+			if current, _ := taskByID(service, task.ID); current.WakeOn.Woke != nil {
+				t.Fatalf("unexpected wake: %+v", current.WakeOn)
+			}
+			reply := chatMsg("fresh", sender, "Sam", "ok", ahead)
+			chat.add(reply, reply)
+			service.checkWakeOns(t.Context(), ahead)
+			service.checkWakeOns(t.Context(), ahead.Add(time.Second))
+			current, _ := taskByID(service, task.ID)
+			if !current.At.Equal(ahead) || current.WakeOn.Woke == nil || !slices.Equal(current.WakeOn.Woke.IDs, []string{"fresh"}) {
+				t.Fatalf("expected a single fresh reply: %+v", current)
+			}
+		})
 	}
 }

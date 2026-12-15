@@ -230,3 +230,22 @@ func TestScheduleTagSchemas(t *testing.T) {
 		}
 	}
 }
+
+func TestScheduleFollowupWakeOnSchema(t *testing.T) {
+	for _, lang := range []string{"en", "zh-Hans", "ja"} {
+		var schema struct {
+			Properties map[string]struct {
+				Required   []string
+				Properties map[string]struct{ Enum []string }
+			}
+		}
+		if err := json.Unmarshal(Tool("schedule_followup", lang).InputSchema, &schema); err != nil {
+			t.Fatal(err)
+		}
+		wait := schema.Properties["wake_on"]
+		if !reflect.DeepEqual(wait.Required, []string{"source", "chat"}) ||
+			!reflect.DeepEqual(wait.Properties["source"].Enum, []string{"lark", "larkx", "larkcli", "whatsapp"}) {
+			t.Fatalf("%s: unexpected wake_on contract %+v", lang, wait)
+		}
+	}
+}

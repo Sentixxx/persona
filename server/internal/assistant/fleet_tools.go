@@ -132,6 +132,47 @@ func (s *Service) sessionMCPToolsChecked(ctx context.Context, machine, session s
 	return s.sessionMCPToolsVisible(ctx, machine, session, assistant, guestHint, s.toolVisibilityDecision(ctx, machine, session, true), s.toolLanguage(ctx))
 }
 
+func (s *Service) wakeReadAllowed(ctx context.Context, machine, session string, wait *taskWakeOn) bool {
+	name := wait.Source + "_messages"
+	registry, ok := s.ext.(interface{ InboxVisibilitySource(string) (string, bool) })
+	if !ok || session == "" || !s.assistantCaller(ctx, machine, session) || !s.ext.ConnectorTool(name) {
+		return false
+	}
+	if _, guest, err := s.guestOf(ctx, machine, session); err != nil || guest {
+		return false
+	}
+	if (toolSetOf(ctx) == toolSetSupervise || s.isBackgroundSession(ctx, session)) && !slices.Contains(roundToolNames, name) {
+		return false
+	}
+	if source, known := registry.InboxVisibilitySource(name); !known || source != wait.Source {
+		return false
+	}
+	if known, readOnly := s.ext.ToolAccess(name); !known || !readOnly {
+		return false
+	}
+	if s.toolVisibilityRefusal(ctx, machine, session, name) != nil || s.projectToolRefusal(ctx, machine, session, name) != nil {
+		return false
+	}
+	if _, refused := s.meetingRefuses(ctx, machine, session, name, true); refused {
+		return false
+	}
+	if _, refused := s.inboxModelRefusal(ctx, machine, session, "", name); refused {
+		return false
+	}
+	args, err := json.Marshal(map[string]string{"chat_id": wait.chatID(), "thread": wait.Thread})
+	if err != nil {
+		return false
+	}
+	if _, refused := s.inboxVisibilityToolRefusal(ctx, machine, session, "", name, args); refused {
+		return false
+	}
+	if _, _, refused := exttools.BeforeCall(s.ext, true, name, s.agentCallerSpace(ctx, machine, session)); refused {
+		return false
+	}
+	tools, err := s.sessionMCPToolsChecked(ctx, machine, session, true, false)
+	return err == nil && slices.ContainsFunc(tools, func(tool proto.Tool) bool { return tool.Name == name })
+}
+
 func (s *Service) sessionMCPToolsVisible(ctx context.Context, machine, session string, assistant, guestHint bool, visibility assistantwire.ToolVisibilityDecision, language string) (result []proto.Tool, resultErr error) {
 	if extwire.IsWebBundleReviewSession(session) || visibility.Mode == assistantwire.ToolVisibilityFailClosed {
 		return []proto.Tool{}, nil

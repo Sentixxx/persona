@@ -934,6 +934,9 @@ func (s *Service) toolScheduleFollowup(ctx context.Context, machine, sessionID s
 		}
 	}
 	if wakeOn != nil {
+		if !s.wakeReadAllowed(ctx, machine, sessionID, wakeOn) {
+			return "", errors.New("wake_on requires permission to read messages in this chat")
+		}
 		if err := s.prepareWakeOn(ctx, wakeOn); err != nil {
 			return "", err
 		}
@@ -4368,8 +4371,12 @@ const (
 	wakeOnSeenMost   = 50
 )
 
+// wakeOnWhatsApp is the WhatsApp connector's id: its chats are keyed by JID ("<user>@s.whatsapp.net", "<id>@g.us",
+// "<id>@lid"), which its Inbox things carry as their Thread and its conversation page reads.
+const wakeOnWhatsApp = "whatsapp"
+
 // wakeOnSources are the connectors whose chats a follow-up can wait on, by the name the tool takes (the connector's id).
-var wakeOnSources = []string{connector.Lark, "larkx", cliwire.ConnectorID}
+var wakeOnSources = []string{connector.Lark, "larkx", cliwire.ConnectorID, wakeOnWhatsApp}
 
 func formatWakeOnSources() string {
 	if len(wakeOnSources) <= 2 {
@@ -4387,12 +4394,13 @@ var (
 
 // taskWakeOn is what a one-off waits for besides its time (Task.WakeOn). Its fields are stored with the task.
 type taskWakeOn struct {
-	Source string   `json:"source"`           // the connector, one of wakeOnSources
-	Chat   string   `json:"chat"`             // the chat's id as the connector names it
-	Thread string   `json:"thread,omitempty"` // larkcli: only this topic of the chat
-	From   []string `json:"from,omitempty"`   // user ids or display names whose messages count; empty: anyone but the user
-	Name   string   `json:"name,omitempty"`   // the chat's name when it was set
-	Direct bool     `json:"direct,omitempty"` // a direct chat, the only kind that may leave From empty
+	Source    string   `json:"source"`           // the connector, one of wakeOnSources
+	Chat      string   `json:"chat"`             // the chat's id as the connector names it
+	Thread    string   `json:"thread,omitempty"` // larkcli: only this topic of the chat
+	From      []string `json:"from,omitempty"`   // user ids or display names whose messages count; empty: anyone but the user
+	SenderIDs []string `json:"sender_ids,omitempty"`
+	Name      string   `json:"name,omitempty"`   // the chat's name when it was set
+	Direct    bool     `json:"direct,omitempty"` // a direct chat, the only kind that may leave From empty
 	// Since is when it was set: only messages after it count.
 	Since time.Time `json:"since"`
 	// Seen are the messages that woke an earlier wait of the same task, never counted again.
@@ -4418,8 +4426,15 @@ func normalizeWakeOn(in *taskWakeOn) (*taskWakeOn, error) {
 		Chat:   strings.TrimSpace(in.Chat),
 		Thread: strings.TrimSpace(in.Thread),
 	}
-	if w.Source == connector.Lark {
+	switch w.Source {
+	case connector.Lark:
 		w.Chat = strings.TrimPrefix(w.Chat, "chat:")
+	case wakeOnWhatsApp:
+		chat, ok := normalizeWhatsAppChat(w.Chat)
+		if !ok {
+			return nil, errors.New("wake_on chat: a WhatsApp chat JID, such as <number>@s.whatsapp.net or <id>@g.us")
+		}
+		w.Chat = chat
 	}
 	switch {
 	case !slices.Contains(wakeOnSources, w.Source):
@@ -4443,6 +4458,52 @@ func normalizeWakeOn(in *taskWakeOn) (*taskWakeOn, error) {
 		}
 	}
 	return w, nil
+}
+
+// normalizeWhatsAppChat is chat as a bare WhatsApp JID in lower case: an optional "whatsapp:" or "chat:" prefix and a
+// "+" before the number dropped. ok is false unless it is one user part and one server part of letters, digits, '.',
+// '-' and '_' around a single '@'.
+func normalizeWhatsAppChat(chat string) (string, bool) {
+	if rest, ok := strings.CutPrefix(chat, "whatsapp:"); ok {
+		chat = rest
+	} else {
+		chat = strings.TrimPrefix(chat, "chat:")
+	}
+	chat = strings.ToLower(strings.TrimPrefix(chat, "+"))
+	user, server, ok := strings.Cut(chat, "@")
+	if !ok || !whatsAppJIDPart(user) || !whatsAppJIDPart(server) {
+		return "", false
+	}
+	return chat, true
+}
+
+func whatsAppJIDPart(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// whatsAppBareJID is a WhatsApp sender id without its device ("<user>:<device>@server") or a "+" before the number, in
+// lower case; whatsAppUser is its user part alone ("" when id has none).
+func whatsAppBareJID(id string) string {
+	user, server, _ := strings.Cut(strings.ToLower(strings.TrimSpace(id)), "@")
+	user, _, _ = strings.Cut(user, ":")
+	user = strings.TrimPrefix(user, "+")
+	if server == "" {
+		return user
+	}
+	return user + "@" + server
+}
+
+func whatsAppUser(id string) string {
+	user, _, _ := strings.Cut(whatsAppBareJID(id), "@")
+	return user
 }
 
 // wakeOnArg reads schedule_followup's wake_on: nil when it is left out or null.
@@ -4471,6 +4532,15 @@ func (s *Service) prepareWakeOn(ctx context.Context, w *taskWakeOn) error {
 	w.Direct, w.Name = page.Chat.Kind == "dm", clip(oneLine(page.Chat.Name), 60)
 	if !w.Direct && len(w.From) == 0 {
 		return fmt.Errorf("wake_on: %s is not a direct chat, so from is required: whose reply you wait for (user id or display name)", w.label())
+	}
+	if !w.Direct {
+		for _, from := range w.From {
+			id, ok := w.resolveSender(from, page.Messages)
+			if !ok {
+				return errors.New("wake_on: each group sender must resolve to one stable user ID in this chat")
+			}
+			w.SenderIDs = append(w.SenderIDs, id)
+		}
 	}
 	w.Since = time.Now().UTC()
 	for _, message := range page.Messages {
@@ -4545,15 +4615,56 @@ func (w *taskWakeOn) label() string {
 // sameWait: o is still the wait w was read for (the task was not set again or woken meanwhile).
 func (w *taskWakeOn) sameWait(o *taskWakeOn) bool {
 	return o != nil && w.Woke == nil && o.Woke == nil && w.key() == o.key() && w.Since.Equal(o.Since) &&
-		w.Direct == o.Direct && slices.Equal(w.From, o.From) && slices.Equal(w.Seen, o.Seen)
+		w.Direct == o.Direct && slices.Equal(w.From, o.From) && slices.Equal(w.SenderIDs, o.SenderIDs) && slices.Equal(w.Seen, o.Seen)
 }
 
-// counts: p's messages answer w.
+func (w *taskWakeOn) senderID(raw string) string {
+	if w.Source == wakeOnWhatsApp {
+		return whatsAppBareJID(raw)
+	}
+	return strings.TrimSpace(raw)
+}
+
+func (w *taskWakeOn) resolveSender(from string, messages []connector.ThreadMessage) (string, bool) {
+	if w.Source == wakeOnWhatsApp && strings.Contains(from, "@") {
+		id, valid := normalizeWhatsAppChat(w.senderID(from))
+		return id, valid && !strings.HasSuffix(id, "@g.us")
+	}
+	candidate := taskWakeOn{Source: w.Source, From: []string{from}}
+	var resolved string
+	for _, message := range messages {
+		if message.Mine || message.Event || message.IsRecalled() || !candidate.counts(message.Sender) {
+			continue
+		}
+		id := w.senderID(message.Sender.ID)
+		if id == "" || resolved != "" && resolved != id {
+			return "", false
+		}
+		resolved = id
+	}
+	return resolved, resolved != ""
+}
+
 func (w *taskWakeOn) counts(p connector.ThreadPerson) bool {
 	if len(w.From) == 0 {
 		return w.Direct
 	}
+	if !w.Direct && !w.Since.IsZero() {
+		id := w.senderID(p.ID)
+		if len(w.SenderIDs) == 0 {
+			return id != "" && slices.Contains(w.From, id)
+		}
+		return id != "" && slices.Contains(w.SenderIDs, id)
+	}
 	return slices.ContainsFunc(w.From, func(f string) bool {
+		if w.Source == wakeOnWhatsApp {
+			if strings.Contains(f, "@") {
+				return whatsAppUser(f) != "" && whatsAppBareJID(f) == whatsAppBareJID(p.ID)
+			}
+			if number := strings.TrimPrefix(f, "+"); number != "" && strings.Trim(number, "0123456789") == "" {
+				return number == whatsAppUser(p.ID)
+			}
+		}
 		return p.ID != "" && strings.EqualFold(f, strings.TrimSpace(p.ID)) || p.Name != "" && strings.EqualFold(f, strings.TrimSpace(p.Name))
 	})
 }
@@ -4561,6 +4672,10 @@ func (w *taskWakeOn) counts(p connector.ThreadPerson) bool {
 func (w *taskWakeOn) matchesPage(chat connector.ThreadChat) bool {
 	if chat.Kind != "dm" && chat.Kind != "group" && chat.Kind != "channel" {
 		return false
+	}
+	if w.Source == wakeOnWhatsApp {
+		id, valid := normalizeWhatsAppChat(chat.ID)
+		return valid && id == w.Chat && !(strings.HasSuffix(id, "@g.us") && chat.Kind == "dm")
 	}
 	return chat.ID == w.thread() || w.Source == connector.Lark && chat.ID == w.chatID()
 }
@@ -4604,8 +4719,22 @@ func (t Task) waitsForReply(now time.Time) bool {
 func (s *Service) readWakeChat(ctx context.Context, w *taskWakeOn) (connector.ThreadPage, error) {
 	ctx, cancel := context.WithTimeout(ctx, wakeOnReadWait)
 	defer cancel()
+	cfg, err := s.inboxConfigFresh(ctx)
+	if err != nil {
+		return connector.ThreadPage{}, errors.New("chat visibility is unavailable")
+	}
+	if visibility := cfg.Visibility; visibility.AppliesTo(w.Source) {
+		if visibility.DirectChats || len(visibility.Chats) > 0 && (w.Thread != "" || !s.inboxVisibilityProviderAllowed(visibility, w.Source)) {
+			return connector.ThreadPage{}, errors.New("chat visibility cannot be verified")
+		}
+		for _, excluded := range visibility.Chats {
+			if strings.TrimSpace(excluded) == w.chatID() || strings.TrimSpace(excluded) == w.thread() {
+				return connector.ThreadPage{}, errors.New("chat is excluded from reads")
+			}
+		}
+	}
 	var page connector.ThreadPage
-	err := s.appCall(ctx, AppInbox, assistantwire.InboxThreadPage,
+	err = s.appCall(ctx, AppInbox, assistantwire.InboxThreadPage,
 		assistantwire.InboxThreadPageParams{Source: w.Source, Thread: w.thread()}, &page)
 	if err == nil && !w.matchesPage(page.Chat) {
 		return connector.ThreadPage{}, errors.New("no matching conversation page")
@@ -4721,6 +4850,9 @@ func (b *wakeOnBook) noteFailed(key string, err error) bool {
 func wakeOnThreadMatches(source, thread, thingThread string) bool {
 	if thingThread == thread || strings.HasPrefix(thingThread, thread+":") {
 		return true
+	}
+	if source == wakeOnWhatsApp {
+		return strings.EqualFold(thingThread, thread) // a WhatsApp Inbox thing's thread is its chat JID
 	}
 	if source != connector.Lark {
 		return false
