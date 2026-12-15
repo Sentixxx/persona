@@ -19,12 +19,25 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
+type logicalRefusalError struct {
+	code string
+	rpc  *rpc.Error
+}
+
+func (err *logicalRefusalError) Error() string       { return err.rpc.Error() }
+func (err *logicalRefusalError) Unwrap() error       { return err.rpc }
+func (err *logicalRefusalError) RefusalCode() string { return err.code }
+
 func logicalRefusal(ctx context.Context, code string) error {
 	wire := CodeBadRequest
 	if code == "busy" {
 		wire = assistantwire.CodeConversationBusy
 	}
-	return &rpc.Error{Code: wire, Message: i18n.T(i18n.From(ctx), "assistant-conversation_segments."+code), Data: json.RawMessage(`{"delivered":"none"}`)}
+	refusal := &rpc.Error{Code: wire, Message: i18n.T(i18n.From(ctx), "assistant-conversation_segments."+code), Data: json.RawMessage(`{"delivered":"none"}`)}
+	if code == "private_segment" || code == "retired" {
+		return &logicalRefusalError{code: code, rpc: refusal}
+	}
+	return refusal
 }
 
 // logicalSwitchingReason is the reason a send refused while its conversation moves to another launcher carries

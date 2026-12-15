@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/conversationlog"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devices"
@@ -69,9 +70,7 @@ type logicalHistoryOnlyKey struct{}
 
 type logicalDeviceState struct {
 	mu         sync.Mutex
-	at         time.Time
-	rows       []db.LogicalConversation
-	index      map[[2]string]*db.LogicalConversation
+	index      fleetinventory.Index
 	running    map[[2]string]bool
 	sweepAfter [2]string
 	watches    map[[2]string]json.RawMessage
@@ -80,48 +79,32 @@ type logicalDeviceState struct {
 // Reads may use a short-lived projection index. Authority and execution never do:
 // logicalCall and logicalCaller always consult Postgres and its execution leases.
 func (s *Service) logicalIndex() ([]db.LogicalConversation, map[[2]string]*db.LogicalConversation, error) {
+	return s.readLogicalIndex(false)
+}
+
+func (s *Service) readLogicalIndex(coalesce bool) ([]db.LogicalConversation, map[[2]string]*db.LogicalConversation, error) {
 	st, ok := s.store().(logicalConversationStore)
 	if !ok {
 		return nil, nil, nil
 	}
-	b := &s.logical
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.index != nil && time.Since(b.at) < time.Second {
-		return b.rows, b.index, nil
+	if coalesce {
+		return s.logical.index.ReadCoalesced(false, st.LogicalConversations, s.logf)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	rows, err := st.LogicalConversations(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	index := map[[2]string]*db.LogicalConversation{}
-	for i := range rows {
-		c := &rows[i]
-		index[[2]string{c.MachineID, c.SessionID}] = c
-		for _, seg := range c.Segments {
-			index[[2]string{seg.MachineID, seg.SessionID}] = c
-		}
-	}
-	b.rows, b.index, b.at = rows, index, time.Now()
-	return rows, index, nil
+	return s.logical.index.Read(false, st.LogicalConversations, s.logf)
 }
 
 func (s *Service) logicalChanged() {
-	s.logical.mu.Lock()
-	s.logical.at = time.Time{}
-	s.logical.mu.Unlock()
+	s.logical.index.Invalidate()
+	s.search.mu.Lock()
+	s.search.forgetRefusals()
+	s.search.mu.Unlock()
 }
 
 // logicalIndexCached returns the in-memory logical conversation projection without touching
 // Postgres. Used by transaction-boundary guards (taskCloseWorkSnapshot, ownerResultDelivery)
 // that must never re-enter the DB pool (#18578).
 func (s *Service) logicalIndexCached() ([]db.LogicalConversation, map[[2]string]*db.LogicalConversation) {
-	b := &s.logical
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.rows, b.index
+	return s.logical.index.Cached()
 }
 
 // refreshLogicalIndex warms the in-memory logical conversation projection before entering a

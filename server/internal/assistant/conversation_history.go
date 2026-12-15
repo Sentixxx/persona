@@ -1325,7 +1325,7 @@ func (s *Service) historySync(ctx context.Context, st conversationHistoryStore, 
 			if err := logical.ObserveConversationRevision(ctx, machine, c.SessionID, c.Rev); err != nil {
 				return err
 			}
-			s.logicalChanged()
+			s.logical.index.ApplyRevisions(machine, map[string]int64{c.SessionID: c.Rev}, nil)
 		}
 		if page.MoreAfter && advanced <= after {
 			return errors.New("runtime history cursor did not advance")
