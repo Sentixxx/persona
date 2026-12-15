@@ -485,7 +485,11 @@ func (in *fakeInbox) answer(ctx context.Context, p AppCall) (json.RawMessage, bo
 		}
 		for _, e := range entries {
 			res.Options = append(res.Options, e.options...)
+			if e.supported && e.canonical != "" && !slices.Contains(res.CanonicalTargets, e.canonical) {
+				res.CanonicalTargets = append(res.CanonicalTargets, e.canonical)
+			}
 		}
+		slices.Sort(res.CanonicalTargets)
 		out = res
 	case assistantwire.InboxOutboundSend:
 		var a assistantwire.InboxOutboundSendParams

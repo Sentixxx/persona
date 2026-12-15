@@ -266,6 +266,18 @@ func TestOutboundPromptsFitExistingBudget(t *testing.T) {
 	}
 }
 
+func TestDelegatedOutboundTargetsAndAliases(t *testing.T) {
+	for _, target := range []string{"", "agent_communication", "*", "oc_", "two people", "chat/path", "oc_bad?", "a\u202Eb"} {
+		if validOutboundTarget(target) {
+			t.Errorf("accepted invalid recipient %q", target)
+		}
+	}
+	cfg := &assistantwire.InboxVisibilityConfig{Chats: []string{"oc_hidden"}}
+	if !validOutboundTarget("100001") || !outboundAnyAliasExcludedByChats(cfg, "larkcli", "100001", []string{"oc_hidden"}, nil) {
+		t.Fatal("failed to enforce canonical chat exclusion")
+	}
+}
+
 func TestOutboundScopeIsStructuredAndConservative(t *testing.T) {
 	grant := messageTestGrant("inbox_reply")
 	if err := checkStandingGrant(grant); err != nil {

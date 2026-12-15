@@ -144,6 +144,7 @@ func (h *Manager) outboundPrepare(ctx context.Context, p assistantwire.InboxOutb
 	}
 	wg.Wait()
 
+	canonicalTargets := collectCanonicalTargets(results)
 	canonicalTarget, conflict := resolveCanonicalTarget(results)
 	if conflict && h != nil && h.opts.Logf != nil {
 		h.logf("extmgr: outbound prepare received conflicting canonical targets; skipping phase 2")
@@ -189,7 +190,7 @@ func (h *Manager) outboundPrepare(ctx context.Context, p assistantwire.InboxOutb
 		all = append(all, r.options...)
 	}
 	sortOutboundOptions(all)
-	return assistantwire.InboxOutboundPrepareResult{Options: all}, nil
+	return assistantwire.InboxOutboundPrepareResult{Options: all, CanonicalTargets: canonicalTargets}, nil
 }
 
 func invokeOutboundPrepare(ctx context.Context, cand outboundCandidate, req connectorwire.OutboundPrepare, dispatchTarget string) preparedOutboundConnector {
@@ -624,5 +625,19 @@ func sanitizeOutboundTargetMap(in map[string]string) map[string]string {
 	if len(out) == 0 {
 		return nil
 	}
+	return out
+}
+
+func collectCanonicalTargets(results []preparedOutboundConnector) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, r := range results {
+		if !r.supported || r.canonicalTarget == "" || seen[r.canonicalTarget] {
+			continue
+		}
+		seen[r.canonicalTarget] = true
+		out = append(out, r.canonicalTarget)
+	}
+	sort.Strings(out)
 	return out
 }

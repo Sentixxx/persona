@@ -474,6 +474,9 @@ func TestExtmgrOutboundPrepareTwoPhaseCanonicalTarget(t *testing.T) {
 		t.Fatalf("call counts resolver=%d lark=%d mail=%d, want 1, 2, 1",
 			resolverCalls.Load(), larkCalls.Load(), mailCalls.Load())
 	}
+	if len(res.CanonicalTargets) != 1 || res.CanonicalTargets[0] != "oc_example_group" {
+		t.Fatalf("canonical targets = %v", res.CanonicalTargets)
+	}
 	if larkPhase2Req.Target != "oc_example_group" || larkPhase2Req.ReplyTo != outboundCrossChannelReplyMarker ||
 		larkPhase2Req.SourceAccount != "acct_2" || larkPhase2ID != connectorwire.OutboundIdentityUser {
 		t.Fatalf("phase 2 req=%+v prefID=%q", larkPhase2Req, larkPhase2ID)

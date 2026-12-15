@@ -258,7 +258,8 @@ type InboxOutboundOption struct {
 // InboxOutboundPrepareResult is the deterministically ordered list of sender
 // options aggregated across enabled CapOutboundSend connectors.
 type InboxOutboundPrepareResult struct {
-	Options []InboxOutboundOption `json:"options,omitempty"`
+	Options          []InboxOutboundOption `json:"options,omitempty"`
+	CanonicalTargets []string              `json:"canonical_targets,omitempty"`
 }
 
 // InboxSendersResponse is the strongly-typed response for

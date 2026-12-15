@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
@@ -1016,4 +1017,141 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 		recordDecline(ctx)
 	}
 	return "", errors.New(outcome.Text)
+}
+
+func validOutboundChannel(channel string) bool {
+	if channel == "" || len(channel) > 64 || !utf8.ValidString(channel) || strings.TrimSpace(channel) != channel {
+		return false
+	}
+	if strings.Contains(channel, "..") {
+		return false
+	}
+	for i := 0; i < len(channel); i++ {
+		c := channel[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if i == 0 && !isAlphaNum {
+			return false
+		}
+		if !isAlphaNum && c != '.' && c != '_' && c != ':' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func validOutboundToken(raw string, maxBytes int) bool {
+	if raw == "" || len(raw) > maxBytes || !utf8.ValidString(raw) || strings.TrimSpace(raw) != raw {
+		return false
+	}
+	if raw == "." || raw == ".." || strings.Contains(raw, "..") || strings.HasPrefix(raw, "-") {
+		return false
+	}
+	for _, r := range raw {
+		if r <= 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) ||
+			unicode.IsSpace(r) || r == 0x2028 || r == 0x2029 || unicode.Is(unicode.Cf, r) {
+			return false
+		}
+		switch r {
+		case '/', '\\', '?', '#', '%', '*', '<', '>', '"', '\'', '`', '{', '}', '[', ']', '|', ';', '&', '$', '!':
+			return false
+		}
+	}
+	return true
+}
+
+func validOutboundTarget(target string) bool {
+	if target == "agent_communication" || !validOutboundToken(target, 200) {
+		return false
+	}
+	if strings.HasPrefix(target, "oc_") {
+		return validMessageChat(target)
+	}
+	return true
+}
+
+func (s *Service) outboundSendBlocked(ctx context.Context, machine, session string) bool {
+	if s.selfPolicy(ctx, session).ConfirmOutbound || s.justMeNow(machine, session) {
+		return true
+	}
+	if t, open := s.openTodoOfAgent(machine, session); open && s.todoPolicyBlocked(ctx, machine, t) {
+		return true
+	}
+	return false
+}
+
+func outboundVisibilityApplies(cfg *assistantwire.InboxVisibilityConfig, channel, connectorID string) bool {
+	if cfg == nil || (!cfg.DirectChats && len(cfg.Chats) == 0) {
+		return false
+	}
+	return (channel != "" && cfg.AppliesTo(channel)) || (connectorID != "" && cfg.AppliesTo(connectorID))
+}
+
+func outboundAnyAliasExcludedByChats(cfg *assistantwire.InboxVisibilityConfig, channel, rawTarget string, canonicalTargets []string, options []assistantwire.InboxOutboundOption) bool {
+	if cfg == nil || len(cfg.Chats) == 0 {
+		return false
+	}
+	matchesChat := func(id string) bool {
+		if id == "" {
+			return false
+		}
+		for _, excluded := range cfg.Chats {
+			if strings.TrimSpace(excluded) == id {
+				return true
+			}
+		}
+		return false
+	}
+	channelApplies := outboundVisibilityApplies(cfg, channel, "")
+	if channelApplies && matchesChat(rawTarget) {
+		return true
+	}
+	anyOptionApplies := false
+	for _, opt := range options {
+		if !outboundVisibilityApplies(cfg, channel, opt.Connector) {
+			continue
+		}
+		anyOptionApplies = true
+		if matchesChat(rawTarget) || matchesChat(opt.DispatchTarget) || matchesChat(opt.ResolvedTarget) {
+			return true
+		}
+	}
+	for _, ct := range canonicalTargets {
+		if ct == "" {
+			continue
+		}
+		applies := channelApplies || anyOptionApplies || ((channel == "larkcli" || channel == "lark") && outboundVisibilityApplies(cfg, "larkcli", "lark"))
+		if applies && matchesChat(ct) {
+			return true
+		}
+	}
+	return false
+}
+
+func outboundTargetExcludedByVisibility(cfg *assistantwire.InboxVisibilityConfig, channel, connectorID, rawTarget, dispatchTarget, resolvedTarget string, scope connectorwire.OutboundChatScope) bool {
+	if !outboundVisibilityApplies(cfg, channel, connectorID) {
+		return false
+	}
+	for _, excluded := range cfg.Chats {
+		ex := strings.TrimSpace(excluded)
+		if ex == "" {
+			continue
+		}
+		if (rawTarget != "" && ex == rawTarget) ||
+			(dispatchTarget != "" && ex == dispatchTarget) ||
+			(resolvedTarget != "" && ex == resolvedTarget) {
+			return true
+		}
+	}
+	return cfg.DirectChats && scope != connectorwire.OutboundChatScopeGroup
+}
+
+func (s *Service) prepareOutboundRequest(ctx context.Context, params assistantwire.InboxOutboundPrepareParams) (assistantwire.InboxOutboundPrepareResult, error) {
+	prepCtx, cancel := context.WithTimeout(i18n.With(ctx, s.lang(ctx)), outboundPrepareWait)
+	defer cancel()
+	var res assistantwire.InboxOutboundPrepareResult
+	err := s.appCall(prepCtx, AppInbox, assistantwire.InboxOutboundPrepare, params, &res)
+	if err != nil {
+		return assistantwire.InboxOutboundPrepareResult{}, err
+	}
+	return res, nil
 }
