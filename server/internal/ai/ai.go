@@ -782,21 +782,21 @@ func DisabledThinking() map[string]any { return map[string]any{"type": "disabled
 // ApplyReasoningEffort keeps connection probes and runtime calls on the same wire format.
 // False means this protocol cannot express the requested effort; Chat and Responses validate model-specific levels upstream.
 func ApplyReasoningEffort(body map[string]any, api, model, effort string) bool {
-	if effort == "" {
+	normalized := strings.ToLower(strings.TrimSpace(effort))
+	if normalized == "" {
 		return true
 	}
-	normalized := strings.ToLower(strings.TrimSpace(effort))
 	switch api {
 	case "chat":
-		if normalized == "off" || normalized == "none" || normalized == "disabled" {
-			effort = "none"
+		if ChatNoThinking(normalized) {
+			normalized = "none"
 		}
-		body["reasoning_effort"] = effort
+		body["reasoning_effort"] = normalized
 	case "responses":
-		if normalized == "off" || normalized == "none" || normalized == "disabled" {
-			effort = "none"
+		if ChatNoThinking(normalized) {
+			normalized = "none"
 		}
-		body["reasoning"] = map[string]any{"effort": effort}
+		body["reasoning"] = map[string]any{"effort": normalized}
 	default:
 		switch normalized {
 		case "off", "none", "disabled":
