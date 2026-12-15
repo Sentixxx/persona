@@ -38,6 +38,75 @@ func TestShareSanitizerBeforeDisplayClipping(t *testing.T) {
 		t.Fatal("oversized component accepted")
 	}
 }
+func TestShareProjectionRejectsDisguisedPaths(t *testing.T) {
+	for _, input := range []string{
+		"home∕bob∕.ssh∕id_rsa", "home⁄bob⁄.ssh⁄id_rsa", "home⧸bob／.ssh∕id_rsa", "home＼bob⧹.ssh∖id_rsa",
+		"https://x.y/a?u=/etc/shadow", "https://x.y/a#/etc/shadow", "https://x.y/a#u=∕etc∕shadow",
+		"https://x.y/a?u=%2Fetc%2Fshadow&ok=1", "https://x.y/a#path=%252Fetc%252Fshadow",
+		"https://x.y/%2Fetc%2Fshadow", "https://x.y/a/%252Fetc%252Fshadow?q=public",
+	} {
+		clean, err := SanitizeShareText(input)
+		if err != nil || strings.Contains(clean, "shadow") || strings.Contains(clean, "bob") {
+			t.Errorf("private path survived in %q: %q, %v", input, clean, err)
+		}
+		projection := devicewire.ShareProjection{Messages: []devicewire.ShareProjectionMessage{
+			{Submission: true, Message: devicewire.PublicShareMessage{Role: devicewire.PublicShareRoleUser, Text: input}},
+			{Message: devicewire.PublicShareMessage{Role: devicewire.PublicShareRoleAssistant, Text: "Done", Execution: []devicewire.ShareExecution{
+				{Kind: "tool", Arguments: `{"arg":"` + input + `"}`},
+				{Kind: "tool", Results: []devicewire.ShareResult{{Text: input}}},
+			}}},
+		}}
+		FilterShareProjection(&projection)
+		if len(projection.Messages) != 1 || projection.Omitted != 2 || len(projection.Messages[0].Message.Execution) != 1 ||
+			projection.Messages[0].Message.Execution[0].Arguments != `"[REDACTED]"` {
+			t.Errorf("unfiltered receipt or tool data for %q: %+v", input, projection)
+		}
+	}
+	const public = "[Manual](https://example.test/docs/start?q=how%20to#usage)"
+	if clean, err := SanitizeShareText(public); err != nil || clean != public || privateShareComponent(clean) {
+		t.Fatalf("public link changed: %q, %v", clean, err)
+	}
+	if privateShareComponent("and/or both x/y") || !privateShareComponent("open /etc/shadow") || !privateShareComponent("path src/main.go") {
+		t.Fatal("English pairs must remain visible without masking file paths")
+	}
+	for _, input := range []string{"read etc/passwd now", "open home/bob please", "edit src/main now", "(Users/alice)", "open custom/folder now", "prefixand/or", "and/or/file"} {
+		if !privateShareComponent(input) {
+			t.Errorf("relative path survived: %q", input)
+		}
+	}
+	if privateShareComponent("Either/or (his/her) yes/no") {
+		t.Fatal("known English phrases were filtered")
+	}
+}
+
+func TestShareProjectionRedactsSessionUUIDs(t *testing.T) {
+	const id = "a0000000-0000-4000-8000-000000000001"
+	compact := strings.ReplaceAll(id, "-", "")
+	for _, input := range []string{compact, "agy-" + strings.ToUpper(compact), compact + compact} {
+		if clean, err := SanitizeShareText(input); err != nil || clean != "[REDACTED]" {
+			t.Fatalf("compact session reference survived: %q, %v", clean, err)
+		}
+	}
+	const text = "the session ID is " + id + " or agy-" + id
+	const want = "the session ID is [REDACTED] or [REDACTED]"
+	if clean, err := SanitizeShareText(text); err != nil || clean != want {
+		t.Fatalf("session reference survived: %q, %v", clean, err)
+	}
+	projection := devicewire.ShareProjection{Messages: []devicewire.ShareProjectionMessage{
+		{Submission: true, Message: devicewire.PublicShareMessage{Role: devicewire.PublicShareRoleUser, Text: text}},
+		{Message: devicewire.PublicShareMessage{Role: devicewire.PublicShareRoleAssistant, Text: text, Execution: []devicewire.ShareExecution{
+			{Kind: "text", Text: text},
+			{Kind: "tool", Name: "agy-" + id, Arguments: `{"id":"` + id + `"}`, Results: []devicewire.ShareResult{{Text: strings.ToUpper(text)}}},
+		}}},
+	}}
+	FilterShareProjection(&projection)
+	raw, err := json.Marshal(projection.Messages)
+	if err != nil || strings.Contains(strings.ToLower(string(raw)), id) || strings.Contains(string(raw), "agy-") ||
+		len(projection.Messages) != 2 || projection.Messages[0].Message.Text != want || projection.Messages[1].Message.Text != want {
+		t.Fatalf("projected session references: %s, %v", raw, err)
+	}
+}
+
 func shareSyntheticHistory() []byte {
 	return []byte(`{"type":"user","uuid":"u1","origin":{"kind":"human"},"message":{"role":"user","content":"Synthetic input"}}
 {"type":"assistant","uuid":"a1","parentUuid":"u1","message":{"role":"assistant","content":[{"type":"text","text":"Synthetic narration"},{"type":"tool_use","id":"t1","name":"Read","input":{"password":"synthetic-secret","content":"Synthetic argument"}}]}}

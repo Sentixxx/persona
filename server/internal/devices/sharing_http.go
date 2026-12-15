@@ -370,7 +370,7 @@ func (d *Devices) manageShare(ctx context.Context, t *db.ShareTx, id string) (db
 		return row, s, shareMissing()
 	}
 	o, err := ownedShareTransaction(ctx, t, s.Owner.Machine, s.Owner.SessionID)
-	if err != nil || o != s.Owner {
+	if err != nil || !currentShareOwner(o, s.Owner) {
 		return row, s, shareMissing()
 	}
 	return row, s, nil
@@ -401,7 +401,7 @@ func (d *Devices) shareList(w http.ResponseWriter, r *http.Request) error {
 			if err != nil {
 				return err
 			}
-			if o == nil || *o != s.Owner {
+			if o == nil || !currentShareOwner(*o, s.Owner) {
 				continue
 			}
 			if s.Meta.Status == "active" && !s.Meta.Expires.After(time.Now()) {
@@ -703,7 +703,7 @@ func (d *Devices) shareReadPublic(w http.ResponseWriter, r *http.Request) error 
 			return shareMissing()
 		}
 		o, err := t.SessionShareOwner(s.Owner.Machine, s.Owner.SessionID)
-		if err != nil || o == nil || *o != s.Owner {
+		if err != nil || o == nil || !currentShareOwner(*o, s.Owner) {
 			return shareMissing()
 		}
 		if _, err = d.requireAuthority(r.Context(), s.Owner); err != nil {
@@ -837,6 +837,9 @@ func (d *Devices) ingestShare(ctx context.Context, id string) error {
 		}
 		// Persist first-seen pending identities even when their result is not yet public.
 		s.Frontier = p.Frontier
+		if unboundSharePane(s.Owner) {
+			s.Owner.AgyConversation = p.AgyConversation
+		}
 		s.Meta.Selection.Count = len(s.Messages)
 		if changed {
 			s.Meta.ContentVersion++
@@ -913,6 +916,7 @@ func (d *Devices) shareInspect(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	o.Incarnation = p.Frontier.Incarnation
+	o.AgyConversation = p.AgyConversation
 	assignShareMessageIDs(p.Messages)
 	id := rand.Text()
 	snap := shareSnapshot{Machine: machine, Session: session, Owner: o, Authority: a, Projection: p, Expires: time.Now().UTC().Add(5 * time.Minute)}
@@ -1148,7 +1152,7 @@ func (d *Devices) shareAdminInventory(w http.ResponseWriter, r *http.Request) er
 				continue
 			}
 			cur, ok := ownerByKey[sessionKey(h.Owner.Machine, h.Owner.SessionID)]
-			if !ok || cur.SessionShareOwnership != h.Owner {
+			if !ok || !currentShareOwner(cur.SessionShareOwnership, h.Owner) {
 				continue
 			}
 			status := h.Meta.Status

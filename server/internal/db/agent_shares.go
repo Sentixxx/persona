@@ -202,7 +202,11 @@ func (d *DB) AttributeSession(ctx context.Context, o SessionShareOwnership, admi
 			return err
 		}
 		o.Revision = 1
-		_, err := tx.Exec(ctx, `INSERT INTO session_share_ownership(machine_id,session_id,issuer,owner_subject,incarnation,assignment_generation,audit_id) VALUES($1,$2,$3,$4,$5,$6,$7)`, o.Machine, o.SessionID, o.Issuer, o.Subject, o.Incarnation, o.Generation, o.AuditID)
+		tag, err := tx.Exec(ctx, `INSERT INTO session_share_ownership(machine_id,session_id,issuer,owner_subject,incarnation,assignment_generation,audit_id,agy_conversation)
+			VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'')::uuid) ON CONFLICT DO NOTHING`, o.Machine, o.SessionID, o.Issuer, o.Subject, o.Incarnation, o.Generation, o.AuditID, o.AgyConversation)
+		if err == nil && tag.RowsAffected() == 0 {
+			return ErrEnrollmentConflict
+		}
 		return err
 	})
 	return o, err

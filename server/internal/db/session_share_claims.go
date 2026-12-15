@@ -115,7 +115,7 @@ func (d *DB) SessionShareClaimCandidate(ctx context.Context, machine, session st
 // ConfirmSessionClaim atomically promotes a pending-claim candidate to immutable
 // session_share_ownership with a candidate_device audit row, serialized against
 // AttributeSession via the same session advisory lock.
-func (d *DB) ConfirmSessionClaim(ctx context.Context, machine, session string, caller devicewire.Caller, authority devicewire.ShareAuthority, incarnation, checkpoint string) (SessionShareOwnership, error) {
+func (d *DB) ConfirmSessionClaim(ctx context.Context, machine, session string, caller devicewire.Caller, authority devicewire.ShareAuthority, incarnation, checkpoint, agyConversation string) (SessionShareOwnership, error) {
 	var o SessionShareOwnership
 	if caller.Kind != "device" || caller.Issuer == "" || caller.OwnerSubject == "" ||
 		caller.CredentialID == "" || caller.BindingRevision < 1 || caller.AdmissionID == "" ||
@@ -158,24 +158,29 @@ func (d *DB) ConfirmSessionClaim(ctx context.Context, machine, session string, c
 			machine, session, cand.Issuer, cand.CandidateSubject, checkpoint, string(caller.CredentialID), caller.BindingRevision).Scan(&auditID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx,
-			`INSERT INTO session_share_ownership(machine_id,session_id,issuer,owner_subject,incarnation,assignment_generation,creation_id,audit_id)
-			 VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
-			machine, session, cand.Issuer, cand.CandidateSubject, cand.Incarnation, cand.Generation, cand.CreationID, auditID); err != nil {
+		tag, err := tx.Exec(ctx,
+			`INSERT INTO session_share_ownership(machine_id,session_id,issuer,owner_subject,incarnation,assignment_generation,creation_id,audit_id,agy_conversation)
+			 VALUES($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9,'')::uuid) ON CONFLICT DO NOTHING`,
+			machine, session, cand.Issuer, cand.CandidateSubject, cand.Incarnation, cand.Generation, cand.CreationID, auditID, agyConversation)
+		if err != nil {
 			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return ErrEnrollmentConflict
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM session_share_claim_candidates WHERE machine_id=$1 AND session_id=$2`, machine, session); err != nil {
 			return err
 		}
 		o = SessionShareOwnership{
-			Machine:     machine,
-			SessionID:   session,
-			Issuer:      cand.Issuer,
-			Subject:     cand.CandidateSubject,
-			Incarnation: cand.Incarnation,
-			Generation:  cand.Generation,
-			Revision:    1,
-			AuditID:     auditID,
+			Machine:         machine,
+			SessionID:       session,
+			Issuer:          cand.Issuer,
+			Subject:         cand.CandidateSubject,
+			Incarnation:     cand.Incarnation,
+			AgyConversation: agyConversation,
+			Generation:      cand.Generation,
+			Revision:        1,
+			AuditID:         auditID,
 		}
 		return nil
 	})

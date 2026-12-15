@@ -180,6 +180,7 @@ func (d *Devices) shareClaimInspect(w http.ResponseWriter, r *http.Request) erro
 		if len(p.Messages) == 0 {
 			return shareFail("source_incomplete")
 		}
+		o.AgyConversation = p.AgyConversation
 		assignShareMessageIDs(p.Messages)
 		id = rand.Text()
 		snap = shareSnapshot{
@@ -288,7 +289,7 @@ func (d *Devices) shareClaimConfirm(w http.ResponseWriter, r *http.Request) erro
 	if !time.Now().Before(snap.Expires) || shareProjectionContentHash(p) != shareProjectionContentHash(snap.Projection) {
 		return shareFail("inspection_changed")
 	}
-	o, err := d.shareDB().ConfirmSessionClaim(r.Context(), machine, session, c, a, cand.Incarnation, shareValueHash(p.Frontier))
+	o, err := d.shareDB().ConfirmSessionClaim(r.Context(), machine, session, c, a, cand.Incarnation, shareValueHash(p.Frontier), p.AgyConversation)
 	if err != nil {
 		switch {
 		case errors.Is(err, db.ErrEnrollmentConflict):

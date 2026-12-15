@@ -312,6 +312,35 @@ func (d *Devices) projectShare(ctx context.Context, o db.SessionShareOwnership, 
 	return d.projectShareWithReceipt(ctx, o, previous, "")
 }
 
+func unboundSharePane(owner db.SessionShareOwnership) bool {
+	id, agy := strings.CutPrefix(owner.SessionID, "agy-")
+	return agy && !shareRequestUUID(id) && owner.Subject != "" && owner.AgyConversation == ""
+}
+
+func currentShareOwner(current, saved db.SessionShareOwnership) bool {
+	if unboundSharePane(saved) {
+		saved.AgyConversation = current.AgyConversation
+	}
+	return current == saved
+}
+
+func matchesShareConversation(owner db.SessionShareOwnership, projection devicewire.ShareProjection, claiming bool) bool {
+	id, agy := strings.CutPrefix(owner.SessionID, "agy-")
+	conversation := projection.AgyConversation
+	if !agy {
+		return conversation == "" && owner.AgyConversation == "" && projection.Frontier.Adapter != "agy-jsonl.v1"
+	}
+	if !shareRequestUUID(conversation) || projection.Frontier.Adapter != "agy-jsonl.v1" ||
+		(owner.Subject != "" && projection.Frontier.Incarnation != owner.Incarnation) ||
+		(owner.AgyConversation != "" && conversation != owner.AgyConversation) {
+		return false
+	}
+	if shareRequestUUID(id) {
+		return id == conversation
+	}
+	return owner.AgyConversation != "" || owner.Subject == "" || claiming
+}
+
 func (d *Devices) projectShareWithReceipt(ctx context.Context, o db.SessionShareOwnership, previous *devicewire.ShareFrontier, creationID string) (devicewire.ShareProjection, error) {
 	if _, err := d.requireAuthority(ctx, o); err != nil {
 		return devicewire.ShareProjection{}, err
@@ -340,14 +369,27 @@ func (d *Devices) projectShareWithReceipt(ctx context.Context, o db.SessionShare
 			return devicewire.ShareProjection{}, shareFail(proto.CodeNodeOutdated)
 		}
 	}
+	bindPane := creationID == "" && unboundSharePane(o)
+	if bindPane {
+		current, err := d.shareDB().SessionShareOwner(ctx, o.Machine, o.SessionID)
+		if err != nil || current == nil || !currentShareOwner(*current, o) {
+			return devicewire.ShareProjection{}, shareFail("source_changed")
+		}
+		o = *current
+		bindPane = unboundSharePane(o)
+	}
 	var p devicewire.ShareProjection
-	if err := m.call(ctx, devicewire.ProjectionMethod, devicewire.ShareProjectionRequest{Inspect: o.Subject == "", SessionID: o.SessionID, Incarnation: o.Incarnation, Previous: previous, ClaimCreationID: creationID}, &p); err != nil {
+	if err := m.call(ctx, devicewire.ProjectionMethod, devicewire.ShareProjectionRequest{
+		BindPane: bindPane,
+		Inspect:  o.Subject == "", SessionID: o.SessionID, Incarnation: o.Incarnation,
+		Previous: previous, ClaimCreationID: creationID, AgyConversation: o.AgyConversation,
+	}, &p); err != nil {
 		return p, classifyShareProjectionCallErr(m, err)
 	}
 	if !p.Complete {
 		return p, classifyShareProjectionReason(p.Reason)
 	}
-	if creationID != "" && (!p.ReceiptVerified || p.Frontier.Incarnation != o.Incarnation) {
+	if !matchesShareConversation(o, p, creationID != "" || bindPane) || (creationID != "" && (!p.ReceiptVerified || p.Frontier.Incarnation != o.Incarnation)) {
 		return devicewire.ShareProjection{}, shareFail("source_changed")
 	}
 	receipts, err := d.shareDB().ShareSubmissions(ctx, o.Machine, o.SessionID, p.Frontier.Incarnation)
@@ -363,6 +405,7 @@ func (d *Devices) projectShareWithReceipt(ctx context.Context, o db.SessionShare
 			p.Messages = append(p.Messages, devicewire.ShareProjectionMessage{Submission: true, Identity: shareHash([]byte("submission:" + r.ID)), FirstSeen: r.Sequence, Timestamp: r.Created, Message: devicewire.PublicShareMessage{Role: devicewire.PublicShareRoleUser, Text: r.Text}})
 		}
 	}
+	transcript.FilterShareProjection(&p)
 	// Receipt-backed input must be interleaved with replies, not appended after
 	// the entire conversation. Missing source times retain the adapter's order;
 	// timestamps affect display ordering only, never provenance or future scope.
@@ -378,6 +421,9 @@ func (d *Devices) projectShareWithReceipt(ctx context.Context, o db.SessionShare
 	}
 	if _, err := d.requireAuthority(ctx, o); err != nil {
 		return p, err
+	}
+	if bindPane && d.shareDB().BindSharePane(ctx, o, p.AgyConversation) != nil {
+		return devicewire.ShareProjection{}, shareFail("source_changed")
 	}
 	return p, nil
 }
@@ -421,7 +467,13 @@ func (d *Devices) newSnapshot(ctx context.Context, machine, session string) (sha
 	if err != nil {
 		return shareSnapshot{}, err
 	}
+	if len(p.Messages) == 0 {
+		return shareSnapshot{}, shareFail("source_incomplete")
+	}
 	assignShareMessageIDs(p.Messages)
+	if unboundSharePane(o) {
+		o.AgyConversation = p.AgyConversation
+	}
 	s := shareSnapshot{Machine: machine, Session: session, Owner: o, Authority: a, Projection: p, Expires: time.Now().UTC().Add(5 * time.Minute)}
 	s.Version = shareValueHash(s)
 	return s, nil
@@ -432,7 +484,7 @@ func selectShare(messages []devicewire.ShareProjectionMessage, selection devicew
 	}
 	switch selection.Mode {
 	case "all":
-		if selection.FromMessageID != "" || len(selection.MessageIDs) != 0 {
+		if selection.FromMessageID != "" || len(selection.MessageIDs) != 0 || len(messages) == 0 {
 			return nil, shareFault{400, "invalid_selection"}
 		}
 		return append([]devicewire.ShareProjectionMessage(nil), messages...), nil
@@ -446,7 +498,7 @@ func selectShare(messages []devicewire.ShareProjectionMessage, selection devicew
 			}
 		}
 	case "individual":
-		if selection.FromMessageID != "" {
+		if selection.FromMessageID != "" || len(selection.MessageIDs) == 0 {
 			return nil, shareFault{400, "invalid_selection"}
 		}
 		ids := map[string]bool{}
@@ -743,6 +795,7 @@ func (d *Devices) acknowledged(ctx context.Context, t *db.ShareTx, ack shareAck,
 
 var reservedShareCallFields = []string{
 	"creation_id",
+	"creation_conversation",
 	"incarnation",
 	"caller",
 	"submission",

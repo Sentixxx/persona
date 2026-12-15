@@ -61,6 +61,7 @@ type sessionState struct {
 	TaskInstructionFile    string   `json:"task_instruction_file,omitempty"`
 	TaskInstructionChannel string   `json:"task_instruction_channel,omitempty"`
 	CreationID             string   `json:"creation_id,omitempty"`
+	CreationConversation   string   `json:"creation_conversation,omitempty"`
 	Incarnation            string   `json:"incarnation,omitempty"`
 	TodoCreationID         string   `json:"todo_creation_id,omitempty"`
 	Pane                   string   `json:"pane,omitempty"`
@@ -913,6 +914,7 @@ func (s *stateFile) put(id string, v sessionState) bool {
 		}
 		if old.CreationID != "" {
 			v.CreationID, v.Incarnation = old.CreationID, old.Incarnation
+			v.CreationConversation = old.CreationConversation
 		}
 		if old.TodoCreationID != "" {
 			v.TodoCreationID = old.TodoCreationID

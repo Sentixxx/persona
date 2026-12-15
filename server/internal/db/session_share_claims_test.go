@@ -190,6 +190,52 @@ func TestShareClaimIntentFencesAdminBeforeReceipt(t *testing.T) {
 	}
 }
 
+func TestShareAgyOwnershipPinsConversationAcrossAliases(t *testing.T) {
+	store := openClaimsTestDB(t)
+	ctx := t.Context()
+	const conversation = "c0000000-0000-4000-8000-000000000001"
+	const session = "agy-w1-p3"
+	for _, candidate := range []bool{false, true} {
+		machine := rand.Text()
+		caller := devicewire.Caller{
+			Kind: "device", Issuer: "issuer", CredentialID: "device", BindingRevision: 1,
+			OwnerSubject: "10000000-0000-4000-8000-000000000011", AdmissionID: "admission",
+		}
+		auth := devicewire.ShareAuthority{Issuer: caller.Issuer, Machine: machine, Generation: "generation"}
+		owner := SessionShareOwnership{
+			Machine: machine, SessionID: session, Issuer: auth.Issuer, Generation: auth.Generation,
+			Subject: caller.OwnerSubject, Incarnation: "inc", AgyConversation: conversation,
+		}
+		if candidate {
+			intent, err := store.BeginSessionCreationCandidate(ctx, machine, caller, auth)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.PutNodeSession(ctx, machine, session, NodeSession{CreationID: intent.CreationID, Incarnation: intent.Incarnation}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.ConfirmSessionClaim(ctx, machine, session, caller, auth, intent.Incarnation, "checkpoint", conversation); err != nil {
+				t.Fatal(err)
+			}
+		} else if _, err := store.AttributeSession(ctx, owner, "admin", "confirmed", "checkpoint"); err != nil {
+			t.Fatal(err)
+		}
+		if saved, err := store.SessionShareOwner(ctx, machine, session); err != nil || saved == nil || saved.AgyConversation != conversation {
+			t.Fatalf("lost conversation binding (candidate=%v): %+v, %v", candidate, saved, err)
+		}
+		if rows, err := store.AdminSessionOwnerships(ctx, auth.Issuer, machine); err != nil || len(rows) != 1 || rows[0].AgyConversation != conversation {
+			t.Fatalf("inventory lost the conversation binding: %+v, %v", rows, err)
+		}
+		owner.Subject = "10000000-0000-4000-8000-000000000022"
+		for _, alias := range []string{"agy-w2-p4", "agy-" + conversation} {
+			owner.SessionID = alias
+			if _, err := store.AttributeSession(ctx, owner, "admin", "alias", "checkpoint"); !errors.Is(err, ErrEnrollmentConflict) {
+				t.Fatalf("second owner via %s (candidate=%v): %v", alias, candidate, err)
+			}
+		}
+	}
+}
+
 func TestShareCreationReceiptLegacyTodoRestart(t *testing.T) {
 	store := openClaimsTestDB(t)
 	ctx := t.Context()
@@ -302,22 +348,22 @@ func TestCandidateCreationTriggerAndConfirmation(t *testing.T) {
 		t.Fatalf("admin claim of pending candidate: %v", err)
 	}
 	// 2. Non-candidate B cannot confirm A's candidate.
-	if _, err := store.ConfirmSessionClaim(ctx, machine, sid, callerB, auth, cand.Incarnation, "ckpt-1"); !errors.Is(err, ErrClaimNotFound) {
+	if _, err := store.ConfirmSessionClaim(ctx, machine, sid, callerB, auth, cand.Incarnation, "ckpt-1", ""); !errors.Is(err, ErrClaimNotFound) {
 		t.Fatalf("non-candidate confirm err = %v, want ErrClaimNotFound", err)
 	}
 
 	// 3. Mismatched generation or incarnation must be rejected.
 	wrongGen := auth
 	wrongGen.Generation = "gen-rotated"
-	if _, err := store.ConfirmSessionClaim(ctx, machine, sid, callerA, wrongGen, cand.Incarnation, "ckpt-1"); !errors.Is(err, ErrClaimChanged) {
+	if _, err := store.ConfirmSessionClaim(ctx, machine, sid, callerA, wrongGen, cand.Incarnation, "ckpt-1", ""); !errors.Is(err, ErrClaimChanged) {
 		t.Fatalf("stale generation confirm err = %v, want ErrClaimChanged", err)
 	}
-	if _, err := store.ConfirmSessionClaim(ctx, machine, sid, callerA, auth, "wrong-incarnation", "ckpt-1"); !errors.Is(err, ErrClaimChanged) {
+	if _, err := store.ConfirmSessionClaim(ctx, machine, sid, callerA, auth, "wrong-incarnation", "ckpt-1", ""); !errors.Is(err, ErrClaimChanged) {
 		t.Fatalf("wrong incarnation confirm err = %v, want ErrClaimChanged", err)
 	}
 
 	// 4. Candidate A confirms -> immutable ownership + audit row (actor_kind='candidate_device').
-	confirmed, err := store.ConfirmSessionClaim(ctx, machine, sid, callerA, auth, cand.Incarnation, "ckpt-1")
+	confirmed, err := store.ConfirmSessionClaim(ctx, machine, sid, callerA, auth, cand.Incarnation, "ckpt-1", "")
 	if err != nil {
 		t.Fatalf("ConfirmSessionClaim: %v", err)
 	}
@@ -334,7 +380,7 @@ func TestCandidateCreationTriggerAndConfirmation(t *testing.T) {
 	}
 
 	// 5. Second confirmation fails with ErrEnrollmentConflict (immutable ownership).
-	if _, err := store.ConfirmSessionClaim(ctx, machine, sid, callerA, auth, cand.Incarnation, "ckpt-1"); !errors.Is(err, ErrEnrollmentConflict) {
+	if _, err := store.ConfirmSessionClaim(ctx, machine, sid, callerA, auth, cand.Incarnation, "ckpt-1", ""); !errors.Is(err, ErrEnrollmentConflict) {
 		t.Fatalf("second confirm err = %v, want ErrEnrollmentConflict", err)
 	}
 

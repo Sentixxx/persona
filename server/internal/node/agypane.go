@@ -446,6 +446,12 @@ func (n *Node) classifyAgyCandidate(dir, parent, candidate string) agyCandidateD
 // agyConversation resolves the pane's active parent agy conversation while ignoring
 // built-in subagent conversation IDs reported via inherited HERDR_PANE_ID hooks (#13336).
 func (n *Node) agyConversation(id, pane string) string {
+	var creation, incarnation string
+	if n.state != nil && n.sessionScope == nil {
+		if row, ok := n.state.get(id); ok && row.CreationConversation == "" && (row.Pane == "" || row.Pane == pane) {
+			creation, incarnation = row.CreationID, row.Incarnation
+		}
+	}
 	for range 3 {
 		n.mu.Lock()
 		raw := n.rawAgyConversationLocked(id, pane)
@@ -461,6 +467,7 @@ func (n *Node) agyConversation(id, pane string) string {
 		}
 		if bound.conversation == raw && bound.verified {
 			n.mu.Unlock()
+			n.bindAgyCreation(id, pane, creation, incarnation, raw)
 			return raw
 		}
 		n.mu.Unlock()
@@ -529,6 +536,9 @@ func (n *Node) agyConversation(id, pane string) string {
 			n.agyShown[id] = agyShown{conversation: next.conversation, at: time.Now()}
 		}
 		n.mu.Unlock()
+		if result == raw {
+			n.bindAgyCreation(id, pane, creation, incarnation, result)
+		}
 		return result
 	}
 	return ""

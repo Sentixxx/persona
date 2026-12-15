@@ -41,6 +41,7 @@ var shareSecretWords = lazyre.New(`(?i)((?:密码|口令|密钥|秘钥|私钥|�
 const shareSecretGap = `[ \t\x{3000}]*(?:[:=：＝][ \t\x{3000}]*)?`
 
 var shareURLScheme = lazyre.New(`(?i)(?:^|[^A-Za-z0-9])([a-z][a-z0-9+.-]{1,15}://)`)
+var shareSessionUUID = lazyre.New(`(?i)(?:agy-)?(?:[a-f0-9]{64}|[a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})`)
 var shareSensitiveKey = lazyre.New(`(?i)(?:api[_-]?key|apikey|secret|passw(?:or)?d|token|credential|private[_-]?key|access[_-]?key|session[_-]?key|authorization|cookie|signature|^sig$|x-amz-credential)`)
 var shareBasicUser = lazyre.New(`(?i)((?:^|\s)(?:-u|--user)[ =]+)("[^"\r\n]*"|'[^'\r\n]*'|\S+)`)
 var shareDigits = lazyre.New(`^[0-9]+$`)
@@ -420,6 +421,15 @@ func isSensitiveURLKey(rawKey string) bool {
 
 func collectSensitiveParamSegment(v nfkcView, absStart int, seg string, splitSemi bool, edits *[]textEdit) {
 	eq := strings.IndexByte(seg, '=')
+	if privateShareURLPart(seg) {
+		start := 0
+		if eq > 0 && !privateShareURLPart(seg[:eq]) {
+			start = eq + 1
+		}
+		first, last := v.mapSpan(absStart+start, absStart+len(seg))
+		*edits = append(*edits, textEdit{start: first, end: last, repl: "[REDACTED]"})
+		return
+	}
 	if eq > 0 {
 		rawKey := seg[:eq]
 		if isSensitiveURLKey(rawKey) {
@@ -497,6 +507,10 @@ func collectURLEdits(v nfkcView) []textEdit {
 		authority := beforeQuery
 		if authEndRel >= 0 {
 			authority = beforeQuery[:authEndRel]
+			if privateEncodedSharePath(beforeQuery[authEndRel:]) {
+				start, end := v.mapSpan(u.schemeEnd+authEndRel, queryStart)
+				edits = append(edits, textEdit{start: start, end: end, repl: "/[REDACTED]"})
+			}
 		}
 		if atIdx := strings.LastIndexByte(authority, '@'); atIdx > 0 {
 			os, oe := v.mapSpan(u.schemeEnd, u.schemeEnd+atIdx)
@@ -816,6 +830,19 @@ func collectCredentialEdits(v nfkcView) []textEdit {
 	return edits
 }
 
+func redactShareUUIDs(text string) string {
+	if len(text) < 32 {
+		return text
+	}
+	view, _ := buildNFKCView(text, true, 0)
+	var edits []textEdit
+	for _, match := range shareSessionUUID.FindAllStringIndex(view.norm, -1) {
+		first, last := view.mapSpan(match[0], match[1])
+		edits = append(edits, textEdit{start: first, end: last, repl: "[REDACTED]"})
+	}
+	return applyEdits(text, edits)
+}
+
 // SanitizeShareText sees the entire decoded component before any display clipping.
 // An unterminated private-key block removes everything through EOF. NFKC is used
 // only to detect compatibility-obfuscated credentials while preserving original
@@ -830,7 +857,14 @@ func SanitizeShareText(s string) (string, error) {
 	if !ok {
 		return "", ErrShareComponentLimit
 	}
-	return redactCredentialsView(v, true), nil
+	clean := redactCredentialsView(v, true)
+	if !isASCII(clean) && shareSlashes.Replace(clean) != clean {
+		plain := shareWebURL.Regexp().ReplaceAllString(norm.NFKC.String(clean), " ")
+		if shareLocalPath.MatchString(shareSlashes.Replace(plain)) {
+			return "[REDACTED]", nil
+		}
+	}
+	return redactShareUUIDs(clean), nil
 }
 
 func redactCredentialsView(v nfkcView, useNFKC bool) string {

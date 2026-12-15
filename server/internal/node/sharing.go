@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/compat"
@@ -58,6 +60,9 @@ func (n *Node) creationResultWithTodo(s *proto.Session, err error, resume, creat
 		state = sessionState{Launcher: s.Launcher, Cwd: s.Cwd, StartedAt: time.Now().UTC()}
 	}
 	if wantReceipt {
+		if state.CreationID == "" && strings.HasPrefix(s.SessionID, agyAgent+"-") && s.PaneID != "" {
+			state.CreationConversation = n.agyShareSource(s.SessionID)
+		}
 		state.CreationID, state.Incarnation = creation, incarnation
 	}
 	if wantTodo && state.TodoCreationID == "" {
@@ -95,10 +100,52 @@ func (n *Node) isAssistantShareSession(sessionID, runtimeTranscript, path string
 	return path != "" && compat.IsAssistantTranscript(path)
 }
 
+func (n *Node) bindAgyCreation(id, pane, creation, incarnation, conversation string) {
+	if creation == "" || incarnation == "" || conversation == "" || pane == "" {
+		return
+	}
+	n.state.update(id, func(row *sessionState) bool {
+		if row.CreationID != creation || row.Incarnation != incarnation || row.CreationConversation != "" ||
+			(row.Pane != "" && row.Pane != pane) {
+			return false
+		}
+		row.CreationConversation = conversation
+		return true
+	})
+}
+
+func (n *Node) agyShareSource(sessionID string) string {
+	if n.sessionScope != nil {
+		return ""
+	}
+	if conversation, ok := agyConversationID(sessionID); ok {
+		row, runtime, listed := n.runtimes.rowOf(sessionID)
+		if !listed || runtime.id() != agyRuntimeID || runtime.isDaemon() || !runtime.listedSessions() ||
+			!n.sessionSourceVisible(&row, n.lazyOwnPersona()) || n.listBlocked(sessionID, row.Cwd) ||
+			n.agyHasRawPaneAttribution(conversation) {
+			return ""
+		}
+		return conversation
+	}
+	if agent, ok := n.agent(sessionID); ok && agent.Agent == agyAgent && agent.PaneID != "" && sessionID == otherSession(agent) {
+		conversation := n.agyConversation(sessionID, agent.PaneID)
+		n.mu.Lock()
+		raw := n.rawAgyConversationLocked(sessionID, agent.PaneID)
+		n.mu.Unlock()
+		if conversation == raw {
+			return conversation
+		}
+	}
+	return ""
+}
+
 func (n *Node) shareProjection(ctx context.Context, params json.RawMessage) (devicewire.ShareProjection, error) {
 	var p devicewire.ShareProjectionRequest
 	if err := json.Unmarshal(params, &p); err != nil {
 		return devicewire.ShareProjection{}, err
+	}
+	if n.state == nil {
+		return devicewire.ShareProjection{Reason: "source_changed", Messages: []devicewire.ShareProjectionMessage{}}, nil
 	}
 	if p.ClaimCreationID != "" {
 		state, ok := n.state.get(p.SessionID)
@@ -127,15 +174,70 @@ func (n *Node) captureShareProjection(ctx context.Context, p devicewire.SharePro
 		return deny("source_unsupported")
 	}
 	_, codex := n.codexSource(sessionID)
-	if p.Incarnation == "" || (!validID(sessionID) && !codex && runtimeTranscript == "") {
+	agy := strings.HasPrefix(sessionID, agyAgent+"-")
+	if p.Incarnation == "" || (!validID(sessionID) && !codex && runtimeTranscript == "" && !agy) || (agy && n.sessionScope != nil) {
 		return deny("source_unsupported")
 	}
-	if state, ok := n.state.get(p.SessionID); ok && state.Incarnation != "" {
+	if !agy && p.AgyConversation != "" {
+		return deny("source_changed")
+	}
+	_, companion := agyConversationID(sessionID)
+	state, ok := n.state.get(p.SessionID)
+	if companion && (!ok || state.Incarnation == "") {
+		return deny("source_changed")
+	}
+	if ok && state.Incarnation != "" {
 		if p.Inspect {
 			p.Incarnation = state.Incarnation
 		} else if state.Incarnation != p.Incarnation {
 			return deny("source_changed")
 		}
+	}
+	if agy {
+		agyConv := n.agyShareSource(sessionID)
+		if p.AgyConversation != "" && p.AgyConversation != agyConv {
+			return deny("source_changed")
+		}
+		if agyConv == "" {
+			if companion {
+				return deny("source_unsupported")
+			}
+			return deny("source_incomplete")
+		}
+		if !companion {
+			current, _ := n.state.get(sessionID)
+			if current.CreationID != state.CreationID || current.Incarnation != state.Incarnation ||
+				(current.CreationID != "" && current.CreationConversation != agyConv) {
+				return deny("source_changed")
+			}
+		}
+		if !companion && p.AgyConversation == "" && !p.Inspect && !p.BindPane && p.ClaimCreationID == "" {
+			return deny("source_changed")
+		}
+		agyDir := n.agyRootFor(agyConv)
+		if agyDir == "" {
+			return deny("source_incomplete")
+		}
+		brain, err := agyBrain(agyDir, agyConv)
+		if err != nil {
+			return deny("source_incomplete")
+		}
+		defer brain.Close()
+		fullPath := filepath.Join(agyDir, "brain", agyConv, filepath.FromSlash(agyFullTranscriptPath))
+		if n.isAssistantShareSession(sessionID, runtimeTranscript, fullPath) {
+			return deny("source_unsupported")
+		}
+		projection, err := transcript.CaptureAgyShareProjectionInRoot(ctx, brain, agyFullTranscriptPath, fullPath, p.Incarnation, p.Previous)
+		if err != nil || !projection.Complete {
+			return projection, err
+		}
+		current, present := n.state.get(sessionID)
+		if n.agyShareSource(sessionID) != agyConv || current.Incarnation != state.Incarnation || (companion && !present) ||
+			n.isAssistantShareSession(sessionID, n.runtimes.transcriptOf(sessionID), fullPath) {
+			return deny("source_changed")
+		}
+		projection.AgyConversation = agyConv
+		return projection, nil
 	}
 	// Runtime-native Claude transcripts use the same complete schema-backed
 	// source. Runtime Item streams alone have no complete checkpoint contract.

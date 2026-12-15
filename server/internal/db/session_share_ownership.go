@@ -11,14 +11,15 @@ import (
 )
 
 type SessionShareOwnership struct {
-	Machine     string `json:"machine"`
-	SessionID   string `json:"session_id"`
-	Issuer      string `json:"issuer"`
-	Subject     string `json:"owner_subject"`
-	Incarnation string `json:"incarnation"`
-	Generation  string `json:"assignment_generation"`
-	Revision    int64  `json:"owner_revision"`
-	AuditID     string `json:"audit_id"`
+	Machine         string `json:"machine"`
+	SessionID       string `json:"session_id"`
+	Issuer          string `json:"issuer"`
+	Subject         string `json:"owner_subject"`
+	Incarnation     string `json:"incarnation"`
+	AgyConversation string `json:"agy_conversation,omitempty"`
+	Generation      string `json:"assignment_generation"`
+	Revision        int64  `json:"owner_revision"`
+	AuditID         string `json:"audit_id"`
 }
 type SessionCreationIntent struct{ CreationID, Incarnation string }
 
@@ -37,10 +38,31 @@ func (d *DB) BeginSessionCreation(ctx context.Context, machine string, caller de
 	return intent, err
 }
 
-const sessionShareOwnerQuery = `SELECT machine_id,session_id,issuer,owner_subject::text,incarnation,assignment_generation,owner_revision,audit_id::text FROM session_share_ownership WHERE machine_id=$1 AND session_id=$2`
+const sessionShareOwnerQuery = `SELECT machine_id,session_id,issuer,owner_subject::text,incarnation,assignment_generation,owner_revision,audit_id::text,COALESCE(agy_conversation::text,'') FROM session_share_ownership WHERE machine_id=$1 AND session_id=$2`
 
 func (d *DB) SessionShareOwner(ctx context.Context, machine, session string) (*SessionShareOwnership, error) {
 	return scanSessionShareOwner(d.pool.QueryRow(ctx, sessionShareOwnerQuery, machine, session))
+}
+
+func (d *DB) BindSharePane(ctx context.Context, owner SessionShareOwnership, conversation string) error {
+	tag, err := d.pool.Exec(ctx, `UPDATE session_share_ownership SET agy_conversation=$9::uuid
+		WHERE machine_id=$1 AND session_id=$2 AND issuer=$3 AND owner_subject=$4::uuid
+		AND incarnation=$5 AND assignment_generation=$6 AND owner_revision=$7 AND audit_id=$8::uuid
+		AND session_id LIKE 'agy-%' AND agy_conversation IS NULL`,
+		owner.Machine, owner.SessionID, owner.Issuer, owner.Subject, owner.Incarnation, owner.Generation,
+		owner.Revision, owner.AuditID, conversation)
+	if err != nil || tag.RowsAffected() == 1 {
+		return err
+	}
+	current, err := d.SessionShareOwner(ctx, owner.Machine, owner.SessionID)
+	if err != nil {
+		return err
+	}
+	owner.AgyConversation = conversation
+	if current == nil || *current != owner {
+		return ErrEnrollmentConflict
+	}
+	return nil
 }
 
 // SessionShareOwner uses the existing transaction connection, including when all
@@ -51,7 +73,7 @@ func (t *ShareTx) SessionShareOwner(machine, session string) (*SessionShareOwner
 
 func scanSessionShareOwner(row pgx.Row) (*SessionShareOwnership, error) {
 	var o SessionShareOwnership
-	err := row.Scan(&o.Machine, &o.SessionID, &o.Issuer, &o.Subject, &o.Incarnation, &o.Generation, &o.Revision, &o.AuditID)
+	err := row.Scan(&o.Machine, &o.SessionID, &o.Issuer, &o.Subject, &o.Incarnation, &o.Generation, &o.Revision, &o.AuditID, &o.AgyConversation)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -81,14 +103,14 @@ func (d *DB) AdminSessionOwnerships(ctx context.Context, issuer, machine string)
 	)
 	if machine != "" {
 		rows, err = d.pool.Query(ctx,
-			`SELECT machine_id,session_id,issuer,owner_subject::text,incarnation,assignment_generation,owner_revision,audit_id::text,attributed_at
+			`SELECT machine_id,session_id,issuer,owner_subject::text,incarnation,assignment_generation,owner_revision,audit_id::text,COALESCE(agy_conversation::text,''),attributed_at
 			 FROM session_share_ownership
 			 WHERE issuer=$1 AND machine_id=$2
 			 ORDER BY attributed_at DESC, session_id
 			 LIMIT 5000`, issuer, machine)
 	} else {
 		rows, err = d.pool.Query(ctx,
-			`SELECT machine_id,session_id,issuer,owner_subject::text,incarnation,assignment_generation,owner_revision,audit_id::text,attributed_at
+			`SELECT machine_id,session_id,issuer,owner_subject::text,incarnation,assignment_generation,owner_revision,audit_id::text,COALESCE(agy_conversation::text,''),attributed_at
 			 FROM session_share_ownership
 			 WHERE issuer=$1
 			 ORDER BY attributed_at DESC, machine_id, session_id
@@ -99,7 +121,7 @@ func (d *DB) AdminSessionOwnerships(ctx context.Context, issuer, machine string)
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (AdminSessionOwnership, error) {
 		var o AdminSessionOwnership
-		err := r.Scan(&o.Machine, &o.SessionID, &o.Issuer, &o.Subject, &o.Incarnation, &o.Generation, &o.Revision, &o.AuditID, &o.AttributedAt)
+		err := r.Scan(&o.Machine, &o.SessionID, &o.Issuer, &o.Subject, &o.Incarnation, &o.Generation, &o.Revision, &o.AuditID, &o.AgyConversation, &o.AttributedAt)
 		return o, err
 	})
 }

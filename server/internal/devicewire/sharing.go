@@ -244,7 +244,9 @@ type ShareFrontier struct {
 	FirstSeen          map[string]int64 `json:"first_seen"`
 }
 type ShareProjectionRequest struct {
+	BindPane        bool           `json:"bind_pane,omitempty"`
 	ClaimCreationID string         `json:"claim_creation_id,omitempty"`
+	AgyConversation string         `json:"agy_conversation,omitempty"`
 	Inspect         bool           `json:"inspect,omitempty"`
 	SessionID       string         `json:"session_id"`
 	Incarnation     string         `json:"incarnation"`
@@ -261,6 +263,7 @@ type ShareProjectionMessage struct {
 }
 type ShareProjection struct {
 	ReceiptVerified bool                     `json:"receipt_verified,omitempty"`
+	AgyConversation string                   `json:"agy_conversation,omitempty"`
 	Complete        bool                     `json:"complete"`
 	Reason          string                   `json:"reason,omitempty"`
 	Frontier        ShareFrontier            `json:"frontier"`

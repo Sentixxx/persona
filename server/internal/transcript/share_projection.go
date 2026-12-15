@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"slices"
 	"sort"
@@ -15,7 +16,9 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
+	"golang.org/x/text/unicode/norm"
 )
 
 const ShareSourceLimit = 16 << 20
@@ -64,8 +67,130 @@ func CaptureShareProjection(ctx context.Context, path, incarnation string, previ
 	if _, err = io.CopyN(h, again, n); err != nil || hex.EncodeToString(h.Sum(nil)) != shareDigest(data) {
 		return deny("source_changed")
 	}
+	if isAgyShareLine(firstNonEmptyLine(data)) {
+		return deny("source_unsupported")
+	}
 	source := shareDigest([]byte(fmt.Sprintf("%s\x00%d", path, inode(st))))
 	return ProjectShareBytes(ctx, data, source, incarnation, previous)
+}
+
+var shareInternalReference = lazyre.New(`(?i)(?:</?(?:persona[-_:]|system[-_]|user_request|cross-session-message|teammate-message|paseo-system|tool[_-](?:use|result)|task-notification)|persona(?:-context)?://|\b(?:session[_-]?id|conversation[_-]?id|owner_subject|share_turn_token|share_delegation|relay_from|client_msg_id|creation_id|binding_revision|admission_id)\b)`)
+var shareLocalPath = lazyre.New(`(?i)(?:file:/|[a-z]:[/\\]|\\\\|(?:^|[^a-z0-9])(?:[.~\w-]+)?[/\\][\pL\pN_.~-]|(?:^|[\s"'])\.env\b)`)
+var shareWebURL = lazyre.New(`(?i)https?://[^\s<>"']+`)
+var shareEnglishPair = lazyre.New(`(?i)(?:and/or|either/or|his/her|yes/no|x/y)`)
+var shareSlashes = strings.NewReplacer(
+	"∕", "/", "⁄", "/", "⧸", "/", "⟋", "/", "╱", "/", "／", "/", "⫽", "//",
+	"∖", `\`, "⧵", `\`, "⧹", `\`, "⟍", `\`, "╲", `\`, "＼", `\`, "﹨", `\`,
+)
+
+func privateShareURLPart(part string) bool {
+	for depth := 0; ; depth++ {
+		normalized := shareSlashes.Replace(norm.NFKC.String(part))
+		if shareLocalPath.MatchString(normalized) || shareSessionUUID.MatchString(normalized) {
+			return true
+		}
+		if !strings.Contains(normalized, "%") {
+			return false
+		}
+		decoded, err := url.QueryUnescape(normalized)
+		if err != nil {
+			return false
+		}
+		if depth == 2 {
+			return true
+		}
+		part = decoded
+	}
+}
+
+func privateEncodedSharePath(path string) bool {
+	for _, part := range strings.Split(path, "/") {
+		if strings.Contains(part, "%") && privateShareURLPart(part) {
+			return true
+		}
+	}
+	return false
+}
+
+func privateShareComponent(text string) bool {
+	if text == "" {
+		return false
+	}
+	normalized := norm.NFKC.String(text)
+	if shareInternalReference.MatchString(normalized) || shareRelayEnvelope(normalized) || shareHasUnclosedStructuralTag(normalized) {
+		return true
+	}
+	for _, link := range shareWebURL.Regexp().FindAllString(normalized, -1) {
+		if start := strings.IndexAny(link, "?#"); start >= 0 && privateShareURLPart(link[start+1:]) {
+			return true
+		}
+		path, _, _ := strings.Cut(link, "?")
+		path, _, _ = strings.Cut(path, "#")
+		if privateEncodedSharePath(path) {
+			return true
+		}
+	}
+	plain := shareWebURL.Regexp().ReplaceAllString(normalized, " ")
+	var masked []byte
+	for _, pair := range shareEnglishPair.FindAllStringIndex(plain, -1) {
+		if (pair[0] == 0 || strings.ContainsRune(" \n\t(", rune(plain[pair[0]-1]))) &&
+			(pair[1] == len(plain) || strings.ContainsRune(" \n\t),!?", rune(plain[pair[1]]))) {
+			if masked == nil {
+				masked = []byte(plain)
+			}
+			masked[pair[0]+strings.IndexByte(plain[pair[0]:pair[1]], '/')] = ' '
+		}
+	}
+	if masked != nil {
+		plain = string(masked)
+	}
+	return shareLocalPath.MatchString(shareSlashes.Replace(plain))
+}
+
+func FilterShareProjection(projection *devicewire.ShareProjection) {
+	omit := func() {
+		projection.Omitted++
+		if !slices.Contains(projection.Omissions, "forwarded_content") {
+			projection.Omissions = append(projection.Omissions, "forwarded_content")
+		}
+	}
+	projection.Messages = slices.DeleteFunc(projection.Messages, func(row devicewire.ShareProjectionMessage) bool {
+		if !row.Message.Role.Valid() || privateShareComponent(row.Message.Text) {
+			omit()
+			return true
+		}
+		return false
+	})
+	for index := range projection.Messages {
+		message := &projection.Messages[index].Message
+		message.Text = redactShareUUIDs(message.Text)
+		message.Execution = slices.DeleteFunc(message.Execution, func(item devicewire.ShareExecution) bool {
+			if privateShareComponent(item.Text) || privateShareComponent(item.Name) || shareInternalReference.MatchString(item.Arguments) {
+				omit()
+				return true
+			}
+			for _, result := range item.Results {
+				if privateShareComponent(result.Text) {
+					omit()
+					return true
+				}
+			}
+			return false
+		})
+		for slot := range message.Execution {
+			item := &message.Execution[slot]
+			item.Text = redactShareUUIDs(item.Text)
+			item.Name = redactShareUUIDs(item.Name)
+			for result := range item.Results {
+				item.Results[result].Text = redactShareUUIDs(item.Results[result].Text)
+			}
+			if privateShareComponent(item.Arguments) || strings.Contains(item.Arguments, `\u003c`) {
+				item.Arguments = `"[REDACTED]"`
+			} else {
+				item.Arguments = redactShareUUIDs(item.Arguments)
+			}
+		}
+	}
 }
 
 type shareRecord struct {
@@ -109,14 +234,30 @@ func shareHuman(e entry) bool {
 // ProjectShareBytes bypasses the ordinary Item cache and all parser clipping.
 // Unknown provenance is omitted, never authorized from role=user or text matching.
 func ProjectShareBytes(ctx context.Context, data []byte, source, incarnation string, previous *devicewire.ShareFrontier) (devicewire.ShareProjection, error) {
-	first := data
-	if end := bytes.IndexByte(data, '\n'); end >= 0 {
-		first = data[:end]
-	}
+	first := firstNonEmptyLine(data)
 	if isCodexLine(first) {
 		return projectCodexShare(ctx, data, source, incarnation, previous)
 	}
+	if isAgyShareLine(first) {
+		return ProjectAgyShareBytes(ctx, data, source, incarnation, previous)
+	}
 	return projectShareBytes(ctx, data, source, incarnation, previous)
+}
+
+func firstNonEmptyLine(data []byte) []byte {
+	for len(data) > 0 {
+		line := data
+		if end := bytes.IndexByte(data, '\n'); end >= 0 {
+			line = data[:end]
+			data = data[end+1:]
+		} else {
+			data = nil
+		}
+		if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
+			return trimmed
+		}
+	}
+	return nil
 }
 func projectShareBytes(ctx context.Context, data []byte, source, incarnation string, previous *devicewire.ShareFrontier) (devicewire.ShareProjection, error) {
 	out := devicewire.ShareProjection{Messages: []devicewire.ShareProjectionMessage{}, Omissions: []string{}}
@@ -159,7 +300,7 @@ func projectShareBytes(ctx context.Context, data []byte, source, incarnation str
 		if json.Unmarshal(raw, &e) != nil {
 			return deny("source_incomplete")
 		}
-		if e.Type == "session_meta" || e.Type == "response_item" || e.Type == "event_msg" || e.Type == "history_mutation" {
+		if e.Type == "session_meta" || e.Type == "response_item" || e.Type == "event_msg" || e.Type == "history_mutation" || isAgyStepType(e.Type) {
 			return deny("source_unsupported")
 		}
 		id := e.UUID
