@@ -55,6 +55,7 @@ import { StatusMark } from "../../../ui/StatusMark";
 import { TodoRepositoryBindings } from "../../../ui/TaskRepositoryBindingsEditor";
 import { ReviewChecklist } from "../../../views/assistant/ReviewChecklist";
 import { LatestReport } from "../../../views/assistant/Supervision";
+import { AgentCommunicationScopes } from "../../../views/settings/AgentCommunicationScopes";
 import { TaskWaitInfo } from "../../../views/assistant/TaskWaitInfo";
 import { VerificationReport } from "../../../views/assistant/VerificationReport";
 import { PageBoundary } from "../../../views/PageBoundary";
@@ -1069,6 +1070,7 @@ export function TodoDetail({
           <TaskBriefHistory todo={todo} onOpenTodo={onOpenTodo} />
         </Suspense>
       )}
+      <AgentCommunicationScopes key={`${owner}:${todo.manager ?? defaultManager()}:${todo.id}`} manager={todo.manager ?? defaultManager()} todoId={todo.id} />
       <LatestReport todo={todo} />
       {/* Local boundary so the timeline's on-demand chunk never suspends the route-level page fallback while the
           detail is already open. */}
