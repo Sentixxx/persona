@@ -19,6 +19,45 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 )
 
+func TestGitHubTerminalWorkspaceMergeProof(t *testing.T) {
+	head, result := strings.Repeat("1", 40), strings.Repeat("2", 40)
+	for _, tc := range []struct {
+		name, repo, head string
+		number           int
+		valid            bool
+	}{
+		{"complete", "example/web", head, 12, true},
+		{"different repository", "example/other", head, 12, false},
+		{"different pull request", "example/web", head, 13, false},
+		{"abbreviated source", "example/web", head[:7], 12, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			at := time.Now().UTC()
+			forge := githubForge{via: func(_ context.Context, path string, out any) (bool, error) {
+				if path != "/repos/example/web/pulls/12" {
+					t.Fatalf("unexpected forge read %s", path)
+				}
+				raw, err := json.Marshal(map[string]any{
+					"number": tc.number, "state": "closed", "merged": true, "merged_at": at, "merge_commit_sha": result,
+					"head": map[string]any{"sha": tc.head}, "base": map[string]any{"repo": map[string]any{"full_name": tc.repo}},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return true, json.Unmarshal(raw, out)
+			}}
+			status, err := forge.readPRStatus(t.Context(), "example/web", 12, nil)
+			proof := status.mergeProof
+			if err != nil || status.State != "merged" || (proof != nil) != tc.valid {
+				t.Fatalf("status proof: %+v %v", proof, err)
+			}
+			if proof != nil && (string(proof.HeadOID) != head || string(proof.ResultOID) != result || !proof.MergedAt.Equal(at) || proof.PRURL != "https://github.com/example/web/pull/12") {
+				t.Fatalf("wrong terminal facts: %+v", proof)
+			}
+		})
+	}
+}
+
 func TestPRStatusPublishesObservedFactsAfterExplicitBlockerWrites(t *testing.T) {
 	st := todoTestDB(t)
 	s, _ := newQuietServiceOn(t, st)

@@ -11,9 +11,10 @@ import (
 
 // Node RPC method names for managed bare repository mirrors under ~/.persona/repos/.
 const (
-	MethodRepoMirrorEnsure = "repo.mirror.ensure"
-	MethodRepoMirrorStatus = "repo.mirror.status"
-	MethodRepoMirrorRemove = "repo.mirror.remove"
+	MethodRepoMirrorEnsure          = "repo.mirror.ensure"
+	MethodRepoMirrorStatus          = "repo.mirror.status"
+	MethodRepoMirrorRemove          = "repo.mirror.remove"
+	MethodRepoMirrorRemoveConfirmed = "repo.mirror.remove-confirmed"
 )
 
 // MirrorColdFetchTimeout is the Node's cold build budget.
@@ -174,10 +175,19 @@ type MirrorStatusResponse struct {
 
 // MirrorRemoveResponse is returned by repo.mirror.remove.
 type MirrorRemoveResponse struct {
-	RepoID     RepositoryID `json:"repo_id"`
-	Removed    bool         `json:"removed"`
-	FreedBytes int64        `json:"freed_bytes"`
+	RepoID             RepositoryID `json:"repo_id"`
+	Removed            bool         `json:"removed"`
+	FreedBytes         int64        `json:"freed_bytes"`
+	MeasuredFreedBytes *int64       `json:"measured_freed_bytes,omitempty"`
+	SkipReason         string       `json:"skip_reason,omitempty"`
 }
+
+type RepoMirrorRemovalOutcome string
+
+const (
+	RepoMirrorCacheDeleted RepoMirrorRemovalOutcome = "cache_deleted"
+	RepoMirrorDisabled     RepoMirrorRemovalOutcome = "disabled"
+)
 
 // RepoMirrorRecord is the Manager-persisted configuration and sync status for one (machine, repo_id) pair.
 type RepoMirrorRecord struct {

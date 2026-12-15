@@ -143,6 +143,7 @@ func (r Instance) WorkspaceOrigin() repository.WorkspaceOrigin {
 type CleanupResult struct {
 	Removed       bool     `json:"removed"`
 	RetainedPaths []string `json:"retained_paths"`
+	ReleasedBytes *int64   `json:"released_bytes,omitempty"`
 }
 
 // Launch is the Node receipt for the one session using a backend workspace.
@@ -154,22 +155,29 @@ type Launch struct {
 }
 type Record struct {
 	// IdleChecked acknowledges the strict inspection request on this reply only.
-	IdleChecked         bool                    `json:"idle_checked,omitempty"`
-	Launch              *Launch                 `json:"launch,omitempty"`
-	SchemaVersion       int                     `json:"schema_version"`
-	WorkspaceID         string                  `json:"workspace_id"`
-	OperationID         string                  `json:"operation_id"`
-	NodeOperationID     string                  `json:"node_operation_id,omitempty"`
-	PreviousOperationID string                  `json:"previous_operation_id,omitempty"`
-	Plan                workspacenaming.Plan    `json:"plan"`
-	InputDigest         string                  `json:"input_digest"`
-	State               string                  `json:"state"`
-	Repositories        []Instance              `json:"repositories"`
-	Revision            int64                   `json:"revision"`
-	Error               *Problem                `json:"error,omitempty"`
-	Cleanup             *CleanupResult          `json:"cleanup,omitempty"`
-	Uses                []string                `json:"uses"`
-	MirrorSyncResults   []repository.MirrorInfo `json:"mirror_sync_results,omitempty"`
+	IdleChecked         bool                         `json:"idle_checked,omitempty"`
+	Launch              *Launch                      `json:"launch,omitempty"`
+	SchemaVersion       int                          `json:"schema_version"`
+	WorkspaceID         string                       `json:"workspace_id"`
+	OperationID         string                       `json:"operation_id"`
+	NodeOperationID     string                       `json:"node_operation_id,omitempty"`
+	PreviousOperationID string                       `json:"previous_operation_id,omitempty"`
+	Plan                workspacenaming.Plan         `json:"plan"`
+	InputDigest         string                       `json:"input_digest"`
+	State               string                       `json:"state"`
+	Repositories        []Instance                   `json:"repositories"`
+	Revision            int64                        `json:"revision"`
+	Error               *Problem                     `json:"error,omitempty"`
+	Cleanup             *CleanupResult               `json:"cleanup,omitempty"`
+	Uses                []string                     `json:"uses"`
+	MirrorSyncResults   []repository.MirrorInfo      `json:"mirror_sync_results,omitempty"`
+	ReclaimClaim        *ReclaimClaim                `json:"reclaim_claim,omitempty"`
+	ReclaimAttempt      int64                        `json:"reclaim_attempt,omitempty"`
+	ReclaimError        *Problem                     `json:"reclaim_error,omitempty"`
+	StoragePreview      []repository.StorageResource `json:"storage_preview,omitempty"`
+	StorageRemovals     []repository.StorageRemoval  `json:"storage_removals,omitempty"`
+	DeliveryMerges      []MergeProof                 `json:"delivery_merges,omitempty"`
+	MergeProbes         []string                     `json:"merge_probes,omitempty"`
 }
 type Request struct {
 	// CheckIdle requests a fresh ownership check on inspect. Older nodes omit IdleChecked.
@@ -186,10 +194,11 @@ type Request struct {
 	TaskDispatch bool `json:"task_dispatch,omitempty"`
 	// MirrorRepos names repo IDs in Plan that have an opt-in managed bare mirror enabled on this Node.
 	// Transient per-call hint only; excluded from InputKey and backward-compatible with older Nodes.
-	MirrorRepos          []string `json:"mirror_repos,omitempty"`
-	MirrorTTLSeconds     int      `json:"mirror_ttl_seconds,omitempty"`
-	InlineMirrorRefresh  bool     `json:"inline_mirror_refresh,omitempty"`
-	MirrorCacheOnlyRepos []string `json:"mirror_cache_only_repos,omitempty"`
+	MirrorRepos          []string        `json:"mirror_repos,omitempty"`
+	MirrorTTLSeconds     int             `json:"mirror_ttl_seconds,omitempty"`
+	InlineMirrorRefresh  bool            `json:"inline_mirror_refresh,omitempty"`
+	MirrorCacheOnlyRepos []string        `json:"mirror_cache_only_repos,omitempty"`
+	Reclaim              *ReclaimRequest `json:"reclaim,omitempty"`
 }
 
 func (r Request) PrepareTimeout() time.Duration {
@@ -279,7 +288,14 @@ func ValidateReady(r Record) error {
 // its plan. A partial cleanup receipt can account for an already removed path.
 // Any instance still present must satisfy the same checks as a ready checkout.
 func ValidateCleanup(r Record) error {
-	return validateInstances(r, r.Cleanup != nil && !r.Cleanup.Removed)
+	if r.Cleanup != nil && r.Cleanup.Removed {
+		for _, repo := range r.Repositories {
+			if !repo.Removed {
+				return Failure("result_mismatch", "cleanup", r.OperationID, repo.RepoID, repo.Path)
+			}
+		}
+	}
+	return validateInstances(r, r.Cleanup != nil)
 }
 
 func validateInstances(r Record, allowRemoved bool) error {

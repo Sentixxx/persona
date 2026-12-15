@@ -14,6 +14,9 @@ import (
 // caller read them. The caller must read again before attempting a new transition.
 var ErrTodoStateConflict = errors.New("todo state changed")
 
+// ErrTodoWorkspaceReclaiming is retryable once the Node accounts for its cleanup attempt.
+var ErrTodoWorkspaceReclaiming = fmt.Errorf("%w: workspace cleanup is in progress", ErrTodoStateConflict)
+
 // ErrTodoRunChanged identifies a dispatch that belongs to an obsolete execution attempt.
 var ErrTodoRunChanged = fmt.Errorf("%w: execution run changed", ErrTodoStateConflict)
 
@@ -167,6 +170,19 @@ func WriteTodoStateTx(ctx context.Context, tx pgx.Tx, prior TodoStateRow, next T
 	if err := lockTodoState(ctx, tx, prior); err != nil {
 		return err
 	}
+	if prior.Legacy.DoneAt != nil && projection.Todo.DoneAt == nil {
+		if err := ExpireWorkspaceClaimsTx(ctx, tx, prior.id, time.Now()); err != nil {
+			return err
+		}
+		var reclaiming bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM task_workspace_operations
+			WHERE todo_id=$1 AND record ? 'reclaim_claim')`, prior.id).Scan(&reclaiming); err != nil {
+			return err
+		}
+		if reclaiming {
+			return ErrTodoWorkspaceReclaiming
+		}
+	}
 	if ledger := projection.Supervision; ledger != nil {
 		if ledger.TodoID != prior.id {
 			return errors.New("todo supervision belongs to a different todo")
@@ -209,6 +225,37 @@ func WriteTodoStateTx(ctx context.Context, tx pgx.Tx, prior TodoStateRow, next T
 		next.ExecutionState == "start_failed" && prior.State.ExecutionState != "start_failed" {
 		_, err = reactivateSatisfiedTodoDoneDependentsTx(ctx, tx, prior.id, nil, legacy.UpdatedAt)
 	}
+	return err
+}
+
+func ExpireWorkspaceClaimsTx(ctx context.Context, tx pgx.Tx, todo string, now time.Time) error {
+	rows, err := tx.Query(ctx, `SELECT operation_id, record #>> '{reclaim_claim,expires_at}'
+		FROM task_workspace_operations
+		WHERE todo_id=$1 AND record ? 'reclaim_claim' AND record->>'state'='cleaning'
+			AND record #>> '{reclaim_claim,prior_state}' IN ('ready','failed','cancelled','cleaning','removed')
+			AND record #>> '{reclaim_claim,expires_at}' IS NOT NULL FOR UPDATE`, todo)
+	if err != nil {
+		return err
+	}
+	var operation, deadline string
+	var expired []string
+	_, err = pgx.ForEachRow(rows, []any{&operation, &deadline}, func() error {
+		expiresAt, err := time.Parse(time.RFC3339Nano, deadline)
+		if err != nil {
+			return err
+		}
+		if !expiresAt.IsZero() && !now.Before(expiresAt) {
+			expired = append(expired, operation)
+		}
+		return nil
+	})
+	if err != nil || len(expired) == 0 {
+		return err
+	}
+	_, err = tx.Exec(ctx, `UPDATE task_workspace_operations
+		SET revision=revision+1, record=(record-'reclaim_claim') ||
+			jsonb_build_object('revision',revision+1,'state',record #>> '{reclaim_claim,prior_state}')
+		WHERE todo_id=$1 AND operation_id=ANY($2::text[])`, todo, expired)
 	return err
 }
 

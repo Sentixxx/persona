@@ -15,6 +15,8 @@ import (
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/repositorywire"
+	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
 
 // TodoPRStatus keeps forge observations beside the existing stage/delivery. A ready,
@@ -32,7 +34,8 @@ type TodoPRStatus struct {
 	Conflicts          bool       `json:"conflicts"`
 	CheckedAt          time.Time  `json:"checked_at"`
 
-	terminalAt          time.Time          // forge time for a merge or close, when known
+	terminalAt          time.Time // forge time for a merge or close, when known
+	mergeProof          *taskworkspace.MergeProof
 	currentHeadReviewed *bool              // nil when the provider did not verify current-head review facts
 	submittedReview     prSubmittedReview  // consumed by the park in the same pass, separate from the stage's review summary
 	actionableReview    prActionableReview // current-head changes_requested for opt-in Agent routing
@@ -183,6 +186,13 @@ func (g githubForge) PRStatus(ctx context.Context, repo string, number int) (Tod
 func (g githubForge) readPRStatus(ctx context.Context, repo string, number int, feedback *prFeedback) (TodoPRStatus, error) {
 	path := fmt.Sprintf("/repos/%s/pulls/%d", repo, number)
 	var pr struct {
+		Number         int    `json:"number"`
+		MergeCommitSHA string `json:"merge_commit_sha"`
+		Base           struct {
+			Repo struct {
+				FullName string `json:"full_name"`
+			} `json:"repo"`
+		} `json:"base"`
 		Title          string    `json:"title"`
 		State          string    `json:"state"`
 		Draft          bool      `json:"draft"`
@@ -208,6 +218,13 @@ func (g githubForge) readPRStatus(ctx context.Context, repo string, number int, 
 	if pr.Merged {
 		out.State = "merged"
 		out.terminalAt = pr.MergedAt
+		if number == pr.Number && strings.EqualFold(repo, pr.Base.Repo.FullName) {
+			id, link, err := repositorywire.ParseTaskLink(fmt.Sprintf("https://github.com/%s/pull/%d", repo, number))
+			proof := taskworkspace.MergeProof{Repository: id, PRURL: link.CanonicalURL, HeadOID: repositorywire.CommitOID(pr.Head.SHA), ResultOID: repositorywire.CommitOID(pr.MergeCommitSHA), MergedAt: pr.MergedAt.UTC()}
+			if err == nil && proof.Valid() {
+				out.mergeProof = &proof
+			}
+		}
 	} else if pr.State == "closed" {
 		out.terminalAt = pr.ClosedAt
 	}
@@ -710,6 +727,7 @@ func (s *Service) applyExternalParkOnlyPRStatus(ctx context.Context, current Tod
 }
 
 func (s *Service) applyPRStatus(ctx context.Context, t Todo, status TodoPRStatus) error {
+	s.observeWorkspaceMerge(ctx, t.ID, status)
 	// The wait belongs to the snapshot taken before the forge request, not a park created while it was in flight.
 	held := todoParking(t)
 	status.Title = repository.ObservedLinkTitle(status.Title)

@@ -46,6 +46,7 @@ func readTaskWorkspace(ctx context.Context, q interface {
 func (d *Store) TaskWorkspace(ctx context.Context, todo, op string) (*taskworkspace.Record, error) {
 	return readTaskWorkspace(ctx, d, todo, op)
 }
+
 func writeTaskWorkspace(ctx context.Context, tx pgx.Tx, r *taskworkspace.Record) error {
 	raw, err := json.Marshal(r)
 	if err != nil {
@@ -80,6 +81,9 @@ func (d *Store) BeginTaskWorkspace(ctx context.Context, todo, op, manager string
 			return err
 		}
 		if old != nil {
+			if old.ReclaimClaim != nil {
+				return workspaceProblem("operation_busy", op)
+			}
 			if old.Plan.Source.Manager != manager {
 				return workspaceProblem("identity_mismatch", op)
 			}
@@ -177,6 +181,9 @@ func (d *Store) MutateTaskWorkspace(ctx context.Context, todo, op string, versio
 		if version > 0 && r.Revision != version {
 			return workspaceProblem("revision_conflict", op)
 		}
+		if r.ReclaimClaim != nil {
+			return workspaceProblem("operation_busy", op)
+		}
 		switch action {
 		case "cancel":
 			if r.State != "removed" {
@@ -236,7 +243,7 @@ func (d *Store) SaveTaskWorkspaceResult(ctx context.Context, todo, op string, ve
 			return workspaceProblem("not_found", op)
 		}
 		// A late response never undoes cancellation, a newer use claim or cleanup.
-		if cur.Revision != version || cur.State == "cancelled" && result.State != "cancelled" || cur.State == "removed" {
+		if cur.Revision != version || cur.ReclaimClaim != nil || cur.State == "cancelled" && result.State != "cancelled" || cur.State == "removed" {
 			out = cur
 			return nil
 		}
@@ -252,6 +259,8 @@ func (d *Store) SaveTaskWorkspaceResult(ctx context.Context, todo, op string, ve
 			result.State = "cancelled"
 		}
 		result.Uses = slices.Clone(cur.Uses)
+		result.ReclaimClaim, result.StoragePreview, result.StorageRemovals = nil, nil, nil
+		result.DeliveryMerges, result.MergeProbes, result.ReclaimError = cur.DeliveryMerges, cur.MergeProbes, cur.ReclaimError
 		result.Revision = cur.Revision + 1
 		if err = writeTaskWorkspace(ctx, tx, &result); err != nil {
 			return err
