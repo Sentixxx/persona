@@ -173,7 +173,7 @@ func (s *Service) applyParkReply(ctx context.Context, t Todo, o connectorwire.La
 		return err
 	}
 	if changed {
-		s.signal(superviseSignal{Todo: t.ID, Kind: sigReview, Key: reviewKey(&v),
+		s.signal(superviseSignal{Todo: t.ID, Kind: sigReview, Key: reviewKey(&v), ParkWake: true,
 			Detail: fmt.Sprintf("The named person replied in the bound Lark topic: %s (message %s). This is a source reply, not an owner decision or Agent delivery.",
 				held.Evidence.Contact.URL, o.Reply.ID)})
 	}

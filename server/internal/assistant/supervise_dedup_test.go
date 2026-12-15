@@ -12,6 +12,52 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
+func TestParkWakeReviewNewRoundBypassesIdenticalAnswerDedup(t *testing.T) {
+	service, _ := newQuietServiceOn(t, &memStore{})
+	now := time.Now()
+	entry := prompts.SuperviseEntry{ID: "todo_watch", Kind: sigReview, AgentID: "worker1", Machine: "box",
+		Last: "MR review complete: no blocking findings, ready to approve."}
+	for _, round := range []struct {
+		key     string
+		minutes int
+		wake    bool
+		want    int
+	}{
+		{"review@2026-12-09T09:35:54Z", 0, false, 1},
+		{"review@2026-12-09T09:36:00Z", 1, false, 0},
+		{"review@2026-12-09T11:22:28Z", 47, true, 1},
+		{"review@2026-12-09T11:22:28Z", 48, true, 0},
+	} {
+		signal := superviseSignal{Todo: entry.ID, Kind: sigReview, Key: round.key, Machine: "box", Session: "worker1", To: "conv1", ParkWake: round.wake}
+		out, kept, _, err := service.reserveSupervision(t.Context(), []prompts.SuperviseEntry{entry}, []superviseSignal{signal}, now.Add(time.Duration(round.minutes)*time.Minute))
+		if err != nil || len(out) != round.want || len(kept) != round.want {
+			t.Fatalf("review at minute %d: out=%d kept=%d want=%d err=%v", round.minutes, len(out), len(kept), round.want, err)
+		}
+	}
+}
+
+func TestParkWakeMarkerMergesIntoCoalescedSignal(t *testing.T) {
+	first := superviseSignal{Todo: "todo_watch", Kind: sigReview, Key: "review@old", ParkWake: true}
+	next := superviseSignal{Todo: "todo_watch", Kind: sigReview, Key: "review@new"}
+	if got := mergeSignals([]superviseSignal{first}, []superviseSignal{next}); len(got) != 1 || !got[0].ParkWake || got[0].Key != next.Key {
+		t.Fatalf("merged park wake: %+v", got)
+	}
+}
+
+func TestParkWakeJSONRoundTrip(t *testing.T) {
+	raw, err := json.Marshal(superviseSignal{Todo: "t", Kind: sigReview, Key: "k", ParkWake: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got, legacy superviseSignal
+	if err := json.Unmarshal(raw, &got); err != nil || !got.ParkWake {
+		t.Fatalf("park wake round trip: %+v err=%v", got, err)
+	}
+	if err := json.Unmarshal([]byte(`{"Todo":"t","Kind":"review","Key":"k"}`), &legacy); err != nil || legacy.ParkWake {
+		t.Fatalf("legacy signal must default ParkWake false: %+v err=%v", legacy, err)
+	}
+}
+
 func TestSupervisionPRConflictDedupPersistsAcrossHeadsAndRestart(t *testing.T) {
 	st := &memStore{}
 	ctx := context.Background()

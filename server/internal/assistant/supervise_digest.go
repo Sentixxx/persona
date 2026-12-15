@@ -899,6 +899,7 @@ func mergeSignals(a, b []superviseSignal) []superviseSignal {
 				g.Recipient = out[i].Recipient
 			}
 			g = preserveIdleHandoff(out[i], g)
+			g.ParkWake = g.ParkWake || out[i].ParkWake
 			out[i] = g
 		} else {
 			out = append(out, g)

@@ -88,6 +88,73 @@ func turnInboxTodoForwardOn(t *testing.T, s *Service) {
 	}
 }
 
+func TestLinkInboxTaskURLTriggersForwardAfterAdmission(t *testing.T) {
+	checkInboxLinkForward(t, false)
+}
+
+func TestSyncInboxTaskLinkTriggersForward(t *testing.T) {
+	checkInboxLinkForward(t, true)
+}
+
+func checkInboxLinkForward(t *testing.T, manual bool) {
+	ctx := t.Context()
+	store := &fakeTodoRepoStore{
+		planMemStore: &planMemStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}},
+		repos:        map[string][]repository.TaskRepository{},
+	}
+	hub := newFakeHub().withMachine()
+	service := newServiceOn(t, hub, store)
+	if _, err := service.updateSettings(ctx, func(settings *Settings) error { settings.Main = "conv1"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	service.superviseTimes.gather = time.Millisecond
+	hub.inbox = newFakeInbox()
+	hub.inbox.svc = service
+	if err := service.inboxReady(ctx); err != nil {
+		t.Fatal(err)
+	}
+	turnInboxTodoForwardOn(t, service)
+	todo := agentTask(t, service, hub)
+	hub.setSessions("box", proto.Session{SessionID: "sec00001", MachineID: "box", Cwd: "/code/desk", Agent: "claude",
+		Title: "PR Agent", Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: time.Now()})
+	const pull = "https://github.com/example/project/pull/777"
+	item := &InboxItem{ID: "github:pr777-comment", Source: "github", Kind: KindMention, Sender: "reviewer",
+		Title: "Review comment on PR #777", Preview: "Please re-check", Last: "c-777", UpdatedAt: time.Now(),
+		Connector: &InboxConnector{Thread: "example/project#777", URL: pull + "#discussion_r9"}}
+	service.inbox.mu.Lock()
+	service.inbox.items[item.ID] = item
+	service.inbox.mu.Unlock()
+	before := len(sentToAgent(hub))
+	service.forwardInboxToTodos(ctx)
+	if len(sentToAgent(hub)) != before {
+		t.Fatal("an event without a task binding was forwarded")
+	}
+	service.todos.mu.Lock()
+	service.todos.todos[todo.ID].PRURL = pull
+	service.todos.mu.Unlock()
+	if manual {
+		service.forwardConfirmedInboxLink(ctx, db.TaskLinkRow{TaskID: todo.ID, Kind: "inbox_item", ExternalRef: item.ID, State: "confirmed"})
+	} else {
+		service.handPass(ctx)
+		if linkedTo(service, item) != todo.ID {
+			t.Fatal("the new URL binding was not admitted in the collection pass")
+		}
+	}
+	waitForCondition(t, 5*time.Second, "post-link forward to the agent", func() bool {
+		service.inbox.mu.Lock()
+		defer service.inbox.mu.Unlock()
+		current := service.inbox.items[item.ID]
+		return current != nil && current.TodoForward != nil && isTerminalTodoForwardStatus(current.TodoForward.Status)
+	})
+	if sent := len(sentToAgent(hub)) - before; sent != 1 {
+		t.Fatalf("link admission sent %d times, want 1", sent)
+	}
+	service.forwardInboxToTodos(ctx)
+	if sent := len(sentToAgent(hub)) - before; sent != 1 {
+		t.Fatalf("duplicate forward pass sent again: total new sends=%d, want 1", sent)
+	}
+}
+
 func TestNormalizeGitHubTaskURLAndExtract(t *testing.T) {
 	cases := []struct {
 		raw      string

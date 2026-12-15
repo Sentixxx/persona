@@ -118,6 +118,12 @@ func TestPersonReplyWakeRecordsReceiptAndQueuesReviewOnce(t *testing.T) {
 	if kinds := personReplyPendingKinds(s, todo.ID); !reflect.DeepEqual(kinds, []string{"review"}) {
 		t.Fatalf("signals=%v, want exactly review", kinds)
 	}
+	s.supervise.mu.Lock()
+	wake := s.supervise.pending[(superviseSignal{Todo: todo.ID, Kind: sigReview}).id()]
+	s.supervise.mu.Unlock()
+	if !wake.ParkWake {
+		t.Fatal("reply review missing ParkWake marker")
+	}
 	if sends := sentToAgent(f); len(sends) != 0 {
 		t.Fatalf("source reply was delivered to an Agent: %v", sends)
 	}

@@ -86,7 +86,7 @@ func (s *Service) deleteTaskLink(ctx context.Context, st db.TaskLinkStore, taskI
 		if err != nil {
 			return row, err
 		}
-		return row, tx.DeleteLink(ctx, taskID, row.ID)
+		return db.TaskLinkRow{}, tx.DeleteLink(ctx, taskID, row.ID)
 	})
 	return err
 }
@@ -97,8 +97,15 @@ func (s *Service) changeTaskLink(ctx context.Context, st db.TaskLinkStore, taskI
 	if err == nil {
 		s.todosChanged(ctx)
 		s.queueProjectTodo(taskID)
+		s.forwardConfirmedInboxLink(ctx, row)
 	}
 	return row, err
+}
+
+func (s *Service) forwardConfirmedInboxLink(ctx context.Context, row db.TaskLinkRow) {
+	if row.Kind == "inbox_item" && row.State == "confirmed" && row.ExternalRef != "" && s.inboxTodoForwardOn(ctx) {
+		s.forwardInboxSoon(ctx)
+	}
 }
 
 func (h treeHost) WithTodoMemberships(ctx context.Context, write func() error) error {
