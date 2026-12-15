@@ -32,11 +32,8 @@ type highlightsTodoInfo struct {
 }
 
 func (s *Service) agentsHighlightsAt(ctx context.Context, nowTime time.Time, now instant.Now) assistantwire.AgentsHighlights {
-
-	showBotmux := true
-	if display, err := s.readAgentsDisplay(ctx); err == nil {
-		showBotmux = display.ShowBotmux
-	}
+	display, err := s.readAgentsDisplay(ctx)
+	showBotmux := err != nil || display.ShowBotmux
 
 	pins := s.loadPins()
 	pinSessions := make(map[string]bool, len(pins.Sessions))
@@ -104,9 +101,9 @@ func (s *Service) agentsHighlightsAt(ctx context.Context, nowTime time.Time, now
 
 		for _, sess := range visible {
 			key := [2]string{m.ID, sess.SessionID}
+			external := sess.Origin == OriginExtension || sess.OpenedBy != ""
 			eng := engagements[key]
 			pinKey := m.ID + "/" + sess.SessionID
-			spacePin := sess.SpaceName != "" && pinSpaces[m.ID+"/"+sess.SpaceName]
 
 			var todoOpen, todoUrgent bool
 			var todoTitle, dirID string
@@ -121,11 +118,6 @@ func (s *Service) agentsHighlightsAt(ctx context.Context, nowTime time.Time, now
 			if filed := sessionDirs[key]; filed != "" {
 				dirID = filed
 			}
-			dirTitle := ""
-			if dirID != "" {
-				dirTitle = strings.TrimSpace(dirNames[dirID])
-			}
-
 			records = append(records, agenthighlightsadapt.Record{
 				Session:           sess,
 				SeenAt:            eng.SeenAt,
@@ -134,7 +126,7 @@ func (s *Service) agentsHighlightsAt(ctx context.Context, nowTime time.Time, now
 				OpenEMA:           eng.OpenEMA,
 				Muted:             s.mutedAs(m.ID, sess.SessionID, sess.SpaceName),
 				PinSession:        pinSessions[pinKey],
-				PinSpace:          spacePin,
+				PinSpace:          sess.SpaceName != "" && pinSpaces[m.ID+"/"+sess.SpaceName],
 				Folded:            sess.FoldedUnder() != "" || sess.IsSubagent || sess.IsCodexSubagent(),
 				HiddenByDirectory: sess.HiddenByDirectory() || s.hiddenByDirectory(m.ID, sess),
 				ShowBotmux:        showBotmux,
@@ -142,8 +134,9 @@ func (s *Service) agentsHighlightsAt(ctx context.Context, nowTime time.Time, now
 				TodoUrgent:        todoUrgent,
 				TodoTitle:         todoTitle,
 				DirectionMember:   dirID != "",
-				DirectionTitle:    dirTitle,
+				DirectionTitle:    strings.TrimSpace(dirNames[dirID]),
 				Supervised:        supervisedRefs[key],
+				External:          external,
 			})
 		}
 	}
