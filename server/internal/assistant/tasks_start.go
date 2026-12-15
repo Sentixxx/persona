@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -42,7 +43,8 @@ func (s *Service) startPlan(ctx context.Context, id string, edits []PlanTask, re
 }
 
 type automaticPlanRelease struct {
-	replacement *TaskPlan
+	replacement     *TaskPlan
+	shareDelegation *devicewire.ShareDelegationRequest
 }
 
 func (s *Service) startPlanWithRelease(ctx context.Context, id string, edits []PlanTask, remember bool, automatic *automaticPlanRelease) (_ *TaskPlan, err error) {
@@ -485,6 +487,9 @@ func (s *Service) startPlanWithRelease(ctx context.Context, id string, edits []P
 	var queuedRecheck []workspaceTarget
 	for i := range p.Tasks {
 		if task := p.Tasks[i]; task.TodoID != "" && task.Error == "" {
+			if automatic != nil && automatic.shareDelegation != nil && task.Queue == nil && task.Continues == "" && task.ReuseTodo == "" && task.InboxItem == "" {
+				task.shareDelegation = automatic.shareDelegation
+			}
 			if task.Queue != nil && task.Placement != nil {
 				s.savePlacement(ctx, task.Placement)
 			}

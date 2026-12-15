@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/deeplink"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -636,6 +637,16 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		b.WriteString(taskPlanRoutingNotes(started.Tasks) + quotaPreviewNotes(s.lang(ctx), started.Tasks, quotaPreviews))
 		return b.String() + s.planReceiptLinks(ctx, started.Tasks), nil
 	}
+	var delegation *devicewire.ShareDelegationRequest
+	if scope == nil && !inRound {
+		if turn, ok := s.verifiedShareTurn(ctx, machine, sessionID); ok {
+			request := turn.Request()
+			delegation = &request
+			if !automatic {
+				s.recordTaskPlanShareOrigin(ctx, p.ID, turn.Issuer(), turn.OwnerSubject())
+			}
+		}
+	}
 	if !automatic {
 		showPlan(ctx, p)
 		s.broadcastEvent(ctx, assistantwire.TaskPlanEvent[*TaskPlan]{Type: assistantwire.TaskPlanChanged, Plan: s.planWithSpace(ctx, s.planWithSuggestion(ctx, p, s.lang(ctx)))})
@@ -688,7 +699,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		}
 		return b.String(), nil
 	}
-	started, err := s.startPlanWithRelease(ctx, p.ID, nil, false, &automaticPlanRelease{replacement: replacement})
+	started, err := s.startPlanWithRelease(ctx, p.ID, nil, false, &automaticPlanRelease{replacement: replacement, shareDelegation: delegation})
 	if replacement == nil {
 		if err == nil {
 			showPlan(ctx, started)

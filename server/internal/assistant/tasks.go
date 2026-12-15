@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/feedwindow"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
@@ -56,6 +57,7 @@ type PlanTask struct {
 	ForceReason           string `json:"force_reason,omitempty"`
 	schedulerWarnings     []string
 	schedulerForceAudited bool
+	shareDelegation       *devicewire.ShareDelegationRequest
 	// InboxItem explicitly names the handed-off item this task is for, never the conversation's latest item.
 	InboxItem string `json:"inbox_item,omitempty"`
 	// InboxHandoff is the hub-owned operation validated when the plan was made.
@@ -347,11 +349,11 @@ const (
 type FeedItem = assistantwire.FeedItem
 
 const (
-	feedPlan     = "plan"     // ref: the plan id
-	feedTask     = "task"     // ref: the todo id; body: taskCardBody, a wake for a task that did not start its Agent (taskCard)
-	feedAnswered = "answered" // ref: the todo id; body: answeredBody (answered.go)
-	feedReceipt  = "receipt"  // ref: the todo id; body: title, state, summary, pr, machine
-	feedRouted   = "routed"   // ref: the todo id; body: text, interrupted (agent_interrupt stopped its turn first), from, relay, answer
+	feedPlan         = "plan"          // ref: the plan id
+	feedTask         = "task"          // ref: the todo id; body: taskCardBody, a wake for a task that did not start its Agent (taskCard)
+	feedAnswered     = "answered"      // ref: the todo id; body: answeredBody (answered.go)
+	feedReceipt      = "receipt"       // ref: the todo id; body: title, state, summary, pr, machine
+	feedRouted       = "routed"        // ref: the todo id; body: text, interrupted (agent_interrupt stopped its turn first), from, relay, answer
 	feedReport       = "report"        // ref: the todo id; body: reportBody (a supervised task's agent reported, agent_control.go)
 	feedMessage      = "message"       // ref: the inbox item id; body: MessageCard (a message about a task, with its draft reply)
 	feedEscalatedAsk = "escalated_ask" // ref: the interaction id; body: escalatedAskBody (escalated_ask_feed.go)

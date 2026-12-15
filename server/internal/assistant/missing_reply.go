@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/sharedelegation"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -19,7 +20,7 @@ import (
 
 // firstReplySendID is an internal ledger key. The first input can be vouched for by the
 // hub's start request even though the node intentionally assigns it no client message ID.
-const firstReplySendID = assistantwire.FirstMessageIDPrefix + "answer-again"
+const firstReplySendID = sharedelegation.FirstReplySendID
 
 // recoverMissingReply looks at the latest settled exchange in an Assistant chat. Session.LastText can
 // still hold an earlier answer when the current turn has only tools. Use the transcript and its

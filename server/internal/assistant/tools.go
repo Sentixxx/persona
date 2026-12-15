@@ -1322,7 +1322,16 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			return "", fmt.Errorf("the task could not be queued; no agent was started: %w", err)
 		}
 		decision.TaskID = task.ID
-		params["creation_id"], params["incarnation"] = task.ID, "start_"+randomHex(8)
+		if s.supportsTodoCreationID(am) {
+			params["todo_creation_id"] = task.ID
+			if resume, _ := params["resume_session_id"].(string); resume == "" {
+				if turn, ok := s.verifiedShareTurn(sctx, machine, self); ok {
+					sctx = devicewire.WithShareDelegation(sctx, turn.Request())
+				}
+			}
+		} else {
+			params["creation_id"], params["incarnation"] = task.ID, "start_"+randomHex(8)
+		}
 		// The to-do is there before the start, so the Agent's model requests name it from their first one: the headers are
 		// fixed when the Agent starts, and linking it to the to-do afterwards does not reach them.
 		params["model_source"] = planModelSource(PlanTask{TodoID: task.ID})

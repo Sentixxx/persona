@@ -111,6 +111,12 @@ func (b *Book) Clear(session, id string) {
 	b.mu.Unlock()
 }
 
+func (b *Book) HasSession(session string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.m[session]) > 0
+}
+
 func (b *Book) Get(session, id string) (TurnToken, bool) {
 	if session == "" || id == "" {
 		return TurnToken{}, false

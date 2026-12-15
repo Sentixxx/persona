@@ -291,6 +291,8 @@ func appendDeferredPromptSection(prompt, section string) string {
 // and answers the machine's id and the session's: the machine it reached is the one the agent is linked to (looking it
 // up again after the start could find another, or none). A failed start counts against the launcher there.
 func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (mid, sid string, err error) {
+	shareDel := t.shareDelegation
+	t.shareDelegation = nil
 	p := newPlacement(t.Machine, "enforce")
 	if prev := t.Placement; prev != nil && (prev.TaskID == "" && t.Reroute != nil || prev.ReasonKey == placementReasonExtension || prev.ReasonKey == placementReasonFallback) {
 		// Start on the landing shown on the plan card or chosen by automatic placement, retaining its audit evidence.
@@ -744,6 +746,9 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		terminalToken = newStartSessionID()
 		params["task_terminal_token"] = terminalToken
 	}
+	if t.TodoID != "" && s.supportsTodoCreationID(m) {
+		params["todo_creation_id"] = t.TodoID
+	}
 	// Remember the sessions already there, so a start whose answer never comes back can adopt only the session it
 	// created (the same reconciliation agent_start gets, tools.go): a slow link can leave the node building the tab
 	// after the hub's wait ends (#6540). Its own short bound keeps a slow list out of the start's wait.
@@ -790,6 +795,9 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 			return err
 		}
 		bindCtx := context.WithValue(ctx, placementBindKey{}, p)
+		if !retry && shareDel != nil && s.supportsTodoCreationID(m) {
+			bindCtx = devicewire.WithShareDelegation(bindCtx, *shareDel)
+		}
 		if !t.usesPreparedWorkspace() {
 			return s.call(bindCtx, m.ID, DeviceSessionStart, params, &res)
 		}

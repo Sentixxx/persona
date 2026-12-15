@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -273,7 +274,7 @@ func (h *Hub) messageSendState(mid, sid, id string, status int, body []byte) pro
 
 func stripReservedSendFields(params map[string]any) {
 	for key := range params {
-		for _, reserved := range []string{"creation_id", "incarnation", "caller", "submission", "share_authority", "skill_owner", "relay_from", "owner_subject", "owner_approval_handled", "launcher_note"} {
+		for _, reserved := range []string{"creation_id", "incarnation", "caller", "submission", "share_authority", "skill_owner", "relay_from", "owner_subject", "owner_approval_handled", "launcher_note", "todo_creation_id", "share_mode", "share_delegation", "share_turn_token", "share_turn_start_proof"} {
 			if strings.EqualFold(key, reserved) {
 				delete(params, key)
 				break
@@ -391,14 +392,47 @@ func (h *Hub) sendMessageOnce(w http.ResponseWriter, r *http.Request, m *Machine
 	assistantConv := false
 	var asSent map[string]any // the app's message as it came, kept when it cannot go in (keepUndelivered)
 	note := ""                // the main chat runs on another launcher than configured (#4659): told in a delivered send's answer
+	shareTurnDelivered := false
 	if !terminal && (h.isMainOn(m.cfg.ID, sid) || known && (s.Assistant || m.isAssistant(s))) {
 		assistantConv = true
 		// One of the assistant's conversations: it says what the message runs on (and, the first one to a new main
 		// conversation started empty, what the old one left before it).
 		asked, _ := p["model"].(string)
 		asSent = keepableMessage(p)
+		sendCtx := r.Context()
+		if !h.isMember() && !answerOnly(r) && !indirect && personSent(sendCtx) && !legacyAppOwner(sendCtx) && clientMsgID != "" && len(r.Header.Values("Authorization")) == 1 {
+			if caller := devicewire.CallerOf(sendCtx); caller.Kind == "device" &&
+				caller.OwnerSubject != "" && caller.CredentialID != "" && caller.BindingRevision >= 1 && caller.AdmissionID != "" {
+				if delStore := h.shareDelegationStore(); delStore != nil {
+					shareTurnTok := rand.Text() + rand.Text()
+					if putErr := delStore.PutShareDelegationTurn(sendCtx, shareTurnTok, db.ShareDelegationTurn{
+						ManagerID:           h.sessionOwner(m.cfg.ID, sid),
+						ConversationMachine: m.cfg.ID,
+						ConversationSession: sid,
+						ClientMsgID:         clientMsgID,
+						Issuer:              caller.Issuer,
+						CredentialID:        string(caller.CredentialID),
+						OwnerSubject:        caller.OwnerSubject,
+						BindingRevision:     caller.BindingRevision,
+						AdmissionID:         string(caller.AdmissionID),
+						MaxClaims:           shareDelegationMaxClaims,
+						ExpiresAt:           time.Now().UTC().Add(shareDelegationTurnTTL),
+					}); putErr == nil {
+						tokToRevoke := shareTurnTok
+						defer func() {
+							if !shareTurnDelivered {
+								revCtx, revCancel := context.WithTimeout(context.Background(), 5*time.Second)
+								defer revCancel()
+								_ = delStore.RevokeShareDelegationTurn(revCtx, tokToRevoke)
+							}
+						}()
+						sendCtx = withShareTurnToken(sendCtx, shareTurnTok)
+					}
+				}
+			}
+		}
 		var err error
-		if note, err = h.assistantSend(r.Context(), m, sid, p); err != nil {
+		if note, err = h.assistantSend(sendCtx, m, sid, p); err != nil {
 			// Older owner messages to it are kept undelivered: this one is kept behind them, never sent first.
 			if id, _ := asSent["client_msg_id"].(string); id != "" && rpcCodeOf(err) == assistantwire.CodeUndeliveredAhead {
 				if status, body, ok := h.keepUndelivered(r.Context(), m, sid, asSent, assistantwire.CodeUndeliveredAhead, ""); ok {
@@ -535,6 +569,9 @@ func (h *Hub) sendMessageOnce(w http.ResponseWriter, r *http.Request, m *Machine
 			if status, body, ok := h.keepUndeliveredWithBody(context.WithoutCancel(ctx), m, sid, asSent, keepCode, apierr.Reason(f.body), f.body); ok {
 				f.status, f.body, outcome = status, body, sendLater
 			}
+		}
+		if f.status == http.StatusOK && outcome == sendDelivered {
+			shareTurnDelivered = true
 		}
 		if h.store != nil {
 			commit := context.WithoutCancel(ctx)

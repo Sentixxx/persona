@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/agentprompt"
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/answerlang"
+	"github.com/nwverse/persona/server/internal/assistant/sharedelegation"
 	"github.com/nwverse/persona/server/internal/assistant/startops"
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -1356,6 +1357,9 @@ func (s *Service) startRoutes() {
 				if err != nil {
 					return startops.EncodeResult(lang, nil, 0, err, startResultUnknown(err) || nodeMayHaveTaken(err) || relayInDoubt(err))
 				}
+				if launch.Human && human && !reply && (origin == "" || origin == OriginUser) && strings.TrimSpace(in.Prompt) != "" {
+					s.bindConversationShareTurn(execCtx, sess.MachineID, sess.SessionID)
+				}
 				result := s.finishAppStart(execCtx, sess, params, in.ReportTasks, launch.Human && human)
 				if *note != "" {
 					result["launcher_note"] = *note
@@ -1506,6 +1510,9 @@ func (s *Service) messageParams(ctx context.Context, p SendParams, owner bool) (
 		s.humanSent.voidSend(p.SessionID, id)
 	case err == nil && p.Human: // a paired device can also vouch for handoffUserTurn
 		s.humanSent.note(p.SessionID, id, sent)
+		if !p.ReplyInput && p.ShareTurnToken != "" && p.Caller != nil && p.Caller.Kind == "device" && p.Caller.OwnerSubject != "" {
+			s.humanSent.share.Set(p.SessionID, id, sharedelegation.NewTurnToken(p.ShareTurnToken, p.Caller.Issuer, p.Caller.OwnerSubject))
+		}
 		if said {
 			s.rememberReplyInput(ctx, p.MachineID, p.SessionID, id, received)
 		}
@@ -1518,9 +1525,11 @@ func (s *Service) messageParams(ctx context.Context, p SendParams, owner bool) (
 	if err == nil && approvalTarget != "" && owner && p.Human && !p.ReplyInput && own && !marked {
 		handled, approvalErr := s.resolveAppOwnerReply(ctx, p.MachineID, p.SessionID, id, approvalTarget, text, approvalCreatedAt)
 		if approvalErr != nil {
+			s.humanSent.share.Clear(p.SessionID, id)
 			return nil, badRequest(approvalErr, s.appLang(ctx, p.Lang))
 		}
 		if handled {
+			s.humanSent.share.Clear(p.SessionID, id)
 			return map[string]any{ownerApprovalHandledParam: approvalTarget}, nil
 		}
 	}

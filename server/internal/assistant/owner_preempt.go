@@ -175,18 +175,23 @@ func (s *Service) roundsSeen(list []proto.Session) {
 	}
 }
 
-// ownerPreempts: the owner's message is about to go to conversation id; whether the round there is one the owner did
-// not start, so the message carries interject_background. Read only: the mark stands for the owner's later messages
-// in the same round, and for this one sent again.
-func (s *Service) ownerPreempts(id string) bool {
+func (s *Service) activeBackgroundKind(id string) string {
 	b := &s.preempt
 	b.mu.Lock()
 	m, ok := b.rounds[id]
 	b.mu.Unlock()
-	if !ok || m.kind == "" || (!m.running && time.Since(m.at) > backgroundRoundStartWait) {
+	if ok && (m.running || time.Since(m.at) <= backgroundRoundStartWait) {
+		return m.kind
+	}
+	return ""
+}
+
+func (s *Service) ownerPreempts(id string) bool {
+	kind := s.activeBackgroundKind(id)
+	if kind == "" {
 		return false
 	}
-	s.logf("assistant: the owner's message reaches %s on a round a %s message started: it moves foreground work to the background if a command still runs there (a node or Claude Code too old for it leaves the message for the next tool boundary)", short(id), m.kind)
+	s.logf("assistant: the owner's message reaches %s on a round a %s message started: it moves foreground work to the background if a command still runs there (a node or Claude Code too old for it leaves the message for the next tool boundary)", short(id), kind)
 	return true
 }
 
