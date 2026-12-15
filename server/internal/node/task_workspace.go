@@ -1,7 +1,6 @@
 package node
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,18 +16,22 @@ import (
 
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/link"
+	"github.com/nwverse/persona/server/internal/node/managedworkspace"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
+	repository "github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 	"github.com/nwverse/persona/server/internal/workspacenaming"
 )
 
 type workspaceJournal struct {
 	taskworkspace.Record
-	Identities           map[string]string `json:"identities"`
-	Tombstones           []string          `json:"tombstones"`
-	InFlight             bool              `json:"in_flight"`
-	LocalGitIdentity     string            `json:"local_git_identity,omitempty"`
+	Identities       map[string]string `json:"identities"`
+	Tombstones       []string          `json:"tombstones"`
+	InFlight         bool              `json:"in_flight"`
+	LocalGitIdentity string            `json:"local_git_identity,omitempty"`
+	// Shared stores are attested separately from paths owned by this workspace.
+	SharedGitIdentities  map[string]string `json:"shared_git_identities,omitempty"`
 	LastGitStderrSummary string            `json:"last_git_stderr_summary,omitempty"`
 }
 type workspaceExecutor struct {
@@ -41,31 +44,6 @@ type workspaceExecutor struct {
 	coldFetchTimeout time.Duration
 }
 
-var errWorkspaceSymlink = errors.New("symbolic link")
-
-func workspaceNoLinks(path string) error {
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-		return errors.New("invalid path")
-	}
-	next := filepath.VolumeName(path) + string(filepath.Separator)
-	for _, part := range strings.Split(strings.TrimPrefix(path, next), string(filepath.Separator)) {
-		if part == "" {
-			continue
-		}
-		next = filepath.Join(next, part)
-		st, err := os.Lstat(next)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if st.Mode()&os.ModeSymlink != 0 {
-			return errWorkspaceSymlink
-		}
-	}
-	return nil
-}
 func workspaceWrite(path string, v any) error {
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -113,13 +91,26 @@ func (e *workspaceExecutor) fail(code, stage, repo, path string) taskworkspace.R
 }
 func (e *workspaceExecutor) owned(path string) bool {
 	id, err := workspaceFileID(path)
-	return err == nil && e.journal.Identities[path] != "" && id == e.journal.Identities[path] && workspaceNoLinks(path) == nil
+	return err == nil && e.journal.Identities[path] != "" && id == e.journal.Identities[path] && managedworkspace.NoLinks(path) == nil
 }
+
+func (e *workspaceExecutor) ownershipProblem(path string) string {
+	if e.owned(path) {
+		return ""
+	}
+	if e.journal.Identities[path] != "" && managedworkspace.NoLinks(filepath.Dir(path)) == nil {
+		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+			return "workspace_drift"
+		}
+	}
+	return "identity_mismatch"
+}
+
 func (e *workspaceExecutor) claimDir(path string) error {
 	if e.owned(path) {
 		return nil
 	}
-	if workspaceNoLinks(path) != nil {
+	if managedworkspace.NoLinks(path) != nil {
 		return errors.New("invalid path")
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -158,7 +149,7 @@ func (e *workspaceExecutor) gitWithTimeout(ctx context.Context, timeout time.Dur
 	cmd.WaitDelay = time.Second
 	stopGitTransportOnCancel(cmd, args)
 	workspaceInheritLocks(cmd, e.locks)
-	var out workspaceOutput
+	var out managedworkspace.GitOutput
 	stderr := keptOutput{tailMost: workspaceGitStderrTail}
 	cmd.Stdout = &out
 	cmd.Stderr = &stderr
@@ -177,7 +168,7 @@ func (e *workspaceExecutor) gitWithTimeout(ctx context.Context, timeout time.Dur
 	if saveErr := e.save(); saveErr != nil {
 		return "", saveErr
 	}
-	if out.overflow {
+	if out.Overflowed() {
 		if err == nil {
 			err = errors.New("output limit")
 		}
@@ -333,37 +324,6 @@ func stopGitTransportOnCancel(cmd *exec.Cmd, args []string) {
 	}
 }
 
-type workspaceOutput struct {
-	bytes.Buffer
-	overflow bool
-}
-
-func (b *workspaceOutput) Write(p []byte) (int, error) {
-	n := len(p)
-	left := (1 << 20) - b.Len()
-	if n > left {
-		b.overflow = true
-		p = p[:max(0, left)]
-	}
-	_, _ = b.Buffer.Write(p)
-	return n, nil
-}
-func workspaceReadGit(ctx context.Context, dir string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir, "--no-pager", "-c", "core.quotepath=off", "-c", "core.fsmonitor=false", "-c", "gc.auto=0"}, args...)...)
-	cmd.Env = append(taskworkspace.GitEnv(os.Environ()), "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=")
-	cmd.WaitDelay = time.Second
-	var out workspaceOutput
-	cmd.Stdout = &out
-	cmd.Stderr = io.Discard
-	err := cmd.Run()
-	if out.overflow {
-		return "", errors.New("output limit")
-	}
-	return strings.TrimSpace(out.String()), err
-}
-
 // Under both resource locks, only an absent root and an unused private store
 // prove there is nothing to remove. Unknown entries may belong to a lost receipt.
 func (e *workspaceExecutor) hasNoResources(root string) bool {
@@ -424,7 +384,7 @@ func (n *Node) taskWorkspace(ctx context.Context, method string, raw, start json
 			continue
 		}
 		remoteRepos++
-		if !n.workspaceSourceAllowed(source) {
+		if !n.repositorySourceAllowed(source.SourceSnapshot.Identity, source.SourceSnapshot.CloneURL) {
 			return taskworkspace.Record{Error: taskworkspace.Failure("source_invalid", "validation", req.OperationID, source.RepoID, "")}, nil
 		}
 	}
@@ -457,14 +417,14 @@ func (n *Node) taskWorkspace(ctx context.Context, method string, raw, start json
 		e.locks = append(e.locks, f)
 	}
 	storage := filepath.Join(control, taskworkspace.Hash(req.WorkspaceID))
-	if workspaceNoLinks(filepath.Join(storage, "hooks")) != nil {
+	if managedworkspace.NoLinks(filepath.Join(storage, "hooks")) != nil {
 		return nil, errors.New("workspace storage unavailable")
 	}
 	if err := os.MkdirAll(filepath.Join(storage, "hooks"), 0700); err != nil {
 		return nil, err
 	}
 	e.path = filepath.Join(storage, "receipt.json")
-	if workspaceNoLinks(e.path) != nil {
+	if managedworkspace.NoLinks(e.path) != nil {
 		return nil, errors.New("workspace receipt unavailable")
 	}
 	data, err := os.ReadFile(e.path)
@@ -540,9 +500,11 @@ func (n *Node) taskWorkspace(ctx context.Context, method string, raw, start json
 		if j.Launch != nil && j.Launch.SessionID == "" && (j.Launch.ExpectedSessionID != "" || j.Launch.TaskDispatch && e.owned(j.Plan.RootPath)) {
 			e.observedLaunch(ctx)
 		}
-		if (j.State == "ready" || req.CheckIdle) && !e.owned(j.Plan.RootPath) {
-			j.Error = taskworkspace.Failure("identity_mismatch", method, j.OperationID, "", j.Plan.RootPath)
-			return j.Record, nil
+		if j.State == "ready" || req.CheckIdle {
+			if code := e.ownershipProblem(j.Plan.RootPath); code != "" {
+				j.Error = taskworkspace.Failure(code, method, j.OperationID, "", j.Plan.RootPath)
+				return j.Record, nil
+			}
 		}
 		for i := range j.Repositories {
 			r := &j.Repositories[i]
@@ -683,7 +645,7 @@ func (e *workspaceExecutor) adopt(ctx context.Context, req taskworkspace.Request
 	// them names the same root with different letter case. The receipt moves to
 	// the new spelling only once nothing below can refuse the adoption.
 	respell := j.Plan.RootPath != req.Plan.RootPath && len(j.Identities) > 0
-	if respell && (!e.owned(j.Plan.RootPath) || !workspaceSamePath(j.Plan.RootPath, req.Plan.RootPath)) {
+	if respell && (!e.owned(j.Plan.RootPath) || !managedworkspace.SamePath(j.Plan.RootPath, req.Plan.RootPath)) {
 		return errors.New("root requires explicit cleanup")
 	}
 	reused := []taskworkspace.Instance{}
@@ -707,7 +669,7 @@ func (e *workspaceExecutor) adopt(ctx context.Context, req taskworkspace.Request
 		found := false
 		for i, p := range req.Plan.Repositories {
 			source := req.Plan.Source.Repositories.Repositories[i]
-			if old.RepoID == p.RepoID && workspaceSamePath(old.Path, p.AbsolutePath) && old.TaskBranch == p.TaskBranch && taskworkspace.Hash(old.Input) == taskworkspace.Hash(source) {
+			if old.RepoID == p.RepoID && managedworkspace.SamePath(old.Path, p.AbsolutePath) && old.TaskBranch == p.TaskBranch && taskworkspace.Hash(old.Input) == taskworkspace.Hash(source) {
 				reused = append(reused, *old)
 				found = true
 				break
@@ -716,8 +678,27 @@ func (e *workspaceExecutor) adopt(ctx context.Context, req taskworkspace.Request
 		// A checkout nobody has touched (a failed preparation, or a plan corrected
 		// before any work) is this to-do's own leftover: replace it rather than
 		// asking for a manual cleanup. Work in it always keeps it.
-		if !found && (len(j.Uses) > 0 || e.n.agentRunsIn(old.Path) || !e.discardUnusedWorktree(ctx, old)) {
+		if !found && e.withStoreLock(ctx, old, func() string {
+			if len(j.Uses) > 0 || e.n.agentRunsIn(old.Path) || !e.discardUnusedWorktree(ctx, old) {
+				return "cleanup_retained"
+			}
+			return ""
+		}) != "" {
 			return errors.New("successful instance requires explicit cleanup")
+		}
+	}
+	for i := range reused {
+		r := &reused[i]
+		if r.WorkspaceOrigin() != repository.WorkspaceOriginSharedStore {
+			continue
+		}
+		if code := e.withStoreLock(ctx, r, func() string {
+			if !e.sameGitDir(r) {
+				return "identity_mismatch"
+			}
+			return managedworkspace.PinOperationBase(ctx, r.CommonDir, req.OperationID, r.ResolvedCommit, e.git)
+		}); code != "" {
+			return errors.New(code)
 		}
 	}
 	if respell {
@@ -772,10 +753,14 @@ func (e *workspaceExecutor) prepare(ctx context.Context) taskworkspace.Record {
 	j := &e.journal
 	j.State = "preparing"
 	j.LastGitStderrSummary = ""
-	for _, input := range j.Plan.Source.Repositories.Repositories {
-		if input.Local == nil {
-			e.reapPrivateGitTemps(input.RepoID)
+	for _, source := range j.Plan.Source.Repositories.Repositories {
+		if source.Local == nil && source.SourceSnapshot.CatalogRevision <= 0 &&
+			!slices.ContainsFunc(j.Repositories, func(instance taskworkspace.Instance) bool { return instance.RepoID == source.RepoID }) {
+			return e.fail("source_invalid", "reserve", source.RepoID, j.Plan.RootPath)
 		}
+	}
+	for i := range j.Repositories {
+		e.reapPrivateGitTemps(&j.Repositories[i])
 	}
 	if !e.owned(j.Plan.RootPath) {
 		if len(j.Plan.Repositories) == 0 && j.Identities[j.Plan.RootPath] != "" {
@@ -789,11 +774,17 @@ func (e *workspaceExecutor) prepare(ctx context.Context) taskworkspace.Record {
 		i := slices.IndexFunc(j.Repositories, func(r taskworkspace.Instance) bool { return r.RepoID == p.RepoID })
 		if i < 0 {
 			input := j.Plan.Source.Repositories.Repositories[index]
-			common := e.privateCommonDir(p.RepoID)
+			origin := repository.WorkspaceOriginSharedStore
+			var common string
 			if input.Local != nil {
-				common = input.Local.CommonDir
+				origin, common = repository.WorkspaceOriginManaged, input.Local.CommonDir
+			} else {
+				common = e.sharedCommonDir(p.RepoID)
+				if common == "" {
+					return e.fail("source_invalid", "reserve", p.RepoID, p.AbsolutePath)
+				}
 			}
-			j.Repositories = append(j.Repositories, taskworkspace.Instance{RepoID: p.RepoID, Input: input, RelativePath: p.RelativePath, Path: p.AbsolutePath, CommonDir: common, TaskBranch: p.TaskBranch, State: "pending"})
+			j.Repositories = append(j.Repositories, taskworkspace.Instance{RepoID: p.RepoID, Input: input, Origin: origin, RelativePath: p.RelativePath, Path: p.AbsolutePath, CommonDir: common, TaskBranch: p.TaskBranch, State: "pending"})
 			i = len(j.Repositories) - 1
 			if err := e.save(); err != nil {
 				return e.fail("persistence_failed", "reserve", p.RepoID, p.AbsolutePath)
@@ -810,11 +801,8 @@ func (e *workspaceExecutor) prepare(ctx context.Context) taskworkspace.Record {
 			}
 			continue
 		}
-		if code := e.source(ctx, r); code != "" {
-			return e.fail(code, "source", r.RepoID, r.Path)
-		}
-		if code := e.materialize(ctx, r); code != "" {
-			return e.fail(code, "worktree", r.RepoID, r.Path)
+		if stage, code := e.prepareRepository(ctx, r); code != "" {
+			return e.fail(code, stage, r.RepoID, r.Path)
 		}
 	}
 	j.State = "ready"

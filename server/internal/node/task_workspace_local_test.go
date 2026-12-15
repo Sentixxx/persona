@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/node/managedworkspace"
 	repository "github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 	"github.com/nwverse/persona/server/internal/workspacenaming"
@@ -285,11 +286,11 @@ func TestLocalTaskWorkspaceRejectsOrphanBranchAtDifferentTip(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, ".git")); !os.IsNotExist(err) {
 		t.Fatalf("branch_conflict must not create the worktree checkout, .git exists: %v", err)
 	}
-	fields, err := workspaceWorktreeList(t.Context(), commonDir)
+	fields, err := managedworkspace.WorktreeList(t.Context(), commonDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if workspaceListed(fields, root) {
+	if managedworkspace.Listed(fields, root) {
 		t.Fatalf("branch_conflict must not register the task worktree: %v", fields)
 	}
 }

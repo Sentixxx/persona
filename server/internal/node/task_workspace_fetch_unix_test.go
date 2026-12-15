@@ -61,8 +61,34 @@ func TestBackendWorkspaceFetchFailureCodes(t *testing.T) {
 			plan.Source.Repositories.Repositories[0].RequestedRef = tc.ref
 			plan = *workspacenaming.Resolve(plan.Source, plan.Node).Plan
 			req := taskworkspace.Request{WorkspaceID: "ws_fetch", OperationID: "op_fetch", Plan: plan}
+			path := os.Getenv("PATH")
 			workspaceFetchShim(t, tc.fetchBody)
 			got := workspaceCall(t, n, "prepare", req)
+			if got.State != "failed" || got.Error == nil || got.Error.Code != tc.code ||
+				len(got.Repositories) != 1 || got.Repositories[0].Error == nil || got.Repositories[0].Error.Code != tc.code {
+				t.Fatalf("prepare error = %v; want %s", got.Error, tc.code)
+			}
+			if refs := workspaceGit(t, got.Repositories[0].CommonDir, "for-each-ref"); refs != "" {
+				t.Fatalf("failed fetch published refs: %s", refs)
+			}
+			if tc.ref.Kind == "default" {
+				t.Setenv("PATH", path)
+				retry := workspaceCall(t, n, "prepare", req)
+				if retry.State != "ready" || retry.Error != nil || retry.Repositories[0].CommonDir != got.Repositories[0].CommonDir {
+					t.Fatalf("retry did not finish in the same store: %+v", retry)
+				}
+			}
+		})
+		t.Run("legacy "+tc.name, func(t *testing.T) {
+			home := workspaceTemp(t)
+			node := &Node{home: home, dir: filepath.Join(home, ".persona")}
+			plan := workspacePlan(t, home, repository.LayoutRoot, workspaceRemote(t, "main"))
+			plan.Source.Repositories.Repositories[0].RequestedRef = tc.ref
+			plan = *workspacenaming.Resolve(plan.Source, plan.Node).Plan
+			request := taskworkspace.Request{WorkspaceID: "ws_fetch", OperationID: "op_fetch", Plan: plan}
+			seedLegacyWorkspace(t, node, request, nil)
+			workspaceFetchShim(t, tc.fetchBody)
+			got := workspaceCall(t, node, "prepare", request)
 			if got.State != "failed" || got.Error == nil || got.Error.Code != tc.code ||
 				len(got.Repositories) != 1 || got.Repositories[0].Error == nil || got.Repositories[0].Error.Code != tc.code {
 				t.Fatalf("prepare error = %v; want %s", got.Error, tc.code)
@@ -100,6 +126,11 @@ func TestBackendWorkspaceSourceFetchTimeoutTiers(t *testing.T) {
 }
 
 func TestBackendWorkspaceColdCommitFetchDeadline(t *testing.T) {
+	t.Run("shared", func(t *testing.T) { testColdCommitDeadline(t, false) })
+	t.Run("legacy", func(t *testing.T) { testColdCommitDeadline(t, true) })
+}
+
+func testColdCommitDeadline(t *testing.T, legacy bool) {
 	home := workspaceTemp(t)
 	n := &Node{home: home, dir: filepath.Join(home, ".persona")}
 	plan := workspacePlan(t, home, repository.LayoutRoot, "https://github.com/example/web.git")
@@ -115,12 +146,20 @@ func TestBackendWorkspaceColdCommitFetchDeadline(t *testing.T) {
 			Identities: make(map[string]string),
 		},
 	}
+	if legacy {
+		e.path = seedLegacyWorkspace(t, n, taskworkspace.Request{WorkspaceID: "ws_timeout", OperationID: "op_timeout", Plan: plan}, nil)
+		_, e.journal = workspaceJournalAt(t, n, "ws_timeout")
+	}
 	got := e.prepare(t.Context())
 	if got.State != "failed" || got.Error == nil || got.Error.Code != "source_fetch_timeout" ||
 		len(got.Repositories) != 1 || got.Repositories[0].Error == nil || got.Repositories[0].Error.Code != "source_fetch_timeout" {
 		t.Fatalf("prepare error = %v; want source_fetch_timeout", got.Error)
 	}
-	if _, err := os.Lstat(got.Repositories[0].CommonDir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("timed-out fetch left the incomplete bare directory: %v", err)
+	if legacy {
+		if _, err := os.Lstat(got.Repositories[0].CommonDir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("timed-out fetch left the incomplete bare directory: %v", err)
+		}
+	} else if refs := workspaceGit(t, got.Repositories[0].CommonDir, "for-each-ref"); refs != "" {
+		t.Fatalf("timed-out fetch published refs: %s", refs)
 	}
 }

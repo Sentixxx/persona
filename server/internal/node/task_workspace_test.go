@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/managedworkspace"
 	repository "github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 	"github.com/nwverse/persona/server/internal/workspacenaming"
@@ -46,7 +47,7 @@ func workspacePlan(t *testing.T, home string, layout repository.Layout, urls ...
 	for i, url := range urls {
 		id := []string{"web", "api"}[i]
 		identity, _ := repository.Parse("https://github.com/example/"+id, "")
-		rows = append(rows, repository.PreparationRepository{RepoID: id, RequestedRef: repository.RequestedRef{Kind: "default"}, SourceSnapshot: repository.SourceSnapshot{Identity: identity, CloneURL: url}})
+		rows = append(rows, repository.PreparationRepository{RepoID: id, RequestedRef: repository.RequestedRef{Kind: "default"}, SourceSnapshot: repository.SourceSnapshot{Identity: identity, CloneURL: url, CatalogRevision: 1}})
 	}
 	source := workspacenaming.Source{Manager: "example", TodoID: "todo_example", MachineID: "node_example", Title: "Example", PlannedAt: time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC), Timezone: "UTC", Rules: workspacenaming.Defaults(), Layout: layout, Repositories: repository.PreparationSnapshot{SchemaVersion: 1, Manager: "example", TodoID: "todo_example", Repositories: rows}}
 	preview := workspacenaming.Resolve(source, workspacenaming.NodeContext{Home: home, PersonaHome: filepath.Join(home, ".persona")})
@@ -316,7 +317,7 @@ func TestBackendWorkspacePathOwnershipAndCleanupSemantics(t *testing.T) {
 		if r.Cleanup == nil || !r.Cleanup.Removed || !r.Repositories[0].BranchDeleted {
 			t.Fatal(r)
 		}
-		if _, err := workspaceReadGit(t.Context(), common, "show-ref", "--verify", "refs/heads/"+branch); err == nil {
+		if _, err := managedworkspace.ReadGit(t.Context(), common, "show-ref", "--verify", "refs/heads/"+branch); err == nil {
 			t.Fatal("branch remains")
 		}
 		// The old tombstone remains, while a new operation can prepare the same Todo/root.
@@ -381,10 +382,11 @@ func TestBackendWorkspaceRejectsCredentialsBeforeReceipt(t *testing.T) {
 	}
 }
 
-func TestBackendWorkspaceResumesBranchCreatedBeforeCheckout(t *testing.T) {
+func TestBackendWorkspaceLegacyResumesBranchCreatedBeforeCheckout(t *testing.T) {
 	home := workspaceTemp(t)
 	n := &Node{home: home, dir: filepath.Join(home, ".persona")}
 	req := taskworkspace.Request{WorkspaceID: "ws_checkout", OperationID: "op_checkout", Plan: workspacePlan(t, home, repository.LayoutRoot, workspaceRemote(t, "trunk"))}
+	seedLegacyWorkspace(t, n, req, nil)
 	r := workspaceCall(t, n, "prepare", req)
 	if r.State != "ready" {
 		t.Fatal(r)
