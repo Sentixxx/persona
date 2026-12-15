@@ -135,6 +135,36 @@ func toolResult() proto.Item {
 	return proto.Item{Role: "user", Kind: proto.KindToolResult, Text: "ok"}
 }
 
+func TestScheduledRoundToolMediaAndRestart(t *testing.T) {
+	now := time.Now()
+	task := granted(depsTask())
+	items := []proto.Item{
+		{Role: "user", Kind: proto.KindText, Source: taskMessageSource(task), TS: now},
+		{Role: "user", Kind: proto.KindImage, ToolUseID: "read-image"},
+	}
+	if !roundTurn(items, now, task.label()) {
+		t.Fatal("a tool result image interrupted the scheduled turn")
+	}
+	items[1].ToolUseID = ""
+	if roundTurn(items, now, task.label()) {
+		t.Fatal("a user image kept scheduled privileges")
+	}
+	hub := newFakeHub().withMachine()
+	hub.ownModels = true
+	store := &memStore{}
+	service := newServiceOn(t, hub, store)
+	setTasks(service, task)
+	service.recordRun(ScheduleRun{Kind: task.kind(), RefID: task.ID, MachineID: "server", SessionID: "round", Status: runOK, At: now})
+	service.noteRound("server", "round", task.ID, task.grantBasis(), now)
+	restarted := newServiceOn(t, hub, store)
+	if _, ok := restarted.scheduleRunForSession(t.Context(), "server", "round", now, now); !ok {
+		t.Fatal("missing persisted run identity")
+	}
+	if _, ok := restarted.liveRound("server", "round", now); ok {
+		t.Fatal("a persisted run restored a live authorization")
+	}
+}
+
 // The owner asked for a schedule that updates the dependencies; the first round's task waits on its card, which names
 // the schedule. The owner starts it and lets the schedule start these by itself: the next round, a clean one, starts
 // its task at once (#8045). On main the second round waited for Start too.

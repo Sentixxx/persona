@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -399,7 +400,7 @@ func roundTurn(turn []proto.Item, at time.Time, label string) bool {
 		return false
 	}
 	for _, it := range turn[1:] {
-		if it.Role == "user" && it.Kind != proto.KindToolResult {
+		if it.Role == "user" && it.Kind != proto.KindToolResult && !scheduledrun.IsToolResultMedia(it) {
 			return false // a message that came in while it worked, a picture, a notice injected into the turn
 		}
 	}
@@ -566,7 +567,15 @@ func (s *Service) inScheduledTurn(ctx context.Context, machine, session string) 
 		return true
 	}
 	items, ok := s.lastTurnItems(ctx, machine, session)
-	return ok && scheduledTurn(items)
+	if ok && scheduledTurn(items) {
+		return true
+	}
+	if ok || machine == "" || session == "" {
+		return false
+	}
+	now := time.Now()
+	run, found := s.scheduleRunForSession(ctx, machine, session, time.Time{}, now)
+	return found && run.MachineID == machine && run.Status == runOK && !run.At.After(now) && now.Sub(run.At) <= roundTTL
 }
 
 // claudeConversation: session on machine is not known to run another agent than Claude Code, the only one whose
