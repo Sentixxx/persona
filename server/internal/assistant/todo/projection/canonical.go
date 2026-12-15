@@ -302,6 +302,8 @@ func (r *reading) canonicalAttention(p *placement) {
 func (r *reading) canonicalWork(p *placement) {
 	f, state := r.f, r.f.Canonical
 	switch state.ExecutionState {
+	case "start_failed":
+		p.Line, p.Since = line(assistantwire.TodoLineKeyFailedStart, "error", f.StartError), utc(r.completionTime())
 	case "queued":
 		p.Reason, p.Line = assistantwire.TodoReasonStarting, line(assistantwire.TodoLineKeyStarting)
 	case "waiting_agent_input":

@@ -26,6 +26,9 @@ func Summary(manager assistantwire.TaskManagerID, id assistantwire.TaskID, title
 }
 
 func phaseOf(view assistantwire.TodoSummary, section string) assistantwire.CoreTaskPhase {
+	if view.Phase == assistantwire.TodoPhaseWorking && view.Line.HasKey(assistantwire.TodoLineKeyFailedStart) {
+		return assistantwire.CoreTaskPhaseIdle
+	}
 	if section == string(assistantwire.TodoBoardSectionKeyPendingReview) {
 		return assistantwire.CoreTaskPhasePendingReview
 	}
