@@ -61,6 +61,11 @@ type TodoSupervisionRow struct {
 	CardlessToldAt *time.Time           `json:"cardless_told_at,omitempty"`
 	UpdatedAt      time.Time            `json:"updated_at"`
 	StateGuard     TodoSupervisionGuard `json:"-"`
+	// DecisionAskKey/DecisionImages carry validated bytes only through this process's write
+	// boundary. They are never part of the ledger JSON; putTodoSupervision commits them in the
+	// same transaction, keyed by the review's exact ask time and screenshot position.
+	DecisionAskKey string               `json:"-"`
+	DecisionImages []DecisionImageInput `json:"-"`
 }
 
 // TodoCriterion is the latest report or check of one done_when entry. At and By
@@ -240,6 +245,11 @@ func putTodoSupervision(ctx context.Context, q execer, r TodoSupervisionRow) err
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrTodoNotFound
+	}
+	if len(r.DecisionImages) > 0 {
+		if err := putDecisionImagesTx(ctx, q, r.TodoID, r.DecisionAskKey, r.DecisionImages); err != nil {
+			return err
+		}
 	}
 	return nil
 }
