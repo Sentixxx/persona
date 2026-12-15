@@ -9,6 +9,7 @@ import type { Machine } from "../../lib/types";
 import { MachineTool, type MachineToolProps } from "./MachinePicker";
 import { Button, cx, Dialog, Loading } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
+import { GitStorageSection } from "./GitStorageSection";
 import { UsageMap } from "./UsageMap";
 
 export interface MountStat {
@@ -551,6 +552,9 @@ function Storage({ machine, focus }: { machine?: Machine; focus?: StorageFocus }
           </ul>
         )}
       </section>
+
+      {/* Authoritative Git workspaces, object stores & repository mirrors (#25963) */}
+      <GitStorageSection machine={machine} onReclaimed={() => setMountRefreshTick((n) => n + 1)} />
 
       {/* On-demand hotspot analysis & selective safe cleanup */}
       <details className="rounded-card bg-surface px-4 py-3.5 shadow-card" data-testid="storage-hotspots-section">
