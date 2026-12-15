@@ -22,8 +22,8 @@ import (
 // Background API purpose error-rate circuit breaker & configured fallback routing.
 //
 // Each (purpose, provider, model) tuple maintains a thread-safe sliding-window ring buffer of the last
-// purposeCircuitWindow calls (default 20). Caller cancellations (context.Canceled) and unconfigured errors are
-// excluded so user aborts never trip a healthy model. Once at least purposeCircuitMinSamples (default 10) calls have
+// purposeCircuitWindow calls (default 20). Caller cancellations, refusals and unconfigured errors are
+// excluded so these outcomes never trip a healthy model. Once at least purposeCircuitMinSamples (default 10) calls have
 // been observed and the failure rate strictly exceeds 20% (failures*5 > calls), the circuit opens for
 // purposeCircuitCooldown (default 15m):
 //   - Traffic automatically routes to the first explicitly configured healthy direct-API fallback provider/model
@@ -427,13 +427,17 @@ func (b *purposeHealthBook) clearActiveFallback(primary purposeHealthKey) {
 	}
 }
 
-// record observes one finished call for key. Caller cancellations and not-configured errors are excluded from the
+func purposeCircuitExcluded(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, ai.ErrRefused) || ai.IsNotConfigured(err)
+}
+
+// record observes one finished call for key. Cancellations, refusals and not-configured errors are excluded from the
 // error-rate window (and cleanly release any matching half-open probe).
 func (b *purposeHealthBook) record(key purposeHealthKey, err error, isProbe bool, probeToken uint64, degradedPassthrough bool, logf func(string, ...any)) {
 	if key.Purpose == "" || key.Provider == "" {
 		return
 	}
-	if errors.Is(err, context.Canceled) || ai.IsNotConfigured(err) {
+	if purposeCircuitExcluded(err) {
 		if isProbe {
 			b.releaseProbe(key, probeToken)
 		}

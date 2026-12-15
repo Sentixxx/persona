@@ -1136,3 +1136,223 @@ func TestPurposeCircuitConcurrentRace(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestPurposeCircuitRefusedNotCountedInNormalPath(t *testing.T) {
+	now := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	book := purposeHealthBook{now: func() time.Time { return now }}
+	key := purposeHealthKey{Purpose: "kb.project", Provider: "synthetic-provider", Model: "synthetic-refusal-normal"}
+
+	if purposeCircuitExcluded(nil) {
+		t.Fatal("nil error must not be excluded")
+	}
+	if purposeCircuitExcluded(errors.New("synthetic upstream 503")) {
+		t.Fatal("a real upstream error must not be excluded")
+	}
+	if !purposeCircuitExcluded(context.Canceled) {
+		t.Fatal("context.Canceled must stay excluded")
+	}
+	for _, err := range []error{
+		ai.ErrRefused,
+		&ai.RefusalError{StopReason: "refusal"},
+		fmt.Errorf("synthetic refusal wrapper: %w", ai.ErrRefused),
+	} {
+		if !purposeCircuitExcluded(err) {
+			t.Fatalf("purposeCircuitExcluded(%v) = false, want true", err)
+		}
+	}
+	for _, err := range []error{
+		context.DeadlineExceeded,
+		ai.ErrTruncated,
+		ai.ErrNoObject,
+		ai.ErrUnterminated,
+	} {
+		if purposeCircuitExcluded(err) {
+			t.Fatalf("purposeCircuitExcluded(%v) = true, want false", err)
+		}
+	}
+
+	// More than enough refusals to trip the circuit if any were counted. Use the structured refusal the client
+	// actually returns, the bare sentinel and a wrapped sentinel.
+	refusals := []error{
+		&ai.RefusalError{StopReason: "refusal"},
+		ai.ErrRefused,
+		fmt.Errorf("synthetic refusal wrapper: %w", ai.ErrRefused),
+	}
+	for i := range 15 {
+		book.record(key, refusals[i%len(refusals)], false, 0, false, nil)
+	}
+	if len(book.entries) != 0 {
+		t.Fatalf("refusals created health entries: %+v", book.entries)
+	}
+	if book.isTripped(key) {
+		t.Fatal("model refusal tripped the circuit in the normal path")
+	}
+	if snaps := book.snapshots(key.Purpose); len(snaps) != 0 {
+		t.Fatalf("refusals were recorded as samples: %+v", snaps)
+	}
+}
+
+func TestPurposeCircuitRealErrorsStillCount(t *testing.T) {
+	now := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	book := purposeHealthBook{now: func() time.Time { return now }}
+	key := purposeHealthKey{Purpose: "kb.compress", Provider: "synthetic-provider", Model: "synthetic-real-error"}
+
+	for range 7 {
+		book.record(key, nil, false, 0, false, nil)
+	}
+	for range 3 {
+		book.record(key, errors.New("synthetic upstream 503"), false, 0, false, nil)
+	}
+
+	entry := book.entries[key]
+	if entry == nil {
+		t.Fatal("real errors created no health entry")
+	}
+	if entry.totalCalls != 10 || entry.totalFailures != 3 {
+		t.Fatalf("totals = %d calls / %d failures, want 10 / 3", entry.totalCalls, entry.totalFailures)
+	}
+	if entry.count != 10 || entry.failures != 3 {
+		t.Fatalf("window = %d calls / %d failures, want 10 / 3", entry.count, entry.failures)
+	}
+	if entry.tripCount != 1 || !book.isTripped(key) {
+		t.Fatalf("real errors did not trip: trip count=%d tripped=%v", entry.tripCount, book.isTripped(key))
+	}
+}
+
+func TestPurposeCircuitRefusalExcludedInEveryMode(t *testing.T) {
+	modes := []struct {
+		name     string
+		isProbe  bool
+		degraded bool
+	}{
+		{name: "normal"},
+		{name: "half_open_probe", isProbe: true},
+		{name: "degraded_passthrough", degraded: true},
+	}
+
+	for _, mode := range modes {
+		t.Run(mode.name, func(t *testing.T) {
+			now := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+			book := purposeHealthBook{now: func() time.Time { return now }}
+			key := purposeHealthKey{Purpose: "agent.title", Provider: "synthetic-provider", Model: "synthetic-mode-" + mode.name}
+			tripCircuitForRefusalTest(t, &book, key)
+
+			entry := book.entries[key]
+			beforeCalls := entry.totalCalls
+			beforeFailures := entry.totalFailures
+			beforeWindowCalls := entry.count
+			beforeWindowFailures := entry.failures
+			beforeTrips := entry.tripCount
+			beforeOpenUntil := entry.openUntil
+
+			probeToken := uint64(0)
+			if mode.isProbe {
+				now = now.Add(purposeCircuitCooldown)
+				route, token := book.acquire(key)
+				if route != purposeRouteProbe || token == 0 {
+					t.Fatalf("after cooldown acquire = (%v, %d), want probe with a token", route, token)
+				}
+				probeToken = token
+			}
+
+			book.record(key, fmt.Errorf("synthetic %s refusal: %w", mode.name, ai.ErrRefused),
+				mode.isProbe, probeToken, mode.degraded, nil)
+
+			entry = book.entries[key]
+			if entry.totalCalls != beforeCalls || entry.totalFailures != beforeFailures {
+				t.Fatalf("totals changed to %d/%d, want %d/%d",
+					entry.totalCalls, entry.totalFailures, beforeCalls, beforeFailures)
+			}
+			if entry.count != beforeWindowCalls || entry.failures != beforeWindowFailures {
+				t.Fatalf("window changed to %d/%d, want %d/%d",
+					entry.count, entry.failures, beforeWindowCalls, beforeWindowFailures)
+			}
+			if entry.tripCount != beforeTrips {
+				t.Fatalf("trip count = %d, want %d", entry.tripCount, beforeTrips)
+			}
+			if !entry.openUntil.Equal(beforeOpenUntil) {
+				t.Fatalf("open until changed from %s to %s", beforeOpenUntil, entry.openUntil)
+			}
+			if mode.isProbe && entry.probing {
+				t.Fatal("the refused probe did not release its probe slot")
+			}
+		})
+	}
+}
+
+func TestPurposeCircuitHalfOpenRefusalDoesNotReopen(t *testing.T) {
+	now := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	book := purposeHealthBook{now: func() time.Time { return now }}
+	key := purposeHealthKey{Purpose: "kb.project", Provider: "synthetic-provider", Model: "synthetic-half-open-refusal"}
+	tripCircuitForRefusalTest(t, &book, key)
+
+	entry := book.entries[key]
+	beforeCalls := entry.totalCalls
+	beforeFailures := entry.totalFailures
+	beforeTrips := entry.tripCount
+	originalOpenUntil := entry.openUntil
+
+	now = now.Add(purposeCircuitCooldown)
+	route, firstToken := book.acquire(key)
+	if route != purposeRouteProbe || firstToken == 0 {
+		t.Fatalf("first half-open acquire = (%v, %d), want probe", route, firstToken)
+	}
+	book.record(key, fmt.Errorf("synthetic probe refusal: %w", ai.ErrRefused), true, firstToken, false, nil)
+
+	entry = book.entries[key]
+	if entry.totalCalls != beforeCalls || entry.totalFailures != beforeFailures {
+		t.Fatalf("refused probe changed totals to %d/%d, want %d/%d",
+			entry.totalCalls, entry.totalFailures, beforeCalls, beforeFailures)
+	}
+	if entry.tripCount != beforeTrips {
+		t.Fatalf("refused probe raised trip count to %d, want %d", entry.tripCount, beforeTrips)
+	}
+	if !entry.openUntil.Equal(originalOpenUntil) {
+		t.Fatalf("refused probe extended cooldown: open until %s, want %s", entry.openUntil, originalOpenUntil)
+	}
+	if entry.probing {
+		t.Fatal("refused probe left probing=true")
+	}
+
+	// The released probe slot admits a fresh generation. A late refusal carrying the old token must not release it.
+	route, secondToken := book.acquire(key)
+	if route != purposeRouteProbe || secondToken <= firstToken {
+		t.Fatalf("second acquire = (%v, %d), want probe token > %d", route, secondToken, firstToken)
+	}
+	book.record(key, ai.ErrRefused, true, firstToken, false, nil)
+	if route, _ := book.acquire(key); route != purposeRouteFallback {
+		t.Fatalf("stale refusal released the newer probe: acquire = %v, want fallback", route)
+	}
+	book.record(key, ai.ErrRefused, true, secondToken, false, nil)
+
+	// A real failure on the next probe still counts and re-opens the circuit for a fresh cooldown.
+	route, thirdToken := book.acquire(key)
+	if route != purposeRouteProbe || thirdToken <= secondToken {
+		t.Fatalf("third acquire = (%v, %d), want probe token > %d", route, thirdToken, secondToken)
+	}
+	book.record(key, errors.New("synthetic probe upstream 503"), true, thirdToken, false, nil)
+
+	entry = book.entries[key]
+	if entry.tripCount != beforeTrips+1 {
+		t.Fatalf("real failed probe trip count = %d, want %d", entry.tripCount, beforeTrips+1)
+	}
+	if entry.totalCalls != beforeCalls+1 || entry.totalFailures != beforeFailures+1 {
+		t.Fatalf("real failed probe totals = %d/%d, want %d/%d",
+			entry.totalCalls, entry.totalFailures, beforeCalls+1, beforeFailures+1)
+	}
+	wantOpenUntil := now.Add(book.openDuration())
+	if !entry.openUntil.Equal(wantOpenUntil) {
+		t.Fatalf("real failed probe open until = %s, want %s", entry.openUntil, wantOpenUntil)
+	}
+}
+
+func tripCircuitForRefusalTest(t *testing.T, book *purposeHealthBook, key purposeHealthKey) {
+	t.Helper()
+	for range purposeCircuitMinSamples {
+		book.record(key, errors.New("synthetic upstream unavailable"), false, 0, false, nil)
+	}
+	entry := book.entries[key]
+	if entry == nil || entry.tripCount != 1 {
+		t.Fatalf("circuit setup: entry=%+v, want exactly one trip", entry)
+	}
+}
