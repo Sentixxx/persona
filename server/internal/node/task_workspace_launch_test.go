@@ -663,6 +663,10 @@ func TestBackendWorkspaceClosedRuntimeLaunchRecovery(t *testing.T) {
 		if got := executor.observedLaunch(t.Context()); got != nil {
 			t.Fatalf("observedLaunch adopted another to-do's session: %+v", got)
 		}
+		executor.journal.Launch.ExpectedSessionID = "agy-other-todo"
+		if got := executor.observedLaunch(t.Context()); got != nil {
+			t.Fatalf("a matching session ID overrode the conflicting task identity: %+v", got)
+		}
 	})
 
 	t.Run("direct session.close on runtime releases launch lease immediately and across pre-close snapshot race", func(t *testing.T) {

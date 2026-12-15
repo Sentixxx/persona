@@ -50,6 +50,12 @@ func (n *Node) guardBackendDeletion(path string) error {
 		if err = json.Unmarshal(raw, &j); err != nil {
 			return err
 		}
+		if j.ReclaimQuarantine != "" {
+			quarantine := realPath(j.ReclaimQuarantine)
+			if isInsideOrEqual(target, quarantine) || isInsideOrEqual(quarantine, target) {
+				return taskworkspace.Failure("reclaim_quarantined", "cleanup", j.OperationID, j.ReclaimRepoID, j.ReclaimQuarantine)
+			}
+		}
 		for owned, identity := range j.Identities {
 			if j.State == "removed" && (j.Cleanup == nil || !slices.Contains(j.Cleanup.RetainedPaths, owned)) {
 				continue

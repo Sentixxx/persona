@@ -800,6 +800,10 @@ func (n *Node) serve(ctx context.Context, r io.Reader, w io.Writer, standalone *
 	go n.runUsageWindows(ctx)
 	go n.sampleMetrics(ctx)
 	go n.watchPorts(ctx)
+	if runtime.GOOS == "linux" && os.Geteuid() != 0 && n.safeWorkspaceReclaim() {
+		n.logf("workspace reclaim: private directories use same-UID process checks. Privileged root processes may be invisible.")
+	}
+	go n.recoverWorkspaceQuarantines(ctx)
 	go n.modelRecoveryLoop(ctx)
 	go n.closeFinishedLoop(ctx) // finished Agents' terminals after their grace period (finished_close.go)
 	go n.keepProbesFresh(ctx)   // a message after a quiet spell finds its launcher's probe fresh (#9097)

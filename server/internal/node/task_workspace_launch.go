@@ -220,6 +220,9 @@ func (e *workspaceExecutor) observedLaunch(ctx context.Context) *proto.Session {
 		if row.SessionID != id || row.Starting || row.Archived || row.StartError != "" {
 			continue
 		}
+		if creation := strings.TrimSpace(row.CreationID()); creation != "" && creation != e.journal.Plan.Source.TodoID {
+			continue
+		}
 		if host.ParsePane(row.PaneID).Kind == host.Orca {
 			a, live := e.n.agent(id)
 			if !live || a.PaneID != row.PaneID {

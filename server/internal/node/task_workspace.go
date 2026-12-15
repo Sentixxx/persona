@@ -26,13 +26,20 @@ import (
 
 type workspaceJournal struct {
 	taskworkspace.Record
-	Identities       map[string]string `json:"identities"`
-	Tombstones       []string          `json:"tombstones"`
-	InFlight         bool              `json:"in_flight"`
-	LocalGitIdentity string            `json:"local_git_identity,omitempty"`
+	Identities        map[string]string `json:"identities"`
+	Tombstones        []string          `json:"tombstones"`
+	InFlight          bool              `json:"in_flight"`
+	ReclaimQuarantine string            `json:"reclaim_quarantine,omitempty"`
+	ReclaimRepoID     string            `json:"reclaim_repo_id,omitempty"`
+	ReclaimAdminPath  string            `json:"reclaim_admin_path,omitempty"`
+	ReclaimAdminID    string            `json:"reclaim_admin_id,omitempty"`
+	ReclaimDirID      string            `json:"reclaim_dir_id,omitempty"`
+	LocalGitIdentity  string            `json:"local_git_identity,omitempty"`
 	// Shared stores are attested separately from paths owned by this workspace.
-	SharedGitIdentities  map[string]string `json:"shared_git_identities,omitempty"`
-	LastGitStderrSummary string            `json:"last_git_stderr_summary,omitempty"`
+	SharedGitIdentities  map[string]string           `json:"shared_git_identities,omitempty"`
+	LastGitStderrSummary string                      `json:"last_git_stderr_summary,omitempty"`
+	StorageAttempt       int64                       `json:"storage_attempt,omitempty"`
+	StorageRemovals      []repository.StorageRemoval `json:"last_storage_removals,omitempty"`
 }
 type workspaceExecutor struct {
 	n                    *Node
@@ -148,19 +155,18 @@ func (e *workspaceExecutor) gitWithTimeout(ctx context.Context, timeout time.Dur
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir, "--no-pager", "-c", "core.hooksPath=" + filepath.Join(filepath.Dir(e.path), "hooks"), "-c", "core.quotepath=off", "-c", "core.fsmonitor=false", "-c", "gc.auto=0"}, args...)...)
-	cmd.Env = taskworkspace.GitEnv(os.Environ())
-	if e.journal.LocalGitIdentity != "" {
-		cmd.Env = append(cmd.Env, "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=")
-	}
-	cmd.WaitDelay = time.Second
-	stopGitTransportOnCancel(cmd, args)
-	workspaceInheritLocks(cmd, e.locks)
+	cmd := e.workspaceGitCommand(ctx, dir, args...)
 	var out managedworkspace.GitOutput
 	stderr := keptOutput{tailMost: workspaceGitStderrTail}
 	cmd.Stdout = &out
 	cmd.Stderr = &stderr
-	err, inFlight := runWorkspaceGit(cmd, len(args) != 0 && args[0] == "fetch")
+	var err error
+	var inFlight bool
+	if len(args) == 5 && args[0] == "worktree" && args[1] == "move" && args[2] == "--" && !storagePathMissing(args[4]) {
+		err = os.ErrExist
+	} else {
+		err, inFlight = runWorkspaceGit(cmd, len(args) != 0 && args[0] == "fetch")
+	}
 	timedOut := err != nil && ctx.Err() != nil
 	if timedOut {
 		err = ctx.Err()
@@ -182,6 +188,18 @@ func (e *workspaceExecutor) gitWithTimeout(ctx context.Context, timeout time.Dur
 		return "", err
 	}
 	return strings.TrimSpace(out.String()), err
+}
+
+func (e *workspaceExecutor) workspaceGitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir, "--no-pager", "-c", "core.hooksPath=" + filepath.Join(filepath.Dir(e.path), "hooks"), "-c", "core.quotepath=off", "-c", "core.fsmonitor=false", "-c", "status.showUntrackedFiles=all", "-c", "gc.auto=0"}, args...)...)
+	cmd.Env = taskworkspace.GitEnv(os.Environ())
+	if e.journal.LocalGitIdentity != "" {
+		cmd.Env = append(cmd.Env, "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=")
+	}
+	cmd.WaitDelay = time.Second
+	stopGitTransportOnCancel(cmd, args)
+	workspaceInheritLocks(cmd, e.locks)
+	return cmd
 }
 
 const (
@@ -374,7 +392,13 @@ func (n *Node) taskWorkspace(ctx context.Context, method string, raw, start json
 	if json.Unmarshal(raw, &req) != nil || !taskworkspace.ValidRequest(req) {
 		return taskworkspace.Record{Error: taskworkspace.Failure("invalid_input", "validation", req.OperationID, "", "")}, nil
 	}
-	if method == taskworkspace.ReclaimMethod && (req.Reclaim == nil || req.Reclaim.Attempt <= 0 || req.Force || req.DeleteBranch || !n.safeWorkspaceReclaim()) {
+	manualReclaim := method == taskworkspace.ReclaimSelectedMethod || method == taskworkspace.ReclaimPreviewMethod
+	if (manualReclaim || method == taskworkspace.ReclaimMethod) && (req.Reclaim == nil || req.Force || req.DeleteBranch ||
+		!n.safeWorkspaceReclaim() || method != taskworkspace.ReclaimPreviewMethod && req.Reclaim.Attempt <= 0 ||
+		manualReclaim && (len(req.Reclaim.Targets) > proto.StorageInventoryLimit ||
+			method == taskworkspace.ReclaimSelectedMethod && len(req.Reclaim.Targets) > proto.StorageSelectionLimit ||
+			len(req.Reclaim.Targets) == 0 && !(method == taskworkspace.ReclaimSelectedMethod && req.Reclaim.Abort)) ||
+		!manualReclaim && len(req.Reclaim.Targets) != 0) {
 		return taskworkspace.Record{Error: taskworkspace.Failure("unsupported", "reclaim", req.OperationID, "", req.Plan.RootPath)}, nil
 	}
 	// A digest detects accidental changes; re-resolve on the target to validate
@@ -472,7 +496,10 @@ func (n *Node) taskWorkspace(ctx context.Context, method string, raw, start json
 		}
 	}
 	j := &e.journal
-	j.NodeOperationID = j.OperationID
+	if (manualReclaim || method == taskworkspace.ReclaimMethod) && (j.NodeOperationID != j.OperationID ||
+		j.Plan.Digest != req.Plan.Digest || j.InputDigest != taskworkspace.InputKey(j.Plan)) {
+		return taskworkspace.Record{Error: taskworkspace.Failure("identity_mismatch", method, req.OperationID, "", req.Plan.RootPath)}, nil
+	}
 	if j.Plan.Source.Manager != req.Plan.Source.Manager || j.Plan.Source.TodoID != req.Plan.Source.TodoID || j.Plan.Source.MachineID != req.Plan.Source.MachineID || j.WorkspaceID != req.WorkspaceID {
 		return taskworkspace.Record{Error: taskworkspace.Failure("identity_mismatch", method, req.OperationID, "", req.Plan.RootPath)}, nil
 	}
@@ -486,10 +513,20 @@ func (n *Node) taskWorkspace(ctx context.Context, method string, raw, start json
 		// Acquiring both inherited locks proves the previous command no longer owns
 		// them. Effects are reconciled below, never undone or blindly overwritten.
 		j.InFlight = false
-		if method != "inspect" {
+		if method != "inspect" && method != taskworkspace.ReclaimPreviewMethod {
 			if err = e.save(); err != nil {
 				return nil, err
 			}
+		}
+	}
+	if j.ReclaimQuarantine != "" {
+		if j.OperationID != req.OperationID || j.Plan.Digest != req.Plan.Digest {
+			return e.conflict(req, "identity_mismatch", method), nil
+		}
+		if problem := e.recoverQuarantine(ctx, method); problem != nil {
+			result := j.Record
+			result.Error = problem
+			return result, nil
 		}
 	}
 	if j.OperationID != req.OperationID {
@@ -504,11 +541,30 @@ func (n *Node) taskWorkspace(ctx context.Context, method string, raw, start json
 		return e.fail("operation_conflict", method, "", j.Plan.RootPath), nil
 	}
 	j.Error = nil
+	if (method == taskworkspace.ReclaimMethod || method == taskworkspace.ReclaimSelectedMethod) && !req.Reclaim.ExpiresAt.IsZero() {
+		if !time.Now().Before(req.Reclaim.ExpiresAt) {
+			return taskworkspace.Record{Error: taskworkspace.Failure("reclaim_cancelled", method, req.OperationID, "", j.Plan.RootPath)}, nil
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, req.Reclaim.ExpiresAt)
+		defer cancel()
+	}
 	switch method {
 	case taskworkspace.ReclaimMethod:
 		reclaimCtx, cancel := context.WithTimeout(ctx, taskworkspace.RPCTimeout-time.Minute)
 		defer cancel()
 		return e.reclaim(reclaimCtx, *req.Reclaim)
+	case taskworkspace.ReclaimPreviewMethod, taskworkspace.ReclaimSelectedMethod:
+		budget := 4 * time.Second
+		if method == taskworkspace.ReclaimSelectedMethod {
+			budget = 25 * time.Second
+		}
+		reclaimCtx, cancel := context.WithTimeout(ctx, budget)
+		defer cancel()
+		if method == taskworkspace.ReclaimPreviewMethod {
+			return e.previewStorageReclaim(reclaimCtx, *req.Reclaim), nil
+		}
+		return e.reclaimStorageSelection(reclaimCtx, *req.Reclaim)
 	case devicewire.MethodStartBackendSession:
 		return e.startSession(ctx, req, start)
 	case "inspect":
@@ -548,6 +604,9 @@ func (n *Node) taskWorkspace(ctx context.Context, method string, raw, start json
 		}
 		if j.Cleanup != nil {
 			return e.fail("resource_conflict", "prepare", "", j.Plan.RootPath), nil
+		}
+		if j.State == "preparing" && j.NodeOperationID == "" && len(j.Identities) == 0 {
+			j.NodeOperationID = j.OperationID
 		}
 		// The Node RPC context may have no deadline. Bound preparation,
 		// including time queued for network Git, with the shared RPC budget.
@@ -652,8 +711,14 @@ func (e *workspaceExecutor) inspectWorkspaceContainer() *taskworkspace.Problem {
 	if slices.ContainsFunc(j.Plan.Repositories, func(repo workspacenaming.RepositoryPlan) bool { return repo.AbsolutePath == root }) {
 		return nil
 	}
-	entries, err := os.ReadDir(root)
+	dir, err := os.Open(root)
 	if err != nil {
+		return taskworkspace.Failure("inspection_failed", "inspect", j.OperationID, "", root)
+	}
+	defer dir.Close()
+	// One entry beyond the recorded members is enough to refuse the container.
+	entries, err := dir.ReadDir(len(j.Repositories) + 1)
+	if err != nil && err != io.EOF {
 		return taskworkspace.Failure("inspection_failed", "inspect", j.OperationID, "", root)
 	}
 	for _, entry := range entries {
@@ -663,6 +728,9 @@ func (e *workspaceExecutor) inspectWorkspaceContainer() *taskworkspace.Problem {
 		}) {
 			return taskworkspace.Failure("worktree_dirty", "inspect", j.OperationID, "", path)
 		}
+	}
+	if len(entries) > len(j.Repositories) {
+		return taskworkspace.Failure("worktree_dirty", "inspect", j.OperationID, "", root)
 	}
 	return nil
 }

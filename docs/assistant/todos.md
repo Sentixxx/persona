@@ -2550,6 +2550,12 @@ using the checkout. Moving it into quarantine and checking Git status again prot
 but cannot establish that no process is using it. Keep workspaces used by such services out of
 automatic cleanup.
 
+If a node stops during reclaim, it retries recovery on startup and when the workspace is accessed.
+It moves a quarantined checkout back only when its original location is free and both the recorded
+directory identity and Git registration match. If recovery is blocked, the computer's Git storage
+view shows the quarantine path and excludes the checkout from cleanup. Inspect both locations before
+retrying the storage scan. The retired `worktree.reclaim` RPC asks older Managers to upgrade.
+
 ### Starting an agent in a prepared workspace
 
 For a to-do with a saved workspace naming plan, pass its `todo_id` and select

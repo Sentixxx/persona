@@ -1,6 +1,7 @@
 package node
 
 import (
+	"context"
 	"errors"
 	"log"
 	"os"
@@ -10,6 +11,9 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	repository "github.com/nwverse/persona/server/internal/repositorywire"
+	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
 
 func TestProcCwdsPrivateWorkspaceSkipsRealForeignProcess(t *testing.T) {
@@ -158,6 +162,36 @@ func TestPrivateWorkspaceRequiresProtectedAncestors(t *testing.T) {
 		if privateWorkspaceAncestors(child, uid, stat) {
 			t.Fatalf("writable ancestor trusted at mode %v", mode)
 		}
+	}
+}
+
+func TestSafeReclaimRechecksPrivateWorkspacePermissions(t *testing.T) {
+	for _, layout := range []repository.Layout{repository.LayoutContainer, repository.LayoutRoot} {
+		t.Run(string(layout), func(t *testing.T) {
+			node, _, req, ready := reclaimWorkspace(t, layout, workspaceRemote(t, "trunk"))
+			root := ready.Plan.RootPath
+			if info, err := os.Stat(root); err != nil || info.Mode().Perm() != 0700 {
+				t.Fatalf("new workspace permissions: %v, %v", info, err)
+			}
+			if err := os.Chmod(root, 0755); err != nil {
+				t.Fatal(err)
+			}
+			scans := 0
+			stubProcesses(t, func(ctx context.Context, path string) (bool, error) {
+				scans++
+				if info, err := os.Stat(root); err != nil || info.Mode().Perm() != 0700 {
+					t.Fatalf("workspace still exposed at scan: %v, %v", info, err)
+				}
+				if err := os.Chmod(root, 0755); err != nil {
+					t.Fatal(err)
+				}
+				return false, nil
+			})
+			got := workspaceCall(t, node, taskworkspace.ReclaimMethod, req)
+			if scans != 1 || got.Error == nil || got.Error.Code != "worktree_process_unobservable" || storagePathMissing(ready.Repositories[0].Path) {
+				t.Fatalf("permissions changed during scan: %d scans, %v", scans, got.Error)
+			}
+		})
 	}
 }
 

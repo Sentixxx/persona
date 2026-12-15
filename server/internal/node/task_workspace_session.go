@@ -17,6 +17,10 @@ import (
 
 // Both native resume and Git requests share the physical workspace lock with cleanup.
 func (n *Node) lockBackendReceipt(workspace, stage, repo string) (*workspaceExecutor, *os.File, error) {
+	return n.lockBackendReceiptContext(context.Background(), workspace, stage, repo)
+}
+
+func (n *Node) lockBackendReceiptContext(ctx context.Context, workspace, stage, repo string) (*workspaceExecutor, *os.File, error) {
 	if !workspacenaming.ValidOperationID(workspace) {
 		return nil, nil, taskworkspace.Failure("invalid_input", stage, "", repo, "")
 	}
@@ -41,6 +45,21 @@ func (n *Node) lockBackendReceipt(workspace, stage, repo string) (*workspaceExec
 	if err != nil || e.journal.WorkspaceID != workspace {
 		lock.Close()
 		return nil, nil, taskworkspace.Failure("not_found", stage, "", repo, "")
+	}
+	if e.journal.ReclaimQuarantine != "" {
+		rootLock, err := link.LockFileHandle(filepath.Join(control, "root-"+taskworkspace.Hash(e.journal.Plan.RootPath)+".lock"), false)
+		if err != nil {
+			lock.Close()
+			return nil, nil, taskworkspace.Failure("operation_busy", stage, e.journal.OperationID, repo, "")
+		}
+		defer rootLock.Close()
+		e.locks = []*os.File{lock, rootLock}
+		problem := e.recoverQuarantine(ctx, stage)
+		e.locks = nil
+		if problem != nil {
+			lock.Close()
+			return nil, nil, problem
+		}
 	}
 	return e, lock, nil
 }
@@ -102,7 +121,7 @@ func (n *Node) pinBackendSession(ctx context.Context, id, cwd string, resume boo
 	if err := json.Unmarshal(data, &workspace); err != nil {
 		return nil, nil, err
 	}
-	e, lock, err := n.lockBackendReceipt(workspace, "resume", "")
+	e, lock, err := n.lockBackendReceiptContext(ctx, workspace, "resume", "")
 	if err != nil {
 		return nil, nil, err
 	}

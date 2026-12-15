@@ -24,7 +24,7 @@ func (n *Node) backendGit(ctx context.Context, verb string, raw json.RawMessage)
 	if !workspacenaming.ValidOperationID(in.Workspace) || in.Repo == "" || strings.Contains(verb, ".") {
 		return nil, taskworkspace.Failure("invalid_input", "git", "", "", "")
 	}
-	e, lock, err := n.lockBackendReceipt(in.Workspace, "git", in.Repo)
+	e, lock, err := n.lockBackendReceiptContext(ctx, in.Workspace, "git", in.Repo)
 	if err != nil {
 		return nil, err
 	}

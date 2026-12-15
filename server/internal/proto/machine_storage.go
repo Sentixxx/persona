@@ -191,6 +191,25 @@ type MachineGitStorageReport struct {
 	MirrorBytes      int64                            `json:"mirror_bytes"`
 }
 
+func (report *MachineGitStorageReport) LimitInventory() {
+	remaining := StorageInventoryLimit
+	limit := func(items []repositorywire.StorageResource, total *int64) []repositorywire.StorageResource {
+		if len(items) > remaining {
+			report.Partial = true
+			items = items[:remaining]
+		}
+		remaining -= len(items)
+		*total = 0
+		for _, item := range items {
+			*total += item.EstimatedBytes
+		}
+		return items
+	}
+	report.ManagedWorktrees = limit(report.ManagedWorktrees, &report.CheckoutBytes)
+	report.ObjectStores = limit(report.ObjectStores, &report.ObjectStoreBytes)
+	report.RepoMirrors = limit(report.RepoMirrors, &report.MirrorBytes)
+}
+
 type StorageReclaimRequest struct {
 	DryRun       bool                                    `json:"dry_run,omitempty"`
 	Confirm      bool                                    `json:"confirm,omitempty"`
