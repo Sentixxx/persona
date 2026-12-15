@@ -32,6 +32,7 @@ type fixtureRecord struct {
 	TodoTitle         string        `json:"todo_title,omitempty"`
 	DirectionMember   bool          `json:"direction_member,omitempty"`
 	DirectionTitle    string        `json:"direction_title,omitempty"`
+	Supervised        bool          `json:"supervised,omitempty"`
 }
 
 type fixtureFile struct {
@@ -48,7 +49,7 @@ type fixtureFile struct {
 }
 
 func TestRankingFixtures(t *testing.T) {
-	path := filepath.Join("..", "..", "..", "..", "..", "spec", "fixtures", "agent-highlights", "ranking.json")
+	path := filepath.Join("testdata", "ranking.json")
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read fixture %s: %v", path, err)
@@ -82,6 +83,7 @@ func TestRankingFixtures(t *testing.T) {
 					TodoTitle:         r.TodoTitle,
 					DirectionMember:   r.DirectionMember,
 					DirectionTitle:    r.DirectionTitle,
+					Supervised:        r.Supervised,
 				}
 			}
 			got := agenthighlightsadapt.Project(records, clocktest.Fixed(tc.Input.Now).Now())
