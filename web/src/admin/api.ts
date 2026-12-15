@@ -6,7 +6,7 @@ import { HubUnreachableError, isNetworkFailure } from "../lib/network-failure";
 import { currentLanguage, t } from "../i18n";
 import { previewConsent } from "../lib/extension-model";
 import { catalogOf, catalogQuery, marketView, type Catalog, type Market, type ExtensionRemovalResult } from "../lib/extension-market";
-import type { AddedMachine, AdminExtension, AdminExtensions, AdminOwnerOverviewResponse, AdminSessionsResponse, ConnectorRepair, DeviceOwnerBinding, ExtensionMetrics, ExtensionPreview, LinkPair, LogLine, LogsPage, MeshView, MetricsOverview, MetricsWindow, OwnerSubject, UsageSource, UsageSourceInput, UsageSources, UsageSourceType, UsageTestResult } from "./types";
+import type { AdminShareRevokeResult, ManagerOwnerBinding, AddedMachine, AdminExtension, AdminExtensions, AdminOwnerOverviewResponse, AdminSessionsResponse, ConnectorRepair, DeviceOwnerBinding, ExtensionMetrics, ExtensionPreview, LinkPair, LogLine, LogsPage, MeshView, MetricsOverview, MetricsWindow, OwnerSubject, UsageSource, UsageSourceInput, UsageSources, UsageSourceType, UsageTestResult } from "./types";
 
 export class AdminError extends Error {
   status: number;
@@ -90,6 +90,9 @@ async function answer<T>(res: Response): Promise<T> {
 }
 
 const MESSAGE_KEYS: Record<string, string> = {
+  revision_conflict: "admin-api.err_revision_conflict",
+  share_changed: "admin-api.err_revision_conflict",
+  manager_owner_unbound: "admin-api.err_manager_owner_unbound",
   bad_password: "admin-api.err_bad_password",
   weak_password: "admin-api.err_weak_password",
   already_set: "admin-api.err_already_set",
@@ -351,3 +354,12 @@ export const getAdminSessions = (machineId: string, q?: string) => {
   if (q && q.trim()) params.set("q", q.trim());
   return adminApi<AdminSessionsResponse>(`/sessions?${params.toString()}`);
 };
+
+export const getManagerOwner = (managerId: string) =>
+  adminApi<ManagerOwnerBinding>(`/managers/${enc(managerId)}/owner`);
+export const bindManagerOwner = (managerId: string, ownerSubject: string, expectedRevision: number, reason: string) =>
+  adminApi<ManagerOwnerBinding>(`/managers/${enc(managerId)}/owner`, "PUT", { owner_subject: ownerSubject, expected_revision: expectedRevision, reason });
+export const unbindManagerOwner = (managerId: string, expectedRevision: number, reason: string) =>
+  adminApi<ManagerOwnerBinding>(`/managers/${enc(managerId)}/owner`, "DELETE", { expected_revision: expectedRevision, reason });
+export const revokeAdminShare = (shareId: string, payload: { manager_id?: string; expected_revision: number; reason: string }) =>
+  adminApi<AdminShareRevokeResult>(`/shares/${enc(shareId)}`, "DELETE", payload);
