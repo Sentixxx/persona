@@ -1961,7 +1961,7 @@ func (s *Service) Action(ctx context.Context, a Action) (ActionResult, error) {
 			return ActionResult{}, err
 		}
 	}
-	r.Pending, r.ApprovalID = false, "" // only internal detachable-hook release sets pending/approval_id
+	r.Pending, r.ApprovalID, r.EditedFrom = false, "", "" // only internal detachable-hook release/grant sets pending/approval_id/edited_from
 	if mine, err := s.sessionReviewAction(ctx, a.InteractionID, r); mine {
 		return ActionResult{OK: err == nil}, err
 	}

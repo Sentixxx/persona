@@ -435,6 +435,10 @@ type Resolution struct {
 	// EditedText is the replacement body text on a plain Allow of an editable_text card, and nothing else in the
 	// answer: no route, target, recipients, tool or other arguments can be changed from the card.
 	EditedText string `json:"edited_text,omitempty"`
+	// EditedFrom carries the card's original editable_text when a detached one-shot continuation grant is consumed by
+	// an already-substituted retry input, so the node can preserve audit metadata without double-applying the edit.
+	// Only the manager sets it; external answer routes clear it.
+	EditedFrom string `json:"edited_from,omitempty"`
 	// SelectedSender names the SenderOption.Key chosen by the owner when allowing a card with SenderOptions.
 	SelectedSender SenderKey `json:"selected_sender,omitempty"`
 	Keys           []string  `json:"keys,omitempty"`

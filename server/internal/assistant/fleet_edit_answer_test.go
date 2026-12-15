@@ -72,6 +72,20 @@ func TestEditedTextRouteRejectsInvalidCombination(t *testing.T) {
 	}
 }
 
+func TestEditedTextRouteScrubsEditedFrom(t *testing.T) {
+	ft, ix, done := editableAnswerFleet(t)
+	h := ft.s.fleetHandler(http.NotFoundHandler())
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/interactions/"+ix.ID+"/resolve", strings.NewReader(`{"allow":true,"edited_text":"changed","edited_from":"spoofed"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("resolve with scrubbed edited_from returned %d %s", w.Code, w.Body)
+	}
+	got := <-done
+	if got.EditedText != "changed" || got.EditedFrom != "" {
+		t.Fatalf("hook resolution = %+v, want EditedText=changed and EditedFrom empty", got)
+	}
+}
+
 func TestDenyNoteStillReachesTheHook(t *testing.T) {
 	ft, ix, done := editableAnswerFleet(t)
 	no := false

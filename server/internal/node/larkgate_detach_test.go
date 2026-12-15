@@ -153,3 +153,60 @@ func TestLarkEditDetachedRetryUsesOriginalApprovalGrant(t *testing.T) {
 		t.Fatalf("detached edited sent report = %#v; original approval %q, retry %q", report, originalCard.ID, retryCard.ID)
 	}
 }
+
+func TestLarkEditDetachedSubstitutedRetryPreservesAuditAndPinsDollarBody(t *testing.T) {
+	const original = "price $5"
+	const edited = "price $10"
+	const origID = "ix_detached_substituted_orig"
+	r := newLarkEditRig(t, func(ix proto.Interaction) proto.Resolution {
+		return proto.Resolution{
+			Allow:      boolp(true),
+			ApprovalID: origID,
+			EditedText: edited,
+			EditedFrom: original,
+		}
+	})
+	cwd := t.TempDir()
+	base := r.processIn(cwd, testThread)
+	editedBody := `{"text":"price $10","large":9007199254740993}`
+	command := `ex POST /conversations/F1/messages '` + editedBody + `'`
+
+	retry := runLarkEditHookForToolUse(t, r, cwd, command, "toolu_lark_detached_sub_retry", nil)
+	if retry["permissionDecision"] != "allow" {
+		t.Fatalf("substituted detached retry = %#v, want allow", retry)
+	}
+	if retry["updatedInput"] != nil {
+		t.Fatalf("substituted detached retry unexpectedly rewrote updatedInput: %#v", retry["updatedInput"])
+	}
+
+	url := base + "/api/v1/conversations/F1/messages"
+	// Pinned body even with literal '$': original body and tampered adjacent int must both return 403.
+	if code, _ := send(t, http.MethodPost, url, `{"text":"price $5","large":9007199254740993}`); code != http.StatusForbidden {
+		t.Fatalf("original body = %d, want 403", code)
+	}
+	if code, _ := send(t, http.MethodPost, url, `{"text":"price $10","large":9007199254740992}`); code != http.StatusForbidden {
+		t.Fatalf("adjacent large int = %d, want 403", code)
+	}
+	if code, _ := send(t, http.MethodPost, url, `{"text":"price $99","large":9007199254740993}`); code != http.StatusForbidden {
+		t.Fatalf("tampered dollar text = %d, want 403", code)
+	}
+	if code, resp := send(t, http.MethodPost, url, editedBody); code != http.StatusOK {
+		t.Fatalf("exact substituted edited body = %d %s, want 200", code, resp)
+	}
+	// Single-use grant: replay must return 403.
+	if code, _ := send(t, http.MethodPost, url, editedBody); code != http.StatusForbidden {
+		t.Fatalf("replayed substituted edited body = %d, want 403", code)
+	}
+	waitFor(t, "substituted detached sent-as-user report", func() bool {
+		r.hub.mu.Lock()
+		defer r.hub.mu.Unlock()
+		return len(r.hub.larkSent) == 1
+	})
+	r.hub.mu.Lock()
+	report := r.hub.larkSent[0]
+	r.hub.mu.Unlock()
+	if report.Text != edited || report.LetThrough.InteractionID != origID ||
+		report.LetThrough.EditedFrom != original || report.LetThrough.Kind != proto.LarkThroughCard {
+		t.Fatalf("substituted detached sent report = %#v, want Text=%q InteractionID=%q EditedFrom=%q", report, edited, origID, original)
+	}
+}

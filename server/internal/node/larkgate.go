@@ -145,6 +145,7 @@ type larkCheckOutcome struct {
 	reason     string
 	card       proto.LarkLetThrough
 	editedText string
+	editedFrom string
 	pending    bool
 	dismiss    bool
 	approvalID string
@@ -478,7 +479,14 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 		// When the owner changed editable_text, never mint an unedited grant for the original body: the edit path
 		// validates the replacement and mints only the single edited/rewrite grant, leaving zero TOCTOU window.
 		if ix.EditableText == "" || out.editedText == "" || out.editedText == ix.EditableText {
-			n.grantGateCalls(cfg, session, ask, out.card)
+			if ix.EditableText != "" && out.editedText == ix.EditableText && out.editedFrom != "" &&
+				len(ask) == 1 && !ask[0].CLI && ask[0].Gate >= 0 && ask[0].Gate < len(cfg.Gates) && cfg.Gates[ask[0].Gate].Auth != nil {
+				if err := n.grantEdited(cfg, session, ask[0], out.card); err != nil {
+					return larkCheckOutcome{decision: "deny", reason: err.Error()}, nil
+				}
+			} else {
+				n.grantGateCalls(cfg, session, ask, out.card)
+			}
 		}
 		n.grantGateCalls(cfg, session, bypassed, proto.LarkLetThrough{Kind: proto.LarkThroughBypass})
 		n.grantGateCalls(cfg, session, covered, proto.LarkLetThrough{Kind: proto.LarkThroughAlways})
@@ -738,14 +746,20 @@ func (n *Node) confirmLark(ctx context.Context, session string, ix proto.Interac
 		card = proto.LarkLetThrough{Kind: proto.LarkThroughAlways}
 	}
 	editedText := ""
+	editedFrom := ""
 	if ix.EditableText != "" && res.EditedText != "" && !res.Remembered {
 		editedText = res.EditedText
+		if res.EditedFrom != "" && res.EditedFrom != res.EditedText {
+			editedFrom = res.EditedFrom
+			card.EditedFrom = editedFrom
+		}
 	}
 	return larkCheckOutcome{
 		decision:   "allow",
 		reason:     "用户在手机上同意了",
 		card:       card,
 		editedText: editedText,
+		editedFrom: editedFrom,
 		approvalID: res.ApprovalID,
 	}, nil
 }
