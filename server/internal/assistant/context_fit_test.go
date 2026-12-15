@@ -59,6 +59,20 @@ func bigSnapshot(now time.Time) prompts.Snapshot {
 
 var fitNow = time.Date(2026, 11, 10, 9, 30, 0, 0, time.UTC)
 
+func TestFitSnapshotFoldsUnstartedBeforeKnowledgeAndRoutines(t *testing.T) {
+	base := prompts.Snapshot{Now: fitNow, Zone: "UTC", OpenTodosLoaded: true, OpenTodosTotal: 4,
+		KB: "Reference notes\n", Routines: []prompts.SnapshotRoutine{{Label: "Daily check", Rule: "09:00"}},
+		Tasks: []prompts.SnapshotTask{{ID: "todo_working", Title: "Current work", State: "Working"}}, UnstartedHidden: 3}
+	want := prompts.RenderSnapshot(base)
+	snap := base
+	snap.UnstartedHidden = 2
+	snap.Tasks = append(snap.Tasks, prompts.SnapshotTask{ID: "todo_preview", Title: strings.Repeat("Optional work", snapshotBudget), Unstarted: true})
+	snap.OpenTodos = []prompts.SnapshotOpenTodo{{ID: "todo_preview", Title: "Optional work"}}
+	if got := fitSnapshot(snap); got != want {
+		t.Fatalf("expected only the unstarted preview to be folded:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 func runes(s string) int { return utf8.RuneCountInString(s) }
 
 func TestFitSnapshotLeavesASmallSnapshotAlone(t *testing.T) {

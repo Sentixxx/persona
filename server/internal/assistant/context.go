@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/livesnapshot"
 	"github.com/nwverse/persona/server/internal/assistant/projects"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
@@ -168,6 +169,7 @@ func (s *Service) contextSnapshotWaiting(ctx context.Context, scope string, back
 		return "", 0
 	}
 	out := *snap
+	out.Language = answerLanguage(s.hello(ctx).Locale)
 	out.Now = time.Now().In(s.location(ctx))
 	if out.ModelProfile = s.modelProfileContext(ctx); out.ModelProfile != nil && len(out.ModelProfile.Tiers) > 0 && lookup != nil {
 		out.ModelProfile.Lookup = lookup()
@@ -317,30 +319,7 @@ func (s *Service) runsScheduledTask(ctx context.Context, session string) bool {
 // shows, after leaving out, for a scoped one, the tasks that are neither handed out nor supervised by it, so another
 // conversation's tasks never crowd its own out. The lists are new: snap shares its own with the cached snapshot.
 func scopeSnapshot(snap prompts.Snapshot, scope string) prompts.Snapshot {
-	// A personal to-do has neither an origin nor a supervisor, so only an unscoped snapshot lists it.
-	mine := func(o prompts.SnapshotOwner) bool { return scope == "" || o.Origin == scope || o.Supervisor == scope }
-	snap.Scoped = scope != ""
-	snap.Tasks, _ = firstOf(snap.Tasks, snapshotTaskLimit, func(t prompts.SnapshotTask) bool { return mine(t.Owner) })
-	if snap.Scoped {
-		for i := range snap.Tasks {
-			if snap.Tasks[i].Owner.Supervisor == scope || snap.Tasks[i].Owner.Origin == scope {
-				snap.Tasks[i].OriginID, snap.Tasks[i].OriginTitle, snap.Tasks[i].OriginLink = "", "", ""
-				snap.Tasks[i].SupervisedElsewhere = false
-			}
-		}
-	}
-	snap.Approvals, _ = firstOf(snap.Approvals, snapshotApprovalLimit, func(a prompts.SnapshotApproval) bool { return mine(a.Owner) })
-	var accepts int
-	snap.Unaccepted, accepts = firstOf(snap.Unaccepted, snapshotAcceptLimit, func(a prompts.SnapshotAccept) bool { return mine(a.Owner) })
-	if snap.Scoped {
-		snap.UnacceptedTotal = accepts
-	}
-	shown := map[string]bool{} // a scoped index lists only the open ones its details do not
-	for _, t := range snap.Tasks {
-		shown[t.ID] = snap.Scoped
-	}
-	snap.OpenTodos, _ = firstOf(snap.OpenTodos, snapshotOpenTodoLimit, func(t prompts.SnapshotOpenTodo) bool { return mine(t.Owner) && !shown[t.ID] })
-	return snap
+	return livesnapshot.Scope(snap, scope)
 }
 
 // scopeSnapshotAgents applies Project Master (Direction Lead) and multi-Assistant agent isolation
@@ -456,27 +435,6 @@ func (s *Service) scopeSnapshotAgents(ctx context.Context, snap prompts.Snapshot
 	return snap
 }
 
-// snapshotApprovalLimit, snapshotAcceptLimit: how many tasks waiting for the user's nod, and for the user to verify,
-// one conversation's snapshot lists (the oldest; the count says how many more wait to be verified).
-const (
-	snapshotApprovalLimit = 10
-	snapshotAcceptLimit   = 8
-)
-
-// firstOf is a new list of the first limit items of list that keep takes, and how many it takes in all.
-func firstOf[T any](list []T, limit int, keep func(T) bool) ([]T, int) {
-	var out []T
-	n := 0
-	for _, x := range list {
-		if keep(x) {
-			if n++; len(out) < limit {
-				out = append(out, x)
-			}
-		}
-	}
-	return out, n
-}
-
 const (
 	snapshotFresh   = 45 * time.Second
 	snapshotWait    = 1500 * time.Millisecond
@@ -513,6 +471,10 @@ var snapshotOmits = []func(*prompts.SnapshotOmit){
 // and the free text in them was clipped where the snapshot was taken.
 func fitSnapshot(s prompts.Snapshot) string {
 	text := prompts.RenderSnapshot(s)
+	if utf8.RuneCountInString(text) > snapshotBudget && slices.ContainsFunc(s.Tasks, func(task prompts.SnapshotTask) bool { return task.Unstarted }) {
+		s = livesnapshot.FoldUnstarted(s)
+		text = prompts.RenderSnapshot(s)
+	}
 	for _, omit := range snapshotOmits {
 		if utf8.RuneCountInString(text) <= snapshotBudget {
 			return text
