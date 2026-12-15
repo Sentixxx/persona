@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 )
 
@@ -157,11 +158,17 @@ func (b *Box) Seal(plain string) (string, error) {
 // Open is what Seal sealed; "" opens to "". With a fallback (NewWithFallback), what the key does not open is tried
 // with the kept old keys; the key's own error is the one returned.
 func (b *Box) Open(sealed string) (string, error) {
+	return b.openWithFallback(func(key []byte) (string, error) {
+		return OpenWith(key, sealed)
+	})
+}
+
+func (b *Box) openWithFallback(open func([]byte) (string, error)) (string, error) {
 	key, err := b.Key()
 	if err != nil {
 		return "", err
 	}
-	plain, err := OpenWith(key, sealed)
+	plain, err := open(key)
 	if err == nil || !b.fallback || b.path == "" {
 		return plain, err
 	}
@@ -170,7 +177,7 @@ func (b *Box) Open(sealed string) (string, error) {
 	old := slices.Clone(b.old)
 	b.mu.Unlock()
 	for _, k := range old {
-		if p, oerr := OpenWith(k, sealed); oerr == nil {
+		if p, oerr := open(k); oerr == nil {
 			return p, nil
 		}
 	}
@@ -179,6 +186,10 @@ func (b *Box) Open(sealed string) (string, error) {
 
 // SealWith seals plain with key: base64 of a random nonce and the AES-256-GCM ciphertext.
 func SealWith(key []byte, plain string) (string, error) {
+	return sealWithAAD(key, plain, nil)
+}
+
+func sealWithAAD(key []byte, plain string, aad []byte) (string, error) {
 	gcm, err := gcmOf(key)
 	if err != nil {
 		return "", err
@@ -187,7 +198,7 @@ func SealWith(key []byte, plain string) (string, error) {
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return "", err
 	}
-	return base64.StdEncoding.EncodeToString(gcm.Seal(nonce, nonce, []byte(plain), nil)), nil
+	return base64.StdEncoding.EncodeToString(gcm.Seal(nonce, nonce, []byte(plain), aad)), nil
 }
 
 // OpenWith opens what SealWith sealed with key; "" opens to "".
@@ -195,6 +206,10 @@ func OpenWith(key []byte, sealed string) (string, error) {
 	if sealed == "" {
 		return "", nil
 	}
+	return openWithAAD(key, sealed, nil)
+}
+
+func openWithAAD(key []byte, sealed string, aad []byte) (string, error) {
 	gcm, err := gcmOf(key)
 	if err != nil {
 		return "", err
@@ -206,8 +221,94 @@ func OpenWith(key []byte, sealed string) (string, error) {
 	if len(raw) < gcm.NonceSize() {
 		return "", errors.New("sealed key too short")
 	}
-	plain, err := gcm.Open(nil, raw[:gcm.NonceSize()], raw[gcm.NonceSize():], nil)
+	plain, err := gcm.Open(nil, raw[:gcm.NonceSize()], raw[gcm.NonceSize():], aad)
 	return string(plain), err
+}
+
+const shareTokenPrefix = "share:v1:"
+
+func shareTokenKey(key []byte, shareID string) ([]byte, error) {
+	if len(key) != Size || shareID == "" {
+		return nil, errors.New("invalid share token key or share ID")
+	}
+	return hkdf.Key(sha256.New, key, nil, "persona share link v1", Size)
+}
+
+func (b *Box) SealShareToken(shareID, token string) (string, error) {
+	key, err := b.Key()
+	if err != nil {
+		return "", err
+	}
+	return SealShareTokenWith(key, shareID, token)
+}
+
+func SealShareTokenWith(key []byte, shareID, token string) (string, error) {
+	subkey, err := shareTokenKey(key, shareID)
+	if err != nil {
+		return "", err
+	}
+	sealed, err := sealWithAAD(subkey, token, []byte(shareID))
+	if err != nil {
+		return "", err
+	}
+	return shareTokenPrefix + sealed, nil
+}
+
+func (b *Box) OpenShareToken(shareID, sealed string) (string, error) {
+	return b.openWithFallback(func(key []byte) (string, error) {
+		return OpenShareTokenWith(key, shareID, sealed)
+	})
+}
+
+func legacyShareToken(sealed string) bool {
+	return sealed != "" && !strings.Contains(sealed, ":")
+}
+
+func OpenShareTokenWith(key []byte, shareID, sealed string) (string, error) {
+	if shareID != "" && legacyShareToken(sealed) {
+		return OpenWith(key, sealed)
+	}
+	payload, ok := strings.CutPrefix(sealed, shareTokenPrefix)
+	if !ok {
+		return "", errors.New("unknown share token format")
+	}
+	subkey, err := shareTokenKey(key, shareID)
+	if err != nil {
+		return "", err
+	}
+	return openWithAAD(subkey, payload, []byte(shareID))
+}
+
+func Rewrap(key []byte, previous [][]byte, shareID, sealed string) (string, bool, error) {
+	open := func(candidate []byte) (string, error) {
+		if shareID != "" {
+			return OpenShareTokenWith(candidate, shareID, sealed)
+		}
+		return OpenWith(candidate, sealed)
+	}
+	plain, err := open(key)
+	if err == nil && (shareID == "" || !legacyShareToken(sealed)) {
+		return sealed, true, nil
+	}
+	for _, candidate := range previous {
+		if err == nil {
+			break
+		}
+		plain, err = open(candidate)
+	}
+	if err != nil {
+		return sealed, false, nil
+	}
+	var upgraded string
+	if shareID != "" {
+		upgraded, err = SealShareTokenWith(key, shareID, plain)
+	} else {
+		upgraded, err = SealWith(key, plain)
+	}
+	if err != nil {
+		return sealed, false, err
+	}
+	return upgraded, true, nil
 }
 
 func gcmOf(key []byte) (cipher.AEAD, error) {

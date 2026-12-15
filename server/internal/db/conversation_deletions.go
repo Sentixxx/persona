@@ -135,8 +135,12 @@ func (d *DB) ConversationDeletions(ctx context.Context, machine string, sessions
 }
 
 func (d *DB) ConversationDeletedID(ctx context.Context, session string) (bool, error) {
+	return conversationDeletedID(ctx, d.pool, session)
+}
+
+func conversationDeletedID(ctx context.Context, query queryRower, session string) (bool, error) {
 	var deleted bool
-	err := d.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM settings s CROSS JOIN LATERAL jsonb_each(s.value) entry WHERE s.key=$1 AND entry.value->>'session_id'=$2)`, ConversationDeletionsKey, session).Scan(&deleted)
+	err := query.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM settings s CROSS JOIN LATERAL jsonb_each(s.value) entry WHERE s.key=$1 AND entry.value->>'session_id'=$2)`, ConversationDeletionsKey, session).Scan(&deleted)
 	return deleted, err
 }
 

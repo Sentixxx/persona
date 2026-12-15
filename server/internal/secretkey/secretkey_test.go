@@ -6,9 +6,122 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 )
+
+func TestShareTokenBindingAndFallback(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "secret.key")
+	original := New(path)
+	const token = "synthetic-share-token"
+	bound, err := original.SealShareToken("first", token)
+	if err != nil || legacyShareToken(bound) || strings.Contains(bound, token) {
+		t.Fatalf("seal share token: %v", err)
+	}
+	legacy, err := original.Seal(token)
+	if err != nil || !legacyShareToken(legacy) {
+		t.Fatalf("seal legacy token: %v", err)
+	}
+	key, err := original.Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	subkey, err := shareTokenKey(key, "first")
+	if err != nil || bytes.Equal(subkey, key) {
+		t.Fatal("share link did not use a derived key")
+	}
+	payload := strings.TrimPrefix(bound, shareTokenPrefix)
+	if plain, err := openWithAAD(subkey, payload, []byte("first")); err != nil || plain != token {
+		t.Fatal("share ID was not authenticated as AAD")
+	}
+	for _, invalid := range []struct{ id, sealed string }{
+		{"second", bound}, {"", bound}, {"", legacy}, {"first", payload},
+		{"first", shareTokenPrefix + legacy}, {"first", "share:v2:" + payload},
+		{"first", shareTokenPrefix}, {"first", bound[:len(bound)-4]},
+	} {
+		if _, err := original.OpenShareToken(invalid.id, invalid.sealed); err == nil {
+			t.Fatal("accepted mismatched share or malformed ciphertext")
+		}
+	}
+	if _, err := original.SealShareToken("", token); err == nil {
+		t.Fatal("created unbound ciphertext")
+	}
+	if err := WriteKeys(PrevPath(path), key); err != nil {
+		t.Fatal(err)
+	}
+	next, err := Fresh()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteKeys(path, next); err != nil {
+		t.Fatal(err)
+	}
+	rotated := NewWithFallback(path)
+	for _, sealed := range []string{legacy, bound} {
+		if _, err := New(path).OpenShareToken("first", sealed); err == nil {
+			t.Fatal("opened with the wrong key")
+		}
+		if plain, err := rotated.OpenShareToken("first", sealed); err != nil || plain != token {
+			t.Fatalf("previous key did not open share: %v", err)
+		}
+	}
+	if _, err := rotated.OpenShareToken("second", bound); err == nil {
+		t.Fatal("fallback ignored the share ID")
+	}
+}
+
+func TestShareTokenKeyRotation(t *testing.T) {
+	current, previous := New(""), New("")
+	key, err := current.Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := previous.Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const token = "synthetic-share-token"
+	for _, source := range []*Box{current, previous} {
+		for _, legacy := range []bool{false, true} {
+			var sealed string
+			if legacy {
+				sealed, err = source.Seal(token)
+			} else {
+				sealed, err = source.SealShareToken("first", token)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			upgraded, readable, err := Rewrap(key, [][]byte{old}, "first", sealed)
+			if err != nil || !readable || (upgraded == sealed) != (!legacy && source == current) || legacyShareToken(upgraded) {
+				t.Fatalf("rotation legacy=%v, current=%v: %v", legacy, source == current, err)
+			}
+			if plain, err := current.OpenShareToken("first", upgraded); err != nil || plain != token {
+				t.Fatalf("rotated token: %v", err)
+			}
+			if _, err := previous.OpenShareToken("first", upgraded); err == nil {
+				t.Fatal("previous key still opens the token")
+			}
+			if after, ok, err := Rewrap(key, [][]byte{old}, "other", upgraded); err != nil || ok || after != upgraded {
+				t.Fatal("rotation rebound a token from another share")
+			}
+		}
+	}
+	for _, source := range []*Box{current, previous} {
+		sealed, err := source.Seal(token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		upgraded, ok, err := Rewrap(key, [][]byte{old}, "", sealed)
+		if err != nil || !ok || (upgraded == sealed) != (source == current) {
+			t.Fatalf("ordinary secret rotation failed: %v", err)
+		}
+		if plain, err := current.Open(upgraded); err != nil || plain != token {
+			t.Fatal("ordinary secret no longer opens after rotation")
+		}
+	}
+}
 
 // A key file is made once; another Box on it (a restart, the other process) opens what the first sealed.
 func TestSealOpenAcrossBoxes(t *testing.T) {

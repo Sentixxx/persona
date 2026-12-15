@@ -41,6 +41,7 @@ func TestPlacesThatSealAreKnown(t *testing.T) {
 		"internal/modules/mail/store.go":                      4, // its box, encrypt and its calls: mail_accounts
 		"internal/modules/mail/oauth.go":                      1, // the OAuth state, in the sign-in URL only
 		"internal/modules/mail/microsoft.go":                  1, // mail.microsoft_client
+		"internal/devices/sharing.go":                         2,
 		// other keys
 		"internal/assistant/knowledge/kb_owner.go": 1, // handles.key's cipher for the owner record
 		"internal/hub/secretkey.go":                3, // the hub's own secret.key
@@ -55,7 +56,7 @@ func TestPlacesThatSealAreKnown(t *testing.T) {
 		"internal/relay/relay.go":                  1, // the push relay's grants
 	}
 	lineComment := regexp.MustCompile(`(?m)^\s*//.*$`) // comments may name them freely
-	seal := regexp.MustCompile(`\.Seal\(|sealKey\(|\.encrypt\(|SealWith\(|secretkey\.New`)
+	seal := regexp.MustCompile(`\.Seal(ShareToken)?\(|sealKey\(|\.encrypt\(|SealWith\(|secretkey\.New|secretkey\.Rewrap\(`)
 	got := map[string]int{}
 	root := filepath.Join("..", "..")
 	for _, dir := range []string{"internal", "cmd"} {

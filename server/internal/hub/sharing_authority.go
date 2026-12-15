@@ -22,6 +22,7 @@ type managerOwnerStore interface {
 	AdmitManagerOwner(context.Context, db.ManagerOwnerBinding) (func(), error)
 	ManagerOwnerBindings(context.Context, string) ([]db.ManagerOwnerBinding, error)
 	ManagerOwnerBindingByID(context.Context, string, string) (*db.ManagerOwnerBinding, error)
+	ManagerOwnerWasUnbound(context.Context, string, string, string) (bool, error)
 	VerifyManagerOwnerBinding(context.Context, string, string, string) (int64, bool, error)
 	BindManagerOwner(context.Context, string, string, string, string, string, int64) (db.ManagerOwnerBinding, error)
 	UnbindManagerOwner(context.Context, string, string, string, string, int64) (db.ManagerOwnerBinding, error)

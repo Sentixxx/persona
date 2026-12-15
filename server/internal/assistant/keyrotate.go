@@ -58,7 +58,7 @@ var resealTimeout = 10 * time.Minute
 var keyRotationStep = func(step string) error { return nil }
 
 // keyRotationReseal is the rotation's re-seal: tests lose its answer, or fail it, there.
-var keyRotationReseal = func(ctx context.Context, d *db.DB, fn func(string) (string, db.ResealOutcome, error), expect string, rec *db.SealingKey) (db.ResealReport, error) {
+var keyRotationReseal = func(ctx context.Context, d *db.DB, fn db.ResealFunc, expect string, rec *db.SealingKey) (db.ResealReport, error) {
 	return d.ResealSecrets(ctx, fn, expect, rec)
 }
 
@@ -153,13 +153,11 @@ func (r *keyRotation) resealRemembered(ctx context.Context) {
 		return
 	}
 	need := false
-	for _, v := range vals {
-		if _, err := secretkey.OpenWith(cur, v); err != nil {
-			for _, k := range r.oldKeys {
-				if _, err := secretkey.OpenWith(k, v); err == nil {
-					need = true
-				}
-			}
+	reseal := resealWith(cur, r.oldKeys)
+	for _, value := range vals {
+		if _, outcome, err := reseal(value); err != nil || outcome == db.ResealDone {
+			need = true
+			break
 		}
 	}
 	if !need {
@@ -172,7 +170,7 @@ func (r *keyRotation) resealRemembered(ctx context.Context) {
 	defer lock.Release()
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), resealTimeout)
 	defer cancel()
-	rep, err := r.db.ResealSecrets(rctx, resealWith(cur, r.oldKeys), secretkey.Fingerprint(cur), nil)
+	rep, err := r.db.ResealSecrets(rctx, reseal, secretkey.Fingerprint(cur), nil)
 	switch {
 	case err != nil:
 		r.once("secret.key: sealing again values written back with the old key failed: %v", err)
@@ -543,23 +541,16 @@ func (r *keyRotation) say(f string, a ...any) {
 	}
 }
 
-// resealWith is a re-seal's step for one value (db.ResealSecrets): kept when key opens it, else sealed again with key
-// when one of olds opens it, else left as it is.
-func resealWith(key []byte, olds [][]byte) func(string) (string, db.ResealOutcome, error) {
-	return func(v string) (string, db.ResealOutcome, error) {
-		if _, err := secretkey.OpenWith(key, v); err == nil {
-			return v, db.ResealKept, nil
+func resealWith(key []byte, olds [][]byte) db.ResealFunc {
+	return func(value db.SealedValue) (string, db.ResealOutcome, error) {
+		sealed, readable, err := secretkey.Rewrap(key, olds, value.ShareID, value.Ciphertext)
+		if !readable || err != nil {
+			return value.Ciphertext, db.ResealUnreadable, err
 		}
-		for _, k := range olds {
-			if plain, err := secretkey.OpenWith(k, v); err == nil {
-				s, err := secretkey.SealWith(key, plain)
-				if err != nil {
-					return v, db.ResealUnreadable, err
-				}
-				return s, db.ResealDone, nil
-			}
+		if sealed == value.Ciphertext {
+			return sealed, db.ResealKept, nil
 		}
-		return v, db.ResealUnreadable, nil
+		return sealed, db.ResealDone, nil
 	}
 }
 

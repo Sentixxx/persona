@@ -33,6 +33,7 @@ var sealedTables = []sealedTable{
 	{"connector_secrets", []string{"connector"}, []string{"sealed"}},         // internal/extmgr connectors
 	{"plugin_secrets", []string{"plugin", "name"}, []string{"sealed"}},       // internal/extension registry
 	{"plugin_markets", []string{"id"}, []string{"token_sealed"}},             // internal/extmgr extension markets
+	{"agent_shares", []string{"id"}, []string{"token_sealed"}},               // internal/devices sharing
 }
 
 // SealedSetting is a settings value (jsonb) with sealed strings in it: a list of objects (List) or one object, and the
@@ -79,6 +80,13 @@ func SealedColumns() []string {
 
 // ResealOutcome is what a re-seal did with one value.
 type ResealOutcome int
+
+type SealedValue struct {
+	Ciphertext string
+	ShareID    string
+}
+
+type ResealFunc func(SealedValue) (string, ResealOutcome, error)
 
 const (
 	// ResealKept: already sealed with the key the re-seal is for; left as it is.
@@ -184,7 +192,7 @@ func hasAny(ctx context.Context, q queryRower, tables []string) (bool, error) {
 // another process changed it. A value is "" when unset: those are skipped. ErrHubTables in a database the hub shares.
 // A settings value of an unexpected shape is an error, not skipped: a re-seal that cannot see all of them must not let
 // the old key go.
-func (d *DB) ResealSecrets(ctx context.Context, fn func(sealed string) (string, ResealOutcome, error), expect string, rec *SealingKey) (ResealReport, error) {
+func (d *DB) ResealSecrets(ctx context.Context, fn ResealFunc, expect string, rec *SealingKey) (ResealReport, error) {
 	var rep ResealReport
 	tx, err := d.pool.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
@@ -276,7 +284,7 @@ func (d *DB) SealingKeySettled(ctx context.Context, wait time.Duration) (*Sealin
 	return d.SealingKey(ctx)
 }
 
-func resealTable(ctx context.Context, tx pgx.Tx, t sealedTable, fn func(string) (string, ResealOutcome, error), count func(string, ResealOutcome)) error {
+func resealTable(ctx context.Context, tx pgx.Tx, t sealedTable, fn ResealFunc, count func(string, ResealOutcome)) error {
 	cols := append(append([]string{}, t.key...), t.cols...)
 	rows, err := tx.Query(ctx, `SELECT `+strings.Join(cols, ", ")+` FROM `+t.table+` FOR UPDATE`)
 	if err != nil {
@@ -315,7 +323,14 @@ func resealTable(ctx context.Context, tx pgx.Tx, t sealedTable, fn func(string) 
 			if v == "" {
 				continue
 			}
-			nv, o, err := fn(v)
+			value := SealedValue{Ciphertext: v}
+			if t.table == "agent_shares" {
+				value.ShareID = keys[0]
+				if value.ShareID == "" {
+					return ErrResealRefused
+				}
+			}
+			nv, o, err := fn(value)
 			if err != nil {
 				return err
 			}
@@ -341,7 +356,7 @@ func resealTable(ctx context.Context, tx pgx.Tx, t sealedTable, fn func(string) 
 	return nil
 }
 
-func resealSetting(ctx context.Context, tx pgx.Tx, s SealedSetting, fn func(string) (string, ResealOutcome, error), count func(string, ResealOutcome)) error {
+func resealSetting(ctx context.Context, tx pgx.Tx, s SealedSetting, fn ResealFunc, count func(string, ResealOutcome)) error {
 	var raw []byte
 	err := tx.QueryRow(ctx, `SELECT value FROM settings WHERE key = $1 FOR UPDATE`, s.Key).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -379,7 +394,7 @@ func resealSetting(ctx context.Context, tx pgx.Tx, s SealedSetting, fn func(stri
 			if v == "" {
 				continue
 			}
-			nv, out, err := fn(v)
+			nv, out, err := fn(SealedValue{Ciphertext: v})
 			if err != nil {
 				return err
 			}
@@ -413,10 +428,14 @@ func resealSetting(ctx context.Context, tx pgx.Tx, s SealedSetting, fn func(stri
 
 // SealedValues are every sealed value of the manager's in this database ("" ones aside), read without locking anything:
 // a running manager's check whether any still needs sealing again (keyrotate.go) before it takes the rows' locks.
-func (d *DB) SealedValues(ctx context.Context) ([]string, error) {
-	var out []string
+func (d *DB) SealedValues(ctx context.Context) ([]SealedValue, error) {
+	var out []SealedValue
 	for _, t := range sealedTables {
-		rows, err := d.pool.Query(ctx, `SELECT `+strings.Join(t.cols, ", ")+` FROM `+t.table)
+		columns := strings.Join(t.cols, ", ")
+		if t.table == "agent_shares" {
+			columns += ", id"
+		}
+		rows, err := d.pool.Query(ctx, `SELECT `+columns+` FROM `+t.table)
 		if err != nil {
 			return nil, err
 		}
@@ -426,13 +445,17 @@ func (d *DB) SealedValues(ctx context.Context) ([]string, error) {
 			for i := range vals {
 				ptrs[i] = &vals[i]
 			}
+			var shareID string
+			if t.table == "agent_shares" {
+				ptrs = append(ptrs, &shareID)
+			}
 			if err := rows.Scan(ptrs...); err != nil {
 				rows.Close()
 				return nil, err
 			}
 			for _, v := range vals {
 				if v != "" {
-					out = append(out, v)
+					out = append(out, SealedValue{Ciphertext: v, ShareID: shareID})
 				}
 			}
 		}
@@ -459,7 +482,7 @@ func (d *DB) SealedValues(ctx context.Context) ([]string, error) {
 					return nil, err
 				}
 				if v != "" {
-					out = append(out, v)
+					out = append(out, SealedValue{Ciphertext: v})
 				}
 			}
 			rows.Close()

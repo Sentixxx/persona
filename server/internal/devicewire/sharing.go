@@ -3,6 +3,7 @@ package devicewire
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/buswire"
@@ -129,6 +130,7 @@ var ShareRoutes = []string{
 	"GET /api/v1/agent-shares/{share_id}",
 	"GET /api/v1/agent-shares/{share_id}/messages",
 	"PATCH /api/v1/agent-shares/{share_id}",
+	"POST /api/v1/agent-shares/{share_id}/link",
 	"DELETE /api/v1/agent-shares/{share_id}",
 	"GET /api/v1/assistant-shares/conversations/{mid}/{sid}/share-catalog",
 	"POST /api/v1/assistant-shares/conversations/{mid}/{sid}/share-preview",
@@ -138,7 +140,13 @@ var ShareRoutes = []string{
 	"GET /api/v1/assistant-shares/{share_id}",
 	"GET /api/v1/assistant-shares/{share_id}/messages",
 	"PATCH /api/v1/assistant-shares/{share_id}",
+	"POST /api/v1/assistant-shares/{share_id}/link",
 	"DELETE /api/v1/assistant-shares/{share_id}",
+}
+
+func IsShareLinkRequest(method, path string) bool {
+	return method == "POST" && strings.HasSuffix(path, "/link") &&
+		(strings.HasPrefix(path, "/api/v1/agent-shares/") || strings.HasPrefix(path, "/api/v1/assistant-shares/"))
 }
 
 const SharingCapability = "agent_sharing.v1"

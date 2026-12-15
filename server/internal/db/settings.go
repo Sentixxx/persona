@@ -171,8 +171,12 @@ func (d *DB) settingsTable() string {
 
 // Setting decodes the value stored under key into out; it reports false when the key is unset.
 func (d *DB) Setting(ctx context.Context, key string, out any) (bool, error) {
+	return readSetting(ctx, d.pool, d.settingsTable(), key, out)
+}
+
+func readSetting(ctx context.Context, query queryRower, table, key string, out any) (bool, error) {
 	var raw []byte
-	err := d.pool.QueryRow(ctx, `SELECT value FROM `+d.settingsTable()+` WHERE key = $1`, key).Scan(&raw)
+	err := query.QueryRow(ctx, `SELECT value FROM `+table+` WHERE key = $1`, key).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

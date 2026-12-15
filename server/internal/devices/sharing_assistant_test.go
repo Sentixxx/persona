@@ -47,13 +47,13 @@ func (r *assistantShareResponseRecorder) SetAssistantShareAuthority(a devicewire
 	r.assistantAuth = &a
 }
 
-func openAssistantShareTestDB(t *testing.T) *db.DB {
+func openAssistantShareTestDB(t *testing.T, opts ...db.OpenOption) *db.DB {
 	t.Helper()
 	dsn := os.Getenv(dbtest.Env)
 	if dsn == "" {
 		t.Skip("test database is required")
 	}
-	store, err := db.Open(context.Background(), dsn, db.AllSets)
+	store, err := db.Open(context.Background(), dsn, db.AllSets, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,6 +409,31 @@ func TestAssistantShareGuestAndMeetingSourcesRefused(t *testing.T) {
 			t.Fatalf("accepted private segment %s: %v", session, err)
 		}
 	}
+}
+
+func TestAssistantSharePublicSourceSingleConnection(t *testing.T) {
+	store := openAssistantShareTestDB(t, db.WithMaxConns(1), db.WithDefaultAcquireWait(time.Second))
+	devices, caller, auth, _ := setupAssistantShareDevices(t, store, "hub-public", "assistant", "20000000-0000-4000-8000-000000000011")
+	row := db.ShareRow{Issuer: caller.Issuer, Subject: caller.OwnerSubject, Machine: "public-box", Session: "single-connection"}
+	snapshot := sealedShare{AssistantAuthority: &auth}
+	check := func(want bool) {
+		t.Helper()
+		var allowed bool
+		if err := store.ShareTransaction(t.Context(), func(tx *db.ShareTx) error {
+			allowed = devices.publicAssistantSource(t.Context(), tx, row, snapshot)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if allowed != want {
+			t.Fatalf("public source allowed = %v, want %v", allowed, want)
+		}
+	}
+	check(true)
+	if err := store.PutSetting(t.Context(), "node_model."+row.Machine+"."+row.Session, map[string]string{"guest_room_id": "private"}); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
 }
 
 func TestAssistantShareHealthSpaceRefused(t *testing.T) {

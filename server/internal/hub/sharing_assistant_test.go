@@ -20,6 +20,48 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
+type unboundShareLinkStore struct {
+	*db.DB
+	subject string
+}
+
+func (store *unboundShareLinkStore) AdmitOwner(_ context.Context, issuer, _ string) (db.OwnerBinding, func(), error) {
+	return db.OwnerBinding{Issuer: issuer, CredentialID: "phone", Subject: &store.subject, Revision: 1}, func() {}, nil
+}
+
+func (store *unboundShareLinkStore) ManagerOwnerBindingByID(context.Context, string, string) (*db.ManagerOwnerBinding, error) {
+	return nil, nil
+}
+
+func (store *unboundShareLinkStore) ManagerOwnerWasUnbound(_ context.Context, issuer, manager, subject string) (bool, error) {
+	return issuer == "issuer" && manager == devicesOwner && subject == "former-owner", nil
+}
+
+func TestHubAssistantShareLinkAfterUnbind(t *testing.T) {
+	hub := newTestHub(t)
+	hub.public.id = "issuer"
+	hub.cfg.Sharing = &SharingConfig{PublicOrigin: "https://share.example.test", Assistant: true}
+	for _, test := range []struct {
+		subject string
+		status  int
+		code    string
+	}{
+		{"other", http.StatusNotFound, "not_found"},
+		{"former-owner", http.StatusConflict, "manager_owner_unbound"},
+	} {
+		hub.store = &unboundShareLinkStore{subject: test.subject}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/assistant-shares/example/link", strings.NewReader("{}"))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer device")
+		req.Header.Set(ManagerHeader, devicesOwner)
+		rec := httptest.NewRecorder()
+		hub.forwardShareManagement(rec, req)
+		if rec.Code != test.status || !strings.Contains(rec.Body.String(), `"code":"`+test.code+`"`) {
+			t.Fatalf("link for %s = %d %s", test.subject, rec.Code, rec.Body)
+		}
+	}
+}
+
 func TestHubAssistantSharingBindingIsolationAndAdminRevoke(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -253,6 +295,7 @@ func TestHubAssistantSharingBindingIsolationAndAdminRevoke(t *testing.T) {
 		{http.MethodPost, "/api/v1/assistant-shares/conversations/box-1/conv-1/share-preview"},
 		{http.MethodPost, "/api/v1/assistant-shares"},
 		{http.MethodGet, "/api/v1/assistant-shares/sh-asst-1"},
+		{http.MethodPost, "/api/v1/assistant-shares/sh-asst-1/link"},
 		{http.MethodDelete, "/api/v1/assistant-shares/sh-asst-1"},
 	} {
 		w = deviceReq(tc.method, tc.path, tokB, `{}`)
@@ -358,6 +401,10 @@ func TestHubAssistantSharingBindingIsolationAndAdminRevoke(t *testing.T) {
 	}
 	if code := pubReq(); code != http.StatusNotFound {
 		t.Fatalf("public read after unbind: got %d, want 404", code)
+	}
+	w = deviceReq(http.MethodPost, "/api/v1/assistant-shares/sh-asst-1/link", tokB, `{}`)
+	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), `"code":"not_found"`) {
+		t.Fatalf("other owner after unbind: %d %s", w.Code, w.Body.String())
 	}
 }
 
@@ -552,6 +599,10 @@ func TestHubAssistantSharingSingleOwnerAutoBindAndUnbindRespect(t *testing.T) {
 	w = deviceReq(http.MethodPost, "/api/v1/assistant-shares/conversations/box-1/conv-1/share-preview", tokA, `{}`)
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "manager_owner_unbound") {
 		t.Fatalf("preview after explicit unbind: %d %s", w.Code, w.Body.String())
+	}
+	w = deviceReq(http.MethodPost, "/api/v1/assistant-shares/share-1/link", tokA, `{}`)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "manager_owner_unbound") {
+		t.Fatalf("issue-link after explicit unbind: %d %s", w.Code, w.Body.String())
 	}
 }
 

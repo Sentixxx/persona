@@ -3,7 +3,6 @@ package devices
 import (
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -94,11 +93,19 @@ func (d *Devices) requireAssistantAuthority(ctx context.Context) (devicewire.Ass
 	return a, nil
 }
 
-func assistantShareOwnerMatches(c devicewire.Caller, row db.ShareRow, s sealedShare) bool {
-	return c.Kind == "device" &&
-		c.Issuer != "" && c.OwnerSubject != "" &&
-		row.Issuer == c.Issuer && row.Subject == c.OwnerSubject &&
-		s.Owner.Issuer == c.Issuer && s.Owner.Subject == c.OwnerSubject
+func (d *Devices) authorizeAssistantShare(ctx context.Context, row db.ShareRow, share sealedShare) error {
+	if row.TargetKind != db.ShareTargetAssistant || share.TargetKind != db.ShareTargetAssistant ||
+		!shareOwnerMatches(devicewire.CallerOf(ctx), row, share) || share.AssistantAuthority == nil {
+		return shareMissing()
+	}
+	auth, err := d.requireAssistantAuthority(ctx)
+	if err != nil {
+		return err
+	}
+	if *share.AssistantAuthority != auth {
+		return shareMissing()
+	}
+	return nil
 }
 
 // LoadAssistantSegmentsFromDB reads active post-clear segments and owner-typed text
@@ -208,7 +215,11 @@ func (d *Devices) loadAssistantConversation(ctx context.Context, machine, sessio
 	return d.loadAssistantConversationFromDB(ctx, machine, session)
 }
 
-func (d *Devices) checkAssistantShareSources(ctx context.Context, database *db.DB, machine, session string, lc *db.LogicalConversation) (string, error) {
+type assistantShareSettings interface {
+	Setting(context.Context, string, any) (bool, error)
+}
+
+func (d *Devices) checkAssistantShareSources(ctx context.Context, database assistantShareSettings, machine, session string, lc *db.LogicalConversation) (string, error) {
 	var origins map[string]struct {
 		Origin string `json:"origin"`
 	}
@@ -1040,23 +1051,27 @@ func (d *Devices) assistantShareCreate(w http.ResponseWriter, r *http.Request) e
 			}
 			applyAssistantShareFuture(&s, *futureProj)
 		}
-		raw := make([]byte, 48)
-		copy(raw, handle)
-		if _, err := rand.Read(raw[16:]); err != nil {
+		token, err := d.mintShareToken(handle)
+		if err != nil {
 			return err
 		}
-		token := base64.RawURLEncoding.EncodeToString(raw)
+		sealedToken, err := d.sealShareToken(s.Meta.ID, token)
+		if err != nil {
+			return err
+		}
 		for i := range s.Messages {
 			s.Messages[i].Message.ID = devicewire.PublicShareMessageID(rand.Text())
 		}
 		row := db.ShareRow{
-			ID:         s.Meta.ID,
-			Issuer:     c.Issuer,
-			Subject:    c.OwnerSubject,
-			Machine:    req.Machine,
-			Session:    req.Session,
-			Hash:       shareHash([]byte(token)),
-			TargetKind: db.ShareTargetAssistant,
+			ID:          s.Meta.ID,
+			Issuer:      c.Issuer,
+			Subject:     c.OwnerSubject,
+			Machine:     req.Machine,
+			Session:     req.Session,
+			Hash:        shareHash([]byte(token)),
+			TokenSealed: sealedToken,
+			TargetKind:  db.ShareTargetAssistant,
+			Active:      true,
 		}
 		if err := saveSealed(t, row, s); err != nil {
 			return err
@@ -1064,10 +1079,15 @@ func (d *Devices) assistantShareCreate(w http.ResponseWriter, r *http.Request) e
 		if err := t.PutCreation(actor, req.RequestID, digest, s.Meta.ID); err != nil {
 			return err
 		}
-		if err := t.ConsumeAssistantPreview(req.Ack.Preview, actor); err != nil {
-			return shareFail("preview_changed")
+		if req.Ack.Preview != "" {
+			if err := t.ConsumeAssistantPreview(req.Ack.Preview, actor); err != nil {
+				return shareFail("preview_changed")
+			}
 		}
-		body = map[string]any{"share": s.Meta, "public_url": origin + "/share/" + token}
+		publicURL := origin + "/share/" + token
+		metaOut := s.Meta
+		metaOut.PublicURL = publicURL
+		body = map[string]any{"share": metaOut, "public_url": publicURL}
 		shareReportAssistant(w, authCopy)
 		return nil
 	})
@@ -1083,14 +1103,7 @@ func (d *Devices) manageAssistantShare(ctx context.Context, t *db.ShareTx, id st
 	if err != nil {
 		return row, s, err
 	}
-	if row.TargetKind != db.ShareTargetAssistant || s.TargetKind != db.ShareTargetAssistant ||
-		s.AssistantAuthority == nil || *s.AssistantAuthority != devicewire.AssistantShareAuthorityOf(ctx) {
-		return row, s, shareMissing()
-	}
-	if !assistantShareOwnerMatches(devicewire.CallerOf(ctx), row, s) {
-		return row, s, shareMissing()
-	}
-	return row, s, nil
+	return row, s, d.authorizeAssistantShare(ctx, row, s)
 }
 
 func (d *Devices) assistantShareList(w http.ResponseWriter, r *http.Request) error {
@@ -1126,7 +1139,7 @@ func (d *Devices) assistantShareList(w http.ResponseWriter, r *http.Request) err
 				s.Meta.Status = "expired"
 				s.Meta.Publication = "frozen"
 			}
-			items = append(items, s.Meta)
+			items = append(items, d.withOwnerURL(row, s.Meta, s.Authority))
 		}
 		return nil
 	})
@@ -1139,7 +1152,7 @@ func (d *Devices) assistantShareList(w http.ResponseWriter, r *http.Request) err
 func (d *Devices) assistantShareGet(w http.ResponseWriter, r *http.Request) error {
 	var body any
 	err := d.shareDB().ShareTransaction(r.Context(), func(t *db.ShareTx) error {
-		_, s, err := d.manageAssistantShare(r.Context(), t, r.PathValue("share_id"))
+		row, s, err := d.manageAssistantShare(r.Context(), t, r.PathValue("share_id"))
 		if err != nil {
 			return err
 		}
@@ -1156,7 +1169,7 @@ func (d *Devices) assistantShareGet(w http.ResponseWriter, r *http.Request) erro
 		}
 		insecure, transportWarning := d.shareTransportInfo(r)
 		body = map[string]any{
-			"share":                           s.Meta,
+			"share":                           d.withOwnerURL(row, s.Meta, s.Authority),
 			"can_widen":                       canWiden,
 			"reason":                          reason,
 			"requires_insecure_transport_ack": insecure,
@@ -1383,7 +1396,62 @@ func (d *Devices) assistantSharePatch(w http.ResponseWriter, r *http.Request) er
 		if widening {
 			shareReportAssistant(w, widenAuth)
 		}
-		body = map[string]any{"share": s.Meta}
+		body = map[string]any{"share": d.withOwnerURL(row, s.Meta, s.Authority)}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return shareEncode(w, body)
+}
+
+func (d *Devices) assistantShareIssueLink(w http.ResponseWriter, r *http.Request) error {
+	bodyErr := shareEmptyJSON(w, r)
+	var body any
+	err := d.shareDB().ShareTransaction(r.Context(), func(t *db.ShareTx) error {
+		row, s, err := d.manageAssistantShare(r.Context(), t, r.PathValue("share_id"))
+		if err != nil {
+			return err
+		}
+		if bodyErr != nil {
+			return bodyErr
+		}
+		if !row.Active || !row.Expires.After(time.Now()) || row.ID != s.Meta.ID || s.Meta.Status != "active" || !s.Meta.Expires.After(time.Now()) || !d.publicAssistantSource(r.Context(), t, row, s) {
+			return shareMissing()
+		}
+		auth := *s.AssistantAuthority
+		if existingURL := d.recoverShareURL(row, s.Meta); existingURL != "" {
+			metaOut := s.Meta
+			metaOut.PublicURL = existingURL
+			body = map[string]any{"share": metaOut, "public_url": existingURL, "preserved_previous": row.SecondaryHash != ""}
+			shareReportAssistant(w, auth)
+			return nil
+		}
+		if row.SecondaryHash != "" {
+			return shareFail("share_link_unrecoverable")
+		}
+		origin, handle := d.sharingOrigin()
+		if origin == "" || len(handle) != 16 {
+			return shareFail("public_origin_unavailable")
+		}
+		token, err := d.mintShareToken(handle)
+		if err != nil {
+			return err
+		}
+		sealedToken, err := d.sealShareToken(row.ID, token)
+		if err != nil {
+			return err
+		}
+		row.SecondaryHash = shareHash([]byte(token))
+		row.TokenSealed = sealedToken
+		if err := saveSealed(t, row, s); err != nil {
+			return err
+		}
+		publicURL := origin + "/share/" + token
+		metaOut := s.Meta
+		metaOut.PublicURL = publicURL
+		body = map[string]any{"share": metaOut, "public_url": publicURL, "preserved_previous": true}
+		shareReportAssistant(w, auth)
 		return nil
 	})
 	if err != nil {
@@ -1441,26 +1509,21 @@ func (d *Devices) verifyAssistantBinding(ctx context.Context, auth *devicewire.A
 	return err == nil && valid
 }
 
-func (d *Devices) publicAssistantSource(ctx context.Context, row db.ShareRow, s sealedShare) bool {
+func (d *Devices) publicAssistantSource(ctx context.Context, tx *db.ShareTx, row db.ShareRow, s sealedShare) bool {
 	auth := s.AssistantAuthority
 	if auth == nil || !auth.OwnerSubject.Valid() || string(auth.OwnerSubject) != row.Subject || row.Issuer == "" || string(auth.Issuer) != row.Issuer || !d.verifyAssistantBinding(ctx, auth) {
 		return false
 	}
-	database := d.shareDB()
-	deleted, err := database.ConversationDeletedID(ctx, row.Session)
-	if err != nil || deleted {
-		return false
-	}
-	logical, err := database.LogicalConversation(ctx, row.Machine, row.Session)
+	logical, err := tx.AssistantShareConversation(row.Machine, row.Session)
 	if err != nil || logical != nil && logical.Deleted {
 		return false
 	}
-	_, err = d.checkAssistantShareSources(ctx, database, row.Machine, row.Session, logical)
+	_, err = d.checkAssistantShareSources(ctx, tx, row.Machine, row.Session, logical)
 	return err == nil
 }
 
-func (d *Devices) shareReadPublicAssistant(w http.ResponseWriter, r *http.Request, t *db.ShareTx, row db.ShareRow, s sealedShare) (any, error) {
-	if !d.publicAssistantSource(r.Context(), row, s) {
+func (d *Devices) shareReadPublicAssistant(w http.ResponseWriter, r *http.Request, t *db.ShareTx, row db.ShareRow, s sealedShare, tokenHash string) (any, error) {
+	if !d.publicAssistantSource(r.Context(), t, row, s) {
 		return nil, shareMissing()
 	}
 	auth := *s.AssistantAuthority
@@ -1469,7 +1532,7 @@ func (d *Devices) shareReadPublicAssistant(w http.ResponseWriter, r *http.Reques
 	if r.URL.Query().Get("meta") == "1" {
 		return publicShareMetaResponse{Title: title}, nil
 	}
-	page, next, err := sharePage(t, r, "public:"+row.Hash, s.Meta.ID, shareVersion(s), sharePublic(s.Messages, false, "public:"+s.Meta.ID))
+	page, next, err := sharePage(t, r, "public:"+tokenHash, s.Meta.ID, shareVersion(s), sharePublic(s.Messages, false, "public:"+s.Meta.ID))
 	if err != nil {
 		return nil, err
 	}

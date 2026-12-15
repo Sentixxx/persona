@@ -38,6 +38,21 @@ func (t *ShareTx) AssistantShareAvailable(machine, session string) error {
 	return err
 }
 
+func (t *ShareTx) Setting(ctx context.Context, key string, out any) (bool, error) {
+	return readSetting(ctx, t.tx, "settings", key, out)
+}
+
+func (t *ShareTx) AssistantShareConversation(machine, session string) (*LogicalConversation, error) {
+	deleted, err := conversationDeletedID(t.ctx, t.tx, session)
+	if err != nil {
+		return nil, err
+	}
+	if deleted {
+		return nil, ErrConversationDeleted
+	}
+	return readLogicalConversation(t.ctx, t.tx, machine, session)
+}
+
 func (t *ShareTx) ConsumeAssistantPreview(id, actor string) error {
 	tag, err := t.tx.Exec(t.ctx, `DELETE FROM agent_share_objects WHERE id=$1 AND kind='preview'
 		AND actor=$2 AND expires_at>statement_timestamp()`, id, actor)
@@ -306,7 +321,7 @@ func revokeConversationSharesTx(ctx context.Context, tx pgx.Tx, machine, session
 		}
 		if _, err := tx.Exec(ctx,
 			`WITH revoked AS (
-			 UPDATE agent_shares SET active = false, live = false, header = $2, body = $3 WHERE id = $1
+			 UPDATE agent_shares SET active = false, live = false, token_sealed = '', header = $2, body = $3 WHERE id = $1
 			 RETURNING *)
 			 INSERT INTO share_revocation_audit (issuer, share_id, target_kind, owner_subject, revision, administrator, reason)
 			 SELECT issuer, id, target_kind, subject, (body #>> '{Meta,revision}')::bigint, 'system', 'conversation_deleted'

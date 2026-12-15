@@ -182,6 +182,9 @@ func isAssistantShareRoute(r *http.Request) bool {
 		strings.HasPrefix(r.URL.Path, "/api/v1/assistant-shares/")
 }
 func (h *Hub) shareTransportError(w http.ResponseWriter, r *http.Request, status int, code string) {
+	if devicewire.IsShareLinkRequest(r.Method, r.URL.Path) && (code == "owner_enrollment_required" || code == "manager_unsupported") {
+		status, code = http.StatusNotFound, "not_found"
+	}
 	shareHeaders(w)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -326,6 +329,15 @@ func (h *Hub) forwardShareManagement(w http.ResponseWriter, r *http.Request) {
 		mgrBinding, err := ms.ManagerOwnerBindingByID(ctx, h.hubID(), id)
 		if err != nil {
 			h.shareTransportError(w, r, 503, "authority_unavailable")
+			return
+		}
+		if mgrBinding == nil && devicewire.IsShareLinkRequest(r.Method, r.URL.Path) {
+			previousOwner, err := ms.ManagerOwnerWasUnbound(ctx, h.hubID(), id, c.OwnerSubject)
+			if err != nil || !previousOwner {
+				h.shareTransportError(w, r, http.StatusNotFound, "not_found")
+				return
+			}
+			h.shareTransportError(w, r, http.StatusConflict, "manager_owner_unbound")
 			return
 		}
 		if mgrBinding == nil {
@@ -524,7 +536,7 @@ func (h *Hub) shareRelay(w http.ResponseWriter, r *http.Request, id string, c de
 			Code string `json:"code"`
 		}
 		_ = json.Unmarshal(res.Body, &e)
-		allowed := map[string]bool{"share_changed": true, "revision_conflict": true, "creation_already_committed": true, "idempotency_conflict": true, "owner_enrollment_required": true, "ownership_unbound": true, "manager_owner_unbound": true, "empty_after_filter": true, "conversation_cleared": true, "conversation_archived": true, "snapshot_changed": true, "preview_required": true, "preview_changed": true, "public_origin_unavailable": true, "insecure_transport_ack_required": true, "invalid_request": true, "invalid_selection": true, "invalid_expiry": true, "source_limit": true, "source_incomplete": true, "source_unsupported": true, "source_changed": true, "member_hub": true, "share_limit": true, "not_found": true, "authority_unavailable": true, "inspection_changed": true, "ownership_conflict": true, proto.CodeNodeOutdated: true, devicewire.CodeMachineOffline: true, "mesh_machine_unsupported": true, "manager_unsupported": true}
+		allowed := map[string]bool{"share_link_unrecoverable": true, "share_changed": true, "revision_conflict": true, "creation_already_committed": true, "idempotency_conflict": true, "owner_enrollment_required": true, "ownership_unbound": true, "manager_owner_unbound": true, "empty_after_filter": true, "conversation_cleared": true, "conversation_archived": true, "snapshot_changed": true, "preview_required": true, "preview_changed": true, "public_origin_unavailable": true, "insecure_transport_ack_required": true, "invalid_request": true, "invalid_selection": true, "invalid_expiry": true, "source_limit": true, "source_incomplete": true, "source_unsupported": true, "source_changed": true, "member_hub": true, "share_limit": true, "not_found": true, "authority_unavailable": true, "inspection_changed": true, "ownership_conflict": true, proto.CodeNodeOutdated: true, devicewire.CodeMachineOffline: true, "mesh_machine_unsupported": true, "manager_unsupported": true}
 		if !allowed[e.Code] {
 			e.Code = "authority_unavailable"
 		}

@@ -426,6 +426,15 @@ func (d *DB) UnbindManagerOwner(ctx context.Context, issuer, managerID, administ
 	return prior, err
 }
 
+func (d *DB) ManagerOwnerWasUnbound(ctx context.Context, issuer, managerID, subject string) (bool, error) {
+	var unbound bool
+	err := d.pool.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM manager_owner_binding_audit
+		WHERE issuer=$1 AND manager_id=$2 AND subject::text=$3 AND action=$4
+	)`, issuer, managerID, subject, ManagerBindingActionUnbound).Scan(&unbound)
+	return unbound, err
+}
+
 // ManagerOwnerBindingAudits returns audit entries for one manager ordered newest first.
 func (d *DB) ManagerOwnerBindingAudits(ctx context.Context, issuer, managerID string) ([]ManagerOwnerBindingAudit, error) {
 	rows, err := d.pool.Query(ctx,
