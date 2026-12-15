@@ -362,9 +362,10 @@ func (h *Hub) busShareBindTurn(ctx context.Context, c *busConn, p assistantwire.
 		return zero, nil
 	}
 	return assistantwire.ShareBindTurnResult{
-		Bound:  true,
-		Token:  rawTok,
-		Caller: entry.caller,
+		Bound:            true,
+		Token:            rawTok,
+		Caller:           entry.caller,
+		ReceiptAuthority: h.assistantReceiptAuthority(ctx, c.ident.ID, entry.caller),
 	}, nil
 }
 

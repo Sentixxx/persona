@@ -35,6 +35,20 @@ func (h *Hub) managerShareHandleStore() managerShareHandleStore {
 }
 func (h *Hub) managerOwnerStore() managerOwnerStore { s, _ := h.store.(managerOwnerStore); return s }
 
+func (h *Hub) assistantReceiptAuthority(ctx context.Context, manager string, caller devicewire.Caller) *devicewire.AssistantShareAuthority {
+	store, ok := h.store.(interface {
+		AssistantReceiptAuthority(context.Context, string, devicewire.Caller) (*devicewire.AssistantShareAuthority, error)
+	})
+	if !ok || h.isMember() || h.sharingOrigin() == "" || !h.cfg.Sharing.Assistant || caller.Issuer != h.hubID() {
+		return nil
+	}
+	auth, err := store.AssistantReceiptAuthority(ctx, manager, caller)
+	if err != nil {
+		return nil
+	}
+	return auth
+}
+
 func (h *Hub) verifyAssistantBinding(ctx context.Context, conn *busConn, auth devicewire.AssistantShareAuthority) (bool, error) {
 	store := h.managerOwnerStore()
 	if store == nil || h.isMember() || h.sharingOrigin() == "" || !h.cfg.Sharing.Assistant ||

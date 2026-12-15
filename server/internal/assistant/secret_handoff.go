@@ -393,10 +393,11 @@ func (s *Service) verifiedShareTurn(ctx context.Context, machine, session string
 	return sharedelegation.VerifyTurn(ctx, shareTurnHost{s}, machine, session)
 }
 
-func (s *Service) bindConversationShareTurn(ctx context.Context, machine, session string) {
+func (s *Service) bindConversationShareTurn(ctx context.Context, machine, session string) assistantwire.ShareBindTurnResult {
 	if b, ok := s.hub.(sharedelegation.TurnBinder); ok {
-		sharedelegation.BindConversationTurn(ctx, b, &s.humanSent.share, machine, session, firstReplySendID)
+		return sharedelegation.BindConversationTurn(ctx, b, &s.humanSent.share, machine, session, firstReplySendID)
 	}
+	return assistantwire.ShareBindTurnResult{}
 }
 
 func (s *Service) recordTaskPlanShareOrigin(ctx context.Context, planID, issuer, subject string) {

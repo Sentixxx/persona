@@ -16,6 +16,8 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -28,6 +30,54 @@ import (
 // show up in the tool's answer, the cards, what the hub was told or the logs; references must not show up on the card.
 
 const handoffValue = "ghp-HANDOFF-VALUE-0123456789"
+
+type assistantReceiptTestStore struct {
+	memStore
+	receipts []db.AssistantShareReceipt
+}
+
+func (store *assistantReceiptTestStore) PutAssistantShareReceipt(_ context.Context, receipt db.AssistantShareReceipt) error {
+	store.receipts = append(store.receipts, receipt)
+	return nil
+}
+
+func TestAssistantShareOnlyVouchedDirectSendRecordsReceipt(t *testing.T) {
+	store := &assistantReceiptTestStore{}
+	service := newServiceOn(t, newFakeHub().withMachine(), store)
+	caller := devicewire.Caller{Kind: "device", Issuer: "hub", OwnerSubject: "owner", BindingRevision: 1, CredentialID: "device", AdmissionID: "admitted"}
+	auth := devicewire.AssistantShareAuthority{Issuer: "hub", Manager: "assistant", OwnerSubject: "owner", BindingRevision: 2}
+	for _, kind := range []string{"unenrolled", "legacy", "bot", "extension", "other", "share", "intent", "old-hub", "missing-token", "owner"} {
+		device := caller
+		params := SendParams{MachineID: "server", SessionID: "conversation", Human: true, ShareTurnToken: "turn", Caller: &device, ReceiptAuthority: &auth,
+			Params: map[string]any{"client_msg_id": kind, "text": "A direct question"}}
+		switch kind {
+		case "unenrolled":
+			params.Caller = nil
+		case "legacy":
+			params.ReplyInput = true
+		case "bot", "extension":
+			device.Kind = kind
+		case "other":
+			device.OwnerSubject = "other"
+		case "share", "intent":
+			params.Params["via"] = kind
+		case "old-hub":
+			params.ReceiptAuthority = nil
+		case "missing-token":
+			params.ShareTurnToken = ""
+		}
+		if _, err := service.SendParams(t.Context(), params); err != nil {
+			t.Fatalf("send %s: %v", kind, err)
+		}
+		if kind != "owner" && len(store.receipts) != 0 {
+			t.Fatalf("%s wrote an owner receipt", kind)
+		}
+	}
+	if len(store.receipts) != 1 || store.receipts[0].ClientMsgID != "owner" || store.receipts[0].OwnerTypedText != "A direct question" ||
+		store.receipts[0].ContentDigest != store.receipts[0].OwnerDigest(auth) {
+		t.Fatalf("missing direct owner receipt: %+v", store.receipts)
+	}
+}
 
 // handoffSecretsFake is the provider extensions: references of op:// resolve to marked values.
 type handoffSecretsFake struct {

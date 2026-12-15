@@ -2,12 +2,15 @@ package db
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -54,6 +57,15 @@ type AssistantShareReceipt struct {
 	OwnerTypedText string
 	ContentDigest  string
 	CreatedAt      time.Time
+}
+
+func (r AssistantShareReceipt) OwnerDigest(auth devicewire.AssistantShareAuthority) string {
+	if auth.Issuer == "" || auth.Manager == "" || auth.OwnerSubject == "" || auth.BindingRevision < 1 {
+		return ""
+	}
+	data, _ := json.Marshal([]any{"assistant-owner-v1", auth, r.MachineID, r.SessionID, r.ClientMsgID, r.OwnerTypedText})
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
 
 // ShareRevocationAudit records one append-only administrator revocation event for

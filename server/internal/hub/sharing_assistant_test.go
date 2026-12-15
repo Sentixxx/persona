@@ -213,6 +213,29 @@ func TestHubAssistantSharingBindingIsolationAndAdminRevoke(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("bind manager: %d %s", w.Code, w.Body.String())
 	}
+	vouched := devicewire.Caller{Kind: "device", Issuer: issuer, OwnerSubject: subA.Subject, CredentialID: credA, BindingRevision: 1, AdmissionID: "admitted"}
+	if auth := h.assistantReceiptAuthority(ctx, devicesOwner, vouched); auth == nil || string(auth.OwnerSubject) != subA.Subject || auth.BindingRevision != 1 {
+		t.Fatalf("missing receipt authority for bound owner: %+v", auth)
+	}
+	for _, change := range []func(*devicewire.Caller){
+		func(row *devicewire.Caller) { row.CredentialID = credB; row.OwnerSubject = subB.Subject },
+		func(row *devicewire.Caller) { row.CredentialID = credB },
+		func(row *devicewire.Caller) { row.CredentialID = "unenrolled" },
+		func(row *devicewire.Caller) { row.Kind = "extension" },
+		func(row *devicewire.Caller) { row.BindingRevision++ },
+		func(row *devicewire.Caller) { row.Issuer = "other" },
+	} {
+		invalid := vouched
+		change(&invalid)
+		if auth := h.assistantReceiptAuthority(ctx, devicesOwner, invalid); auth != nil {
+			t.Fatalf("foreign receipt accepted: %+v", invalid)
+		}
+	}
+	h.cfg.Sharing.Assistant = false
+	if auth := h.assistantReceiptAuthority(ctx, devicesOwner, vouched); auth != nil {
+		t.Fatal("disabled assistant sharing vouched for a receipt")
+	}
+	h.cfg.Sharing.Assistant = true
 
 	// 3. Owner A succeeds; Owner B gets 404 (zero existence leak, manager never called for B).
 	w = deviceReq(http.MethodGet, "/api/v1/assistant-shares/conversations/box-1/conv-1/share-catalog", tokA, "")

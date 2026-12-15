@@ -66,9 +66,16 @@ func TestProjectNoTypeBasedRefusalAndEmptyAfterFilter(t *testing.T) {
 			}
 			input := assistantshare.NewConversationInput("m1", "conv-"+origin).
 				WithOrigin(origin).
+				WithReceipts(map[string]string{"c1": "Summarize the plan."}).
 				WithLogicalState(1, 0, false, false, true).
 				WithSegments(baseSegment(items...))
 			res := assistantshare.Project(input, nil)
+			if origin == "guest" || origin == "meeting" {
+				if res.Complete() || res.Reason() != assistantshare.ReasonSourceUnsupported || len(res.Messages()) != 0 {
+					t.Fatalf("private origin %q returned %+v", origin, res.Messages())
+				}
+				return
+			}
 			if !res.Complete() || res.EmptyAfterFilter() {
 				t.Fatalf("origin %q failed: complete=%v empty=%v reason=%q", origin, res.Complete(), res.EmptyAfterFilter(), res.Reason())
 			}
@@ -189,6 +196,7 @@ func TestProjectDropsEveryPrivateCategoryStructurally(t *testing.T) {
 	res := assistantshare.Project(
 		assistantshare.NewConversationInput("m1", "conv-mixed").
 			WithOrigin("user").
+			WithReceipts(map[string]string{"m-owner-1": "Please draft a generic welcome note.", "m-owner-2": "Thanks, keep it short."}).
 			WithLogicalState(1, 0, false, false, true).
 			WithSegments(baseSegment(items...)),
 		nil,
@@ -250,13 +258,13 @@ func TestProjectStandaloneScheduledTaskOption1A(t *testing.T) {
 					)),
 				nil,
 			)
-			if !res.Complete() || res.EmptyAfterFilter() {
+			if !res.Complete() || !res.EmptyAfterFilter() {
 				t.Fatalf("scheduled task failed: complete=%v empty=%v reason=%q", res.Complete(), res.EmptyAfterFilter(), res.Reason())
 			}
 			if !res.AutomatedSummaryWarning() {
 				t.Fatal("expected AutomatedSummaryWarning=true for standalone scheduled-task conversation")
 			}
-			if len(res.Messages()) != 1 || res.Messages()[0].Message.Role != devicewire.PublicShareRoleAssistant || res.Messages()[0].Message.Text != "Morning summary: 3 meetings today." {
+			if len(res.Messages()) != 0 || res.OmissionCounts()[assistantshare.OmissionUnattendedTurn] == 0 {
 				t.Fatalf("unexpected scheduled-task messages: %+v", res.Messages())
 			}
 		})
@@ -268,11 +276,12 @@ func TestProjectFailClosedOnTruncatedUnclosedLaggingUnfinished(t *testing.T) {
 		res := assistantshare.Project(
 			assistantshare.NewConversationInput("m1", "conv-trunc").
 				WithOrigin("user").
+				WithReceipts(map[string]string{"second": "Short safe prompt"}).
 				WithLogicalState(1, 0, false, false, true).
 				WithSegments(baseSegment(
 					ledgerItem("u1", 1, 0, false, proto.Item{Role: "user", Kind: proto.KindText, Text: "Clipped long prompt...", FullSize: 90000}),
 					ledgerItem("a1", 2, 0, true, proto.Item{Role: "assistant", Kind: proto.KindText, Text: "Reply to clipped prompt"}),
-					ledgerItem("u2", 3, 0, true, proto.Item{Role: "user", Kind: proto.KindText, Text: "Short safe prompt"}),
+					ledgerItem("u2", 3, 0, true, proto.Item{Role: "user", Kind: proto.KindText, ClientMsgID: "second", Text: "Short safe prompt"}),
 					ledgerItem("a2", 4, 0, false, proto.Item{Role: "assistant", Kind: proto.KindText, Text: "Clipped reply...", FullSize: 80000}),
 				)),
 			nil,
@@ -289,11 +298,12 @@ func TestProjectFailClosedOnTruncatedUnclosedLaggingUnfinished(t *testing.T) {
 		res := assistantshare.Project(
 			assistantshare.NewConversationInput("m1", "conv-unclosed").
 				WithOrigin("user").
+				WithReceipts(map[string]string{"second": "Safe question"}).
 				WithLogicalState(1, 0, false, false, true).
 				WithSegments(baseSegment(
 					ledgerItem("u1", 1, 0, true, proto.Item{Role: "user", Kind: proto.KindText, Text: "<persona-context kind=\"forward\">unclosed private mail\nhello"}),
 					ledgerItem("a1", 2, 0, true, proto.Item{Role: "assistant", Kind: proto.KindText, Text: "Reply to unclosed"}),
-					ledgerItem("u2", 3, 0, true, proto.Item{Role: "user", Kind: proto.KindText, Text: "Safe question"}),
+					ledgerItem("u2", 3, 0, true, proto.Item{Role: "user", Kind: proto.KindText, ClientMsgID: "second", Text: "Safe question"}),
 					ledgerItem("a2", 4, 0, true, proto.Item{Role: "assistant", Kind: proto.KindText, Text: "Intro\n```persona-view\n{\"fallback\":\"partial\"}"}),
 				)),
 			nil,
@@ -326,11 +336,12 @@ func TestProjectFailClosedOnTruncatedUnclosedLaggingUnfinished(t *testing.T) {
 		res := assistantshare.Project(
 			assistantshare.NewConversationInput("m1", "conv-working").
 				WithOrigin("user").
+				WithReceipts(map[string]string{assistantshare.FirstTurnReceiptKey: "Done Q", "second": "Streaming Q"}).
 				WithLogicalState(1, 0, false, false, false).
 				WithSegments(baseSegment(
 					ledgerItem("u1", 1, 0, true, proto.Item{Role: "user", Kind: proto.KindText, Text: "Done Q"}),
 					ledgerItem("a1", 2, 0, true, proto.Item{Role: "assistant", Kind: proto.KindText, Text: "Done A"}),
-					ledgerItem("u2", 3, 0, true, proto.Item{Role: "user", Kind: proto.KindText, Text: "Streaming Q"}),
+					ledgerItem("u2", 3, 0, true, proto.Item{Role: "user", Kind: proto.KindText, ClientMsgID: "second", Text: "Streaming Q"}),
 					ledgerItem("a2", 4, 0, true, proto.Item{Role: "assistant", Kind: proto.KindText, Text: "Half streamed..."}),
 				)),
 			nil,
@@ -342,6 +353,55 @@ func TestProjectFailClosedOnTruncatedUnclosedLaggingUnfinished(t *testing.T) {
 			t.Fatalf("expected unfinished_turn omission, got %+v", res.OmissionCounts())
 		}
 	})
+}
+
+func TestProjectRequiresReceiptAndKeepsOnlyItsReply(t *testing.T) {
+	owner := ledgerItem("u1", 1, 0, true, proto.Item{Role: "user", Kind: proto.KindText, ClientMsgID: "verified", Text: "Wrapped question"})
+	reply := ledgerItem("a1", 2, 0, true, proto.Item{Role: "assistant", Kind: proto.KindText, Text: "Owner answer"})
+	input := assistantshare.NewConversationInput("m1", "conv").
+		WithOrigin("user").WithLogicalState(1, 0, false, false, true).
+		WithReceipts(map[string]string{"verified": "Owner question"})
+	start := assistantshare.Project(input.WithSegments(segmentWith(1, "seg-1", "m1", "phys-1", "hist-1", 0, 2, nil, true, owner, reply)), nil)
+	previous := start.Frontier()
+	for _, id := range []string{"", "unknown", "verified", assistantshare.FirstTurnReceiptKey} {
+		result := assistantshare.Project(input.WithSegments(baseSegment(owner, reply,
+			ledgerItem("verified", 3, 0, true, proto.Item{Role: "user", Kind: proto.KindText, ClientMsgID: id, Text: "Someone else's message"}),
+			ledgerItem("a2", 4, 0, true, proto.Item{Role: "assistant", Kind: proto.KindText, Text: "Private answer"}),
+		)), &previous)
+		if !result.Complete() || len(result.Messages()) != 2 || result.Messages()[0].Message.Text != "Owner question" || result.Messages()[1].Message.Text != "Owner answer" {
+			t.Fatalf("unverified follow-up %q changed projection: %s %+v", id, result.Reason(), result.Messages())
+		}
+	}
+	for _, extra := range []proto.Item{
+		{Role: "assistant", Kind: proto.KindText, Text: "Background summary"},
+		{Role: "assistant", Kind: proto.KindText, Text: "Patrol", Source: &proto.MessageSource{Kind: proto.SourcePatrol}},
+		{Role: "assistant", Kind: proto.KindText, Text: "Automated", Injected: &proto.Injected{Kind: proto.InjectedSystem}},
+		{Role: "assistant", Kind: proto.KindText, Text: "Wake", Wake: true},
+		{Role: "assistant", Kind: proto.KindText, Text: "Another turn", ClientMsgID: "other"},
+		{Role: "assistant", Kind: "turn_duration"},
+		{Role: "user", Kind: proto.KindToolResult, Wake: true},
+		{Role: "system", Kind: proto.KindNotice, Text: "Background task"},
+	} {
+		row := ledgerItem("background", 3, 0, true, extra)
+		result := assistantshare.Project(input.WithSegments(baseSegment(owner, reply, row)), &previous)
+		if !result.Complete() || len(result.Messages()) != 2 || result.Messages()[1].Message.Text != "Owner answer" {
+			t.Fatalf("later text replaced the reply: %+v", result.Messages())
+		}
+		if extra.Text != "Background summary" {
+			result = assistantshare.Project(input.WithSegments(baseSegment(owner, row,
+				ledgerItem("unbound", 4, 0, true, proto.Item{Role: "assistant", Kind: proto.KindText, Text: "Private report"}),
+			)), nil)
+			if !result.Complete() || len(result.Messages()) != 1 || result.Messages()[0].Message.Text != "Owner question" {
+				t.Fatalf("background text was linked to an owner turn: %+v", result.Messages())
+			}
+		}
+	}
+	for _, receipts := range []map[string]string{nil, {"u1": "Wrong key"}, {assistantshare.FirstTurnReceiptKey: "Wrong first message"}} {
+		result := assistantshare.Project(input.WithReceipts(receipts).WithSegments(baseSegment(owner, reply)), nil)
+		if !result.Complete() || !result.EmptyAfterFilter() || len(result.Messages()) != 0 {
+			t.Fatalf("unverified initial turn: %+v", result.Messages())
+		}
+	}
 }
 
 func TestProjectPrefersOwnerTypedReceipt(t *testing.T) {
@@ -366,13 +426,152 @@ func TestProjectPrefersOwnerTypedReceipt(t *testing.T) {
 	}
 }
 
+func TestProjectFirstTurnReceiptAndTruncatedContext(t *testing.T) {
+	// First turn launched without a client_msg_id whose wrapped ledger row exceeded 64 KB
+	// (complete=false) must still publish the recorded owner-typed text and disclose hidden context.
+	res := assistantshare.Project(
+		assistantshare.NewConversationInput("m1", "conv-first-receipt").
+			WithOrigin("user").
+			WithLogicalState(1, 0, false, false, true).
+			WithReceipts(map[string]string{"__first_turn__": "Plan our Q2 release"}).
+			WithSegments(baseSegment(
+				ledgerItem("u1", 1, 0, false, proto.Item{
+					Role:     "user",
+					Kind:     proto.KindText,
+					FullSize: 90000,
+					Text:     "<persona-context kind=\"workspace\">huge workspace snapshot truncated...",
+				}),
+				ledgerItem("a1", 2, 0, true, proto.Item{Role: "assistant", Kind: proto.KindText, Text: "Here is the Q2 plan."}),
+			)),
+		nil,
+	)
+	if !res.Complete() || len(res.Messages()) != 2 || res.Messages()[0].Message.Text != "Plan our Q2 release" {
+		t.Fatalf("first-turn receipt fallback failed: complete=%v msgs=%+v omissions=%+v", res.Complete(), res.Messages(), res.OmissionCounts())
+	}
+	if res.OmissionCounts()[assistantshare.OmissionContextSnapshot] == 0 {
+		t.Fatalf("expected context_snapshot omission recorded for truncated wrapped ledger item: %+v", res.OmissionCounts())
+	}
+}
+
+func TestProjectFirstTurnReceiptDoesNotBypassPrivateTurnsOrClearFloor(t *testing.T) {
+	t.Run("private_first_turns_are_dropped", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			item     assistantshare.LedgerItem
+			omission string
+		}{
+			{
+				name: "unattended_injected",
+				item: ledgerItem("u-inbox", 1, 0, true, proto.Item{
+					Role:     "user",
+					Kind:     proto.KindText,
+					Injected: &proto.Injected{Kind: proto.InjectedSystem, State: "inbox", Title: "Private mail"},
+					Text:     "Private email from Alice",
+				}),
+				omission: assistantshare.OmissionUnattendedTurn,
+			},
+			{
+				name: "relayed",
+				item: ledgerItem("u-relay", 1, 0, true, proto.Item{
+					Role: "user",
+					Kind: proto.KindText,
+					From: "other-session",
+					Text: "Private relayed ask",
+				}),
+				omission: assistantshare.OmissionRelayedTurn,
+			},
+			{
+				name: "approval_card",
+				item: ledgerItem("u-appr", 1, 0, true, proto.Item{
+					Role: "user",
+					Kind: proto.KindText,
+					Text: "<persona-approval-result decision=\"approve\" summary=\"Send email\" />\nApproved",
+				}),
+				omission: assistantshare.OmissionCardOrApproval,
+			},
+			{
+				name: "truncated_unattended",
+				item: ledgerItem("u-trunc-sup", 1, 0, false, proto.Item{
+					Role:     "user",
+					Kind:     proto.KindText,
+					FullSize: 90000,
+					Source:   &proto.MessageSource{Kind: proto.SourceSupervision},
+					Text:     "Clipped supervision wake...",
+				}),
+				omission: assistantshare.OmissionIncompleteOrUnclosed,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				res := assistantshare.Project(
+					assistantshare.NewConversationInput("m1", "conv-first-private-"+tc.name).
+						WithOrigin("user").
+						WithLogicalState(1, 0, false, false, true).
+						WithReceipts(map[string]string{assistantshare.FirstTurnReceiptKey: "Owner first prompt"}).
+						WithSegments(baseSegment(
+							tc.item,
+							ledgerItem("tu1", 2, 0, true, proto.Item{
+								Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "t1", ToolName: "mail_read", ToolInput: json.RawMessage(`{}`),
+							}),
+							ledgerItem("tr1", 3, 0, true, proto.Item{
+								Role: "user", Kind: proto.KindToolResult, ToolUseID: "t1", Text: "Private secret result",
+							}),
+							ledgerItem("a1", 4, 0, true, proto.Item{
+								Role: "assistant", Kind: proto.KindText, Text: "Private reply to non-owner turn",
+							}),
+						)),
+					nil,
+				)
+				if !res.Complete() || !res.EmptyAfterFilter() || len(res.Messages()) != 0 {
+					t.Fatalf("%s leaked messages: complete=%v empty=%v msgs=%+v", tc.name, res.Complete(), res.EmptyAfterFilter(), res.Messages())
+				}
+				if res.OmissionCounts()[tc.omission] == 0 {
+					t.Fatalf("%s expected omission %q, got %+v", tc.name, tc.omission, res.OmissionCounts())
+				}
+			})
+		}
+	})
+
+	t.Run("post_clear_does_not_reuse_pre_clear_first_turn_receipt", func(t *testing.T) {
+		seg2 := segmentWith(2, "seg-2", "m1", "phys-2", "hist-2", 10, 4, nil, true,
+			ledgerItem("u2", 1, 0, true, proto.Item{
+				Role:        "user",
+				Kind:        proto.KindText,
+				ClientMsgID: "after",
+				Text:        "Post-clear public question",
+			}),
+			ledgerItem("a2", 2, 0, true, proto.Item{
+				Role: "assistant",
+				Kind: proto.KindText,
+				Text: "Post-clear public answer",
+			}),
+		)
+		res := assistantshare.Project(
+			assistantshare.NewConversationInput("m1", "conv-post-clear").
+				WithOrigin("user").
+				WithLogicalState(2, 2, false, false, true).
+				WithReceipts(map[string]string{assistantshare.FirstTurnReceiptKey: "Cleared pre-clear secret prompt", "after": "Post-clear public question"}).
+				WithSegments(seg2),
+			nil,
+		)
+		if !res.Complete() || len(res.Messages()) != 2 {
+			t.Fatalf("post-clear projection failed: complete=%v reason=%q msgs=%+v", res.Complete(), res.Reason(), res.Messages())
+		}
+		if res.Messages()[0].Message.Text != "Post-clear public question" {
+			t.Fatalf("post-clear turn reused pre-clear receipt: got %q, want %q", res.Messages()[0].Message.Text, "Post-clear public question")
+		}
+	})
+}
+
 func TestFrontierCrossSegmentAndLifecyclePauses(t *testing.T) {
+	receipts := map[string]string{assistantshare.FirstTurnReceiptKey: "Turn 1", "second": "Turn 2 on the new machine"}
 	seg1Items := []assistantshare.LedgerItem{
 		ledgerItem("u1", 1, 0, true, proto.Item{Role: "user", Kind: proto.KindText, Text: "Turn 1"}),
 		ledgerItem("a1", 2, 0, true, proto.Item{Role: "assistant", Kind: proto.KindText, Text: "Answer 1"}),
 	}
 	initial := assistantshare.Project(
 		assistantshare.NewConversationInput("m1", "conv-life").
+			WithReceipts(receipts).
 			WithOrigin("user").
 			WithLogicalState(1, 0, false, false, true).
 			WithSegments(segmentWith(1, "seg-1", "m1", "phys-1", "hist-1", 0, 2, nil, true, seg1Items...)),
@@ -396,11 +595,12 @@ func TestFrontierCrossSegmentAndLifecyclePauses(t *testing.T) {
 	frozen := 2
 	seg1Frozen := segmentWith(1, "seg-1", "m1", "phys-1", "hist-1", 0, 2, &frozen, true, seg1Items...)
 	seg2 := segmentWith(2, "seg-2", "m2", "codex-phys-2", "hist-codex-1", 2, 2, nil, true,
-		ledgerItem("u2", 1, 0, true, proto.Item{Role: "user", Kind: proto.KindText, Text: "Turn 2 on Codex/m2"}),
-		ledgerItem("a2", 2, 0, true, proto.Item{Role: "assistant", Kind: proto.KindText, Text: "Answer 2 on Codex/m2"}),
+		ledgerItem("u2", 1, 0, true, proto.Item{Role: "user", Kind: proto.KindText, ClientMsgID: "second", Text: "Turn 2 on the new machine"}),
+		ledgerItem("a2", 2, 0, true, proto.Item{Role: "assistant", Kind: proto.KindText, Text: "Answer 2 on the new machine"}),
 	)
 	continued := assistantshare.Project(
 		assistantshare.NewConversationInput("m1", "conv-life").
+			WithReceipts(receipts).
 			WithOrigin("user").
 			WithLogicalState(2, 0, false, false, true).
 			WithSegments(seg1Frozen, seg2),

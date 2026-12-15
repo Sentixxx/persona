@@ -105,6 +105,7 @@ func assistantShareOwnerMatches(c devicewire.Caller, row db.ShareRow, s sealedSh
 // receipts for an assistant conversation directly from Postgres.
 func LoadAssistantSegmentsFromDB(ctx context.Context, database *db.DB, machine, session string, lc *db.LogicalConversation) ([]assistantshare.SegmentInput, map[string]string, error) {
 	receipts := map[string]string{}
+	auth := devicewire.AssistantShareAuthorityOf(ctx)
 	addReceipts := func(m, sid string) error {
 		rows, err := database.AssistantShareReceipts(ctx, m, sid)
 		if err != nil {
@@ -114,16 +115,16 @@ func LoadAssistantSegmentsFromDB(ctx context.Context, database *db.DB, machine, 
 			return shareFail("source_limit")
 		}
 		for _, r := range rows {
-			if r.ClientMsgID != "" {
-				if _, exists := receipts[r.ClientMsgID]; !exists {
-					receipts[r.ClientMsgID] = r.OwnerTypedText
-				}
+			if r.ClientMsgID == "" || r.ContentDigest == "" || r.ContentDigest != r.OwnerDigest(auth) {
+				continue
 			}
-			if r.ItemID != "" {
-				if _, exists := receipts[r.ItemID]; !exists {
-					receipts[r.ItemID] = r.OwnerTypedText
-				}
+			if r.ClientMsgID == assistantshare.FirstTurnReceiptKey && (m != machine || sid != session) {
+				continue
 			}
+			if prior, exists := receipts[r.ClientMsgID]; exists && prior != r.OwnerTypedText {
+				return shareFail("source_changed")
+			}
+			receipts[r.ClientMsgID] = r.OwnerTypedText
 		}
 		return nil
 	}
@@ -1416,6 +1417,7 @@ func (d *Devices) ingestAssistantShare(ctx context.Context, id string) error {
 	var proj assistantshare.Result
 	var projErr error
 	if d.verifyAssistantBinding(ctx, before.AssistantAuthority) {
+		ctx = devicewire.WithAssistantShareAuthority(ctx, *before.AssistantAuthority)
 		_, proj, projErr = d.projectAssistantConversation(ctx, rowMachine, rowSession, before.AssistantFrontier)
 		if projErr == nil && !d.verifyAssistantBinding(ctx, before.AssistantAuthority) {
 			projErr = shareFail("manager_owner_unbound")

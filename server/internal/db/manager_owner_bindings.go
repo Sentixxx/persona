@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Audit actions persisted in manager_owner_binding_audit.
@@ -107,6 +109,28 @@ func (d *DB) AdmitManagerOwner(ctx context.Context, binding ManagerOwnerBinding)
 		return nil, ErrOwnerAdmission
 	}
 	return release, nil
+}
+
+func (d *DB) AssistantReceiptAuthority(ctx context.Context, manager string, caller devicewire.Caller) (*devicewire.AssistantShareAuthority, error) {
+	if caller.Kind != "device" || caller.Issuer == "" || caller.OwnerSubject == "" || caller.BindingRevision < 1 ||
+		caller.CredentialID == "" || caller.AdmissionID == "" || manager == "" {
+		return nil, ErrOwnerAdmission
+	}
+	var role, kind string
+	var revision int64
+	err := d.pool.QueryRow(ctx, `SELECT t.role,t.kind,m.revision FROM device_tokens t
+		JOIN owner_bindings b ON b.credential_id=t.id AND b.retired_at IS NULL
+		JOIN manager_owner_bindings m ON m.issuer=b.issuer AND m.subject=b.subject
+		JOIN bus_identities i ON i.id=m.manager_id AND i.role='manager'
+		WHERE t.id=$1 AND t.revoked_at IS NULL AND b.issuer=$2 AND b.subject::text=$3 AND b.revision=$4 AND m.manager_id=$5`,
+		caller.CredentialID, caller.Issuer, caller.OwnerSubject, caller.BindingRevision, manager).Scan(&role, &kind, &revision)
+	if err != nil || revision < 1 || !OrdinaryOwnerCredential(role, kind) {
+		return nil, ErrOwnerAdmission
+	}
+	return &devicewire.AssistantShareAuthority{
+		Issuer: wireids.HubID(caller.Issuer), Manager: devicewire.ManagerShareID(manager),
+		OwnerSubject: devicewire.OwnerSubjectID(caller.OwnerSubject), BindingRevision: revision,
+	}, nil
 }
 
 // VerifyManagerOwnerBinding checks live that managerID is currently registered and

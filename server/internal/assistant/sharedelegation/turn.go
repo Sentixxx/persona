@@ -267,10 +267,10 @@ type TurnBinder interface {
 
 // BindConversationTurn consumes a one-time start proof from ctx via binder and
 // records the returned turn token in book under firstID.
-func BindConversationTurn(ctx context.Context, binder TurnBinder, book *Book, machine, session, firstID string) {
+func BindConversationTurn(ctx context.Context, binder TurnBinder, book *Book, machine, session, firstID string) assistantwire.ShareBindTurnResult {
 	proof := assistantwire.ShareTurnStartProofOf(ctx)
 	if proof == "" || binder == nil || book == nil || machine == "" || session == "" || firstID == "" {
-		return
+		return assistantwire.ShareBindTurnResult{}
 	}
 	bctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
@@ -282,5 +282,7 @@ func BindConversationTurn(ctx context.Context, binder TurnBinder, book *Book, ma
 	})
 	if err == nil && res.Bound && res.Token != "" && res.Caller.OwnerSubject != "" {
 		book.Set(session, firstID, NewTurnToken(res.Token, res.Caller.Issuer, res.Caller.OwnerSubject))
+		return res
 	}
+	return assistantwire.ShareBindTurnResult{}
 }

@@ -60,6 +60,10 @@ const (
 // ShareLogicalLimit bounds projected logical messages per assistant share.
 const ShareLogicalLimit = transcript.ShareLogicalLimit
 
+// FirstTurnReceiptKey identifies the initial user turn of a newly launched assistant
+// conversation when no client_msg_id is assigned at session start.
+const FirstTurnReceiptKey = "__first_turn__"
+
 // LedgerItem is one persisted Manager conversation_items row in canonical order.
 type LedgerItem struct {
 	itemID      string
@@ -153,9 +157,7 @@ func (c ConversationInput) WithLogicalState(epoch int64, clearFloorOrdinal int, 
 	return c
 }
 func (c ConversationInput) WithReceipts(receipts map[string]string) ConversationInput {
-	if len(receipts) > 0 {
-		c.receipts = maps.Clone(receipts)
-	}
+	c.receipts = maps.Clone(receipts)
 	return c
 }
 func (c ConversationInput) WithSegments(segments ...SegmentInput) ConversationInput {
@@ -516,6 +518,26 @@ func ExtractOwnerTypedText(raw string) (string, int, int, bool) {
 	return transcript.ShareDisplayText(strings.TrimSpace(clean)), snapshots, forwards, true
 }
 
+// PrepareOwnerTypedReceipt sanitizes raw owner input at message entry before
+// workspace/context wrapping. Returns ok=false when the input has unclosed
+// structural tags or no remaining owner-typed text (for example a pure forward).
+func PrepareOwnerTypedReceipt(raw string) (clean, digest string, ok bool) {
+	item := proto.Item{Role: "user", Kind: proto.KindText, Text: raw}
+	if prompts.ItemSource(item) != nil || prompts.ParseInjected(raw) != nil || isApprovalOrCardUserItem(item, nil) || isRelayedUserItem(item, nil, nil) {
+		return "", "", false
+	}
+	clean, _, _, valid := ExtractOwnerTypedText(raw)
+	if !valid || clean == "" {
+		return "", "", false
+	}
+	projection := devicewire.ShareProjection{Messages: []devicewire.ShareProjectionMessage{{Message: devicewire.PublicShareMessage{Role: devicewire.PublicShareRoleUser, Text: clean}}}}
+	transcript.FilterShareProjection(&projection)
+	if len(projection.Messages) == 0 {
+		return "", "", false
+	}
+	return clean, sha256Hex([]byte(clean)), true
+}
+
 func isApprovalOrCardUserItem(it proto.Item, parsedInjected *proto.Injected) bool {
 	if strings.Contains(it.Text, "<persona-approval-result") || strings.Contains(it.Text, "<persona-action") {
 		return true
@@ -558,31 +580,11 @@ func isRelayedUserItem(it proto.Item, src, dsrc *proto.MessageSource) bool {
 	return false
 }
 
-func isScheduledPromptSource(it proto.Item, src, dsrc *proto.MessageSource, parsedInjected *proto.Injected) bool {
-	in := it.Injected
-	if in == nil {
-		in = parsedInjected
-	}
-	if in != nil && in.Kind == proto.InjectedFollowup {
-		return true
-	}
-	for _, s := range []*proto.MessageSource{src, dsrc} {
-		if s == nil {
-			continue
-		}
-		switch s.Kind {
-		case proto.SourceScheduledTask, proto.SourcePatrol, proto.SourceFollowup, "weekly_review":
-			return true
-		}
-	}
-	return false
-}
-
 func isUnattendedUserItem(it proto.Item, src, dsrc *proto.MessageSource, parsedInjected *proto.Injected) bool {
 	if it.Injected != nil || parsedInjected != nil {
 		return true
 	}
-	if it.Wake || it.Task != nil || it.Botmux != nil {
+	if it.Wake || it.Task != nil || it.Botmux != nil || it.NativeLoopID != "" || it.FromSession != "" || it.CodexHeartbeatQuiet {
 		return true
 	}
 	if src != nil || dsrc != nil {
@@ -607,21 +609,14 @@ type assistantCandidate struct {
 	text       string
 }
 
-const (
-	turnModeOwner      = 0
-	turnModeDropAll    = 1
-	turnModeReportOnly = 2
-)
-
 type activeTurn struct {
-	mode               int
-	dropCategory       string
-	hasUserMsg         bool
-	userIdentity       string
-	userLogicalSeq     int64
-	userTS             time.Time
-	userText           string
-	assistantReplyList []assistantCandidate
+	userIdentity   string
+	clientMsgID    string
+	userLogicalSeq int64
+	userTS         time.Time
+	userText       string
+	reply          *assistantCandidate
+	closed         bool
 }
 
 // Project converts a Manager assistant conversation ledger into sanitized public
@@ -639,7 +634,7 @@ func Project(input ConversationInput, previous *Frontier) Result {
 		return out
 	}
 
-	if strings.TrimSpace(input.space) != "" {
+	if strings.TrimSpace(input.space) != "" || input.origin == "guest" || input.origin == "meeting" || input.origin == "meeting_followup" {
 		return deny(ReasonSourceUnsupported)
 	}
 	if reason, ok := VerifyFrontier(previous, input); !ok {
@@ -738,24 +733,16 @@ func Project(input ConversationInput, previous *Frontier) Result {
 			noteOmission(OmissionUnfinishedTurn, 1)
 			return true
 		}
-		if turn.mode == turnModeDropAll {
+		if !addMessage(turn.userIdentity, turn.userLogicalSeq, turn.userTS, devicewire.PublicShareMessage{
+			Role: devicewire.PublicShareRoleUser,
+			Text: turn.userText,
+		}) {
+			return false
+		}
+		final := turn.reply
+		if final == nil {
 			return true
 		}
-		if turn.mode == turnModeOwner && turn.hasUserMsg {
-			if !addMessage(turn.userIdentity, turn.userLogicalSeq, turn.userTS, devicewire.PublicShareMessage{
-				Role: devicewire.PublicShareRoleUser,
-				Text: turn.userText,
-			}) {
-				return false
-			}
-		}
-		if len(turn.assistantReplyList) == 0 {
-			return true
-		}
-		if len(turn.assistantReplyList) > 1 {
-			noteOmission(OmissionToolOutput, len(turn.assistantReplyList)-1)
-		}
-		final := turn.assistantReplyList[len(turn.assistantReplyList)-1]
 		if !final.complete || final.fullSize > 0 {
 			noteOmission(OmissionIncompleteOrUnclosed, 1)
 			return true
@@ -782,26 +769,26 @@ func Project(input ConversationInput, previous *Frontier) Result {
 		})
 	}
 
-	receiptOf := func(it proto.Item) (string, bool) {
-		if len(input.receipts) == 0 {
+	receipts := maps.Clone(input.receipts)
+	receiptOf := func(it proto.Item, isFirstUserTurn bool) (string, bool) {
+		key := it.ClientMsgID
+		if key == FirstTurnReceiptKey {
 			return "", false
 		}
-		if it.ClientMsgID != "" {
-			if text, ok := input.receipts[it.ClientMsgID]; ok {
-				return text, true
-			}
+		if isFirstUserTurn && key == "" && input.clearFloorOrdinal == 0 && !isSpawnedOrigin && !isScheduledOrigin {
+			key = FirstTurnReceiptKey
 		}
-		if it.ID != "" {
-			if text, ok := input.receipts[it.ID]; ok {
-				return text, true
-			}
-		}
-		return "", false
+		text, ok := receipts[key]
+		delete(receipts, key)
+		return text, ok && key != "" && strings.TrimSpace(text) != ""
 	}
 
 	seenUserTurn := false
 	for _, seg := range segs {
-		for _, row := range seg.items {
+		if current != nil {
+			current.closed = true
+		}
+		for index, row := range seg.items {
 			if row.seq > seg.committedSeq {
 				continue
 			}
@@ -809,6 +796,12 @@ func Project(input ConversationInput, previous *Frontier) Result {
 			logicalSeq := int64(seg.seqOffset + row.seq)
 			itemKey := fmt.Sprintf("seg:%d:%s", seg.ordinal, row.itemID)
 
+			if current != nil && (it.Role == "system" || it.Kind == "turn_duration" || it.TurnDuration != nil ||
+				it.Compact != nil || it.Kind == proto.KindNotice || it.Kind == proto.KindRecap ||
+				it.Role == "user" && it.Kind != proto.KindToolResult && it.Kind != proto.KindText ||
+				it.From != "" || isUnattendedUserItem(it, it.Source, nil, nil)) {
+				current.closed = true
+			}
 			switch it.Kind {
 			case proto.KindNotice, proto.KindRecap:
 				noteOmission(OmissionCompactionSummary, 1)
@@ -834,108 +827,88 @@ func Project(input ConversationInput, previous *Frontier) Result {
 				isFirstUserTurn := !seenUserTurn
 				seenUserTurn = true
 
-				receiptText, hasReceipt := receiptOf(it)
+				var parsedInjected *proto.Injected
+				var delivered *proto.MessageSource
+				if !prompts.UserAuthoredContext(it.Text) {
+					parsedInjected = prompts.ParseInjected(it.Text)
+					delivered = prompts.ItemSource(proto.Item{Role: "user", Kind: proto.KindText, Text: it.Text})
+				}
+				source := prompts.ItemSource(it)
+				card := isApprovalOrCardUserItem(it, parsedInjected)
+				relayed := isRelayedUserItem(it, source, delivered)
+				unattended := isUnattendedUserItem(it, source, delivered, parsedInjected)
+				receiptText, hasReceipt := receiptOf(it, isFirstUserTurn && seg.ordinal == 1)
+				hasReceipt = hasReceipt && !card && !relayed && !unattended
 
 				if (!row.complete || it.FullSize > 0) && !hasReceipt {
 					noteOmission(OmissionIncompleteOrUnclosed, 1)
-					current = &activeTurn{mode: turnModeDropAll, dropCategory: OmissionIncompleteOrUnclosed}
 					continue
 				}
 
 				if isSpawnedOrigin && isFirstUserTurn && !hasReceipt {
 					noteOmission(OmissionDelegationBrief, 1)
-					current = &activeTurn{mode: turnModeDropAll, dropCategory: OmissionDelegationBrief}
 					continue
 				}
 
-				var parsedInjected *proto.Injected
-				if !hasReceipt && it.Injected == nil && !prompts.UserAuthoredContext(it.Text) {
-					parsedInjected = prompts.ParseInjected(it.Text)
-				}
-				var src, dsrc *proto.MessageSource
-				if !hasReceipt {
-					src = prompts.ItemSource(it)
-					if !prompts.UserAuthoredContext(it.Text) {
-						dsrc = prompts.ItemSource(proto.Item{Role: "user", Kind: proto.KindText, Text: it.Text})
-					}
-				}
-
-				if !hasReceipt && isApprovalOrCardUserItem(it, parsedInjected) {
+				if card {
 					noteOmission(OmissionCardOrApproval, 1)
-					current = &activeTurn{mode: turnModeDropAll, dropCategory: OmissionCardOrApproval}
 					continue
 				}
-				if !hasReceipt && isRelayedUserItem(it, src, dsrc) {
+				if relayed {
 					noteOmission(OmissionRelayedTurn, 1)
-					current = &activeTurn{mode: turnModeDropAll, dropCategory: OmissionRelayedTurn}
 					continue
 				}
-				if !hasReceipt && isUnattendedUserItem(it, src, dsrc, parsedInjected) {
+				if !hasReceipt {
 					noteOmission(OmissionUnattendedTurn, 1)
-					if isScheduledOrigin && isScheduledPromptSource(it, src, dsrc, parsedInjected) {
-						current = &activeTurn{mode: turnModeReportOnly}
-					} else {
-						current = &activeTurn{mode: turnModeDropAll, dropCategory: OmissionUnattendedTurn}
+					if HasUnclosedStructuralTag(it.Text) {
+						noteOmission(OmissionIncompleteOrUnclosed, 1)
 					}
 					continue
 				}
 
-				sourceText := it.Text
-				if hasReceipt {
-					sourceText = receiptText
-					if row.complete && !HasUnclosedStructuralTag(it.Text) {
-						_, rawSnaps, rawFwds, okRaw := ExtractOwnerTypedText(it.Text)
-						if okRaw {
-							noteOmission(OmissionContextSnapshot, rawSnaps)
-							noteOmission(OmissionForwardedContent, rawFwds)
-						}
-					}
+				if !row.complete || HasUnclosedStructuralTag(it.Text) {
+					noteOmission(OmissionContextSnapshot, 1)
+				} else if _, rawSnaps, rawFwds, valid := ExtractOwnerTypedText(it.Text); valid {
+					noteOmission(OmissionContextSnapshot, rawSnaps)
+					noteOmission(OmissionForwardedContent, rawFwds)
 				}
-				clean, snapCount, fwdCount, ok := ExtractOwnerTypedText(sourceText)
-				if !ok {
+				clean, snapCount, fwdCount, ok := ExtractOwnerTypedText(receiptText)
+				if !ok || clean == "" {
 					noteOmission(OmissionIncompleteOrUnclosed, 1)
-					current = &activeTurn{mode: turnModeDropAll, dropCategory: OmissionIncompleteOrUnclosed}
 					continue
 				}
 				noteOmission(OmissionContextSnapshot, snapCount)
 				noteOmission(OmissionForwardedContent, fwdCount)
 
-				if isScheduledOrigin && isFirstUserTurn && !hasReceipt && it.ClientMsgID == "" {
-					noteOmission(OmissionUnattendedTurn, 1)
-					current = &activeTurn{mode: turnModeReportOnly}
-					continue
+				current = &activeTurn{
+					userIdentity: "user:" + itemKey, userLogicalSeq: logicalSeq, clientMsgID: it.ClientMsgID,
+					userTS: itemTimestampUTC(it.TS), userText: clean,
 				}
-
-				turn := &activeTurn{mode: turnModeOwner}
-				if clean != "" {
-					turn.hasUserMsg = true
-					turn.userIdentity = "user:" + itemKey
-					turn.userLogicalSeq = logicalSeq
-					turn.userTS = itemTimestampUTC(it.TS)
-					turn.userText = clean
-				}
-				current = turn
 
 			case "assistant":
-				if current == nil {
-					if isScheduledOrigin {
-						current = &activeTurn{mode: turnModeReportOnly}
-					} else {
-						noteOmission(OmissionUnattendedTurn, 1)
-						current = &activeTurn{mode: turnModeDropAll, dropCategory: OmissionUnattendedTurn}
-					}
+				if current != nil && (it.IsError || it.ModelRefusal != nil || it.ClientMsgID != "" && it.ClientMsgID != current.clientMsgID ||
+					prompts.ParseInjected(it.Text) != nil || prompts.ParseRelaySource(it.Text) != nil) {
+					current.closed = true
 				}
-				if current.mode == turnModeDropAll {
+				if current == nil || current.closed {
+					noteOmission(OmissionUnattendedTurn, 1)
 					continue
 				}
-				current.assistantReplyList = append(current.assistantReplyList, assistantCandidate{
+				if it.Narration || index+1 < len(seg.items) && seg.items[index+1].seq <= seg.committedSeq &&
+					seg.items[index+1].item.Kind == proto.KindToolUse && transcript.Narration(it.Text) &&
+					(previous == nil || logicalSeq > previous.windowLogicalSeq) {
+					noteOmission(OmissionToolOutput, 1)
+					continue
+				}
+				current.closed = true
+				current.reply = &assistantCandidate{
 					itemID:     itemKey,
 					logicalSeq: logicalSeq,
 					ts:         itemTimestampUTC(it.TS),
 					complete:   row.complete,
 					fullSize:   it.FullSize,
 					text:       it.Text,
-				})
+				}
 			}
 		}
 	}

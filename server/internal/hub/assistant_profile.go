@@ -237,6 +237,9 @@ func (a assistantRemote) SendParams(ctx context.Context, machine, session string
 			cc := c
 			sp.Caller = &cc
 			sp.ShareTurnToken = tok
+			if sp.Human && !sp.ReplyInput {
+				sp.ReceiptAuthority = a.h.assistantReceiptAuthority(ctx, a.to(ctx), cc)
+			}
 		}
 	}
 	err := a.call(ctx, assistantwire.MethodSendParams, sp, &res)

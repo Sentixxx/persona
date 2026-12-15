@@ -258,7 +258,8 @@ type SendParams struct {
 	Caller *devicewire.Caller `json:"caller,omitempty"`
 	// ShareTurnToken is a center-hub-issued short-lived token bound to this
 	// conversation turn for pending-claim delegation verification.
-	ShareTurnToken string `json:"share_turn_token,omitempty"`
+	ShareTurnToken   string                              `json:"share_turn_token,omitempty"`
+	ReceiptAuthority *devicewire.AssistantShareAuthority `json:"receipt_authority,omitempty"`
 }
 
 // KeepUndeliveredParams is assistant.keep_undelivered's params. Params are the app's message as it came (text, images,

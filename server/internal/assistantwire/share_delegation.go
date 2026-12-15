@@ -22,9 +22,10 @@ type ShareBindTurnParams struct {
 // ShareBindTurnResult carries the minted short-lived turn token and admitted
 // owner identity when binding succeeded on the center hub.
 type ShareBindTurnResult struct {
-	Bound  bool              `json:"bound"`
-	Token  string            `json:"token,omitempty"`
-	Caller devicewire.Caller `json:"caller,omitempty"`
+	Bound            bool                                `json:"bound"`
+	Token            string                              `json:"token,omitempty"`
+	Caller           devicewire.Caller                   `json:"caller,omitempty"`
+	ReceiptAuthority *devicewire.AssistantShareAuthority `json:"receipt_authority,omitempty"`
 }
 
 var ShareBindTurnMethod = buswire.Method[ShareBindTurnParams, ShareBindTurnResult]{Name: MethodShareBindTurn}

@@ -132,6 +132,15 @@ func setupAssistantShareDevices(t *testing.T, store *db.DB, issuer, managerID, s
 	return d, caller, auth, call
 }
 
+func seedAssistantOwnerReceipt(t *testing.T, store *db.DB, auth devicewire.AssistantShareAuthority, machine, session, key, text string) {
+	t.Helper()
+	row := db.AssistantShareReceipt{MachineID: machine, SessionID: session, ClientMsgID: key, OwnerTypedText: text}
+	row.ContentDigest = row.OwnerDigest(auth)
+	if err := store.PutAssistantShareReceipt(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAssistantShareEndToEndAndByteIdenticalPreview(t *testing.T) {
 	ctx := context.Background()
 	store := openAssistantShareTestDB(t)
@@ -152,6 +161,7 @@ func TestAssistantShareEndToEndAndByteIdenticalPreview(t *testing.T) {
 	})
 
 	_, caller, auth, call := setupAssistantShareDevices(t, store, issuer, managerID, subject)
+	seedAssistantOwnerReceipt(t, store, auth, machine, session, assistantshare.FirstTurnReceiptKey, "Summarize the deployment checklist.")
 
 	code, catalog, raw, rec := call(caller, &auth, http.MethodGet, "/api/v1/assistant-shares/conversations/"+machine+"/"+session+"/share-catalog", nil)
 	if code != http.StatusOK {
@@ -428,7 +438,7 @@ func TestAssistantShareIncludeFutureAcrossSegmentsMachinesAndArchivePause(t *tes
 		{ID: "a1", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "Segment 1 reply", TS: time.Unix(701, 0)},
 	})
 	seedAssistantConversationPage(t, store, seg2Machine, seg2Session, "gen-s2", "", 0, 2, []proto.Item{
-		{ID: "u2", Seq: 1, Role: "user", Kind: proto.KindText, Text: "Segment 2 user on new machine", TS: time.Unix(710, 0)},
+		{ID: "u2", Seq: 1, Role: "user", Kind: proto.KindText, ClientMsgID: "second", Text: "Segment 2 user on new machine", TS: time.Unix(710, 0)},
 		{ID: "a2", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "Segment 2 reply on new engine", TS: time.Unix(711, 0)},
 	})
 
@@ -463,6 +473,7 @@ func TestAssistantShareIncludeFutureAcrossSegmentsMachinesAndArchivePause(t *tes
 		}
 		input := assistantshare.NewConversationInput(machine, session).
 			WithOrigin("user").
+			WithReceipts(map[string]string{assistantshare.FirstTurnReceiptKey: "Segment 1 user", "second": "Segment 2 user on new machine"}).
 			WithLogicalState(epoch, 0, false, archived, true).
 			WithSegments(segs...)
 		return assistantConversationSnapshot{
@@ -529,6 +540,7 @@ func TestAssistantShareIncludeFutureAndPauseOnClearEditArchive(t *testing.T) {
 	})
 
 	d, caller, auth, call := setupAssistantShareDevices(t, store, issuer, managerID, subject)
+	seedAssistantOwnerReceipt(t, store, auth, machine, session, assistantshare.FirstTurnReceiptKey, "Initial question")
 
 	code, catalog, raw, _ := call(caller, &auth, http.MethodGet, "/api/v1/assistant-shares/conversations/"+machine+"/"+session+"/share-catalog", nil)
 	if code != http.StatusOK || catalog["can_share"] != true {
@@ -566,8 +578,9 @@ func TestAssistantShareIncludeFutureAndPauseOnClearEditArchive(t *testing.T) {
 	token := strings.TrimPrefix(created["public_url"].(string), "https://share.example.test/share/")
 
 	// Append a new turn -> ingestShare appends it seamlessly.
+	seedAssistantOwnerReceipt(t, store, auth, machine, session, "follow", "Follow-up question")
 	seedAssistantConversationPage(t, store, machine, session, "gen-f1", "gen-f1", 2, 4, []proto.Item{
-		{ID: "u2", Seq: 3, Role: "user", Kind: proto.KindText, Text: "Follow-up question", TS: time.Unix(410, 0)},
+		{ID: "u2", Seq: 3, Role: "user", Kind: proto.KindText, ClientMsgID: "follow", Text: "Follow-up question", TS: time.Unix(410, 0)},
 		{ID: "a2", Seq: 4, Role: "assistant", Kind: proto.KindText, Text: "Follow-up reply", TS: time.Unix(411, 0)},
 	})
 	if err := d.ingestShare(ctx, shareID); err != nil {
@@ -579,6 +592,30 @@ func TestAssistantShareIncludeFutureAndPauseOnClearEditArchive(t *testing.T) {
 	code, pub, rawPub, _ := call(caller, &auth, http.MethodGet, "/api/v1/assistant-shares/"+shareID+"/messages", nil)
 	if code != http.StatusOK || len(pub["messages"].([]any)) != 4 {
 		t.Fatalf("after append expected 4 messages: %d %s", code, rawPub)
+	}
+	foreign := auth
+	foreign.OwnerSubject = "20000000-0000-4000-8000-000000000005"
+	seedAssistantOwnerReceipt(t, store, foreign, machine, session, "foreign", "Foreign text")
+	legacy := db.AssistantShareReceipt{MachineID: machine, SessionID: session, ClientMsgID: "old", OwnerTypedText: "Legacy text", ContentDigest: shareHash([]byte("Legacy text"))}
+	if err := store.PutAssistantShareReceipt(ctx, legacy); err != nil {
+		t.Fatal(err)
+	}
+	seedAssistantConversationPage(t, store, machine, session, "gen-f1", "gen-f1", 4, 11, []proto.Item{
+		{ID: "background", Seq: 5, Role: "assistant", Kind: proto.KindText, Text: "Background summary"},
+		{ID: "u3", Seq: 6, Role: "user", Kind: proto.KindText, ClientMsgID: "foreign", Text: "Foreign text"},
+		{ID: "a3", Seq: 7, Role: "assistant", Kind: proto.KindText, Text: "Foreign reply"},
+		{ID: "u4", Seq: 8, Role: "user", Kind: proto.KindText, ClientMsgID: "old", Text: "Legacy text"},
+		{ID: "a4", Seq: 9, Role: "assistant", Kind: proto.KindText, Text: "Legacy reply"},
+		{ID: "u5", Seq: 10, Role: "user", Kind: proto.KindText, ClientMsgID: "unknown", Text: "Unregistered text"},
+		{ID: "a5", Seq: 11, Role: "assistant", Kind: proto.KindText, Text: "Unregistered reply"},
+	})
+	if err := d.ingestShare(ctx, shareID); err != nil {
+		t.Fatal(err)
+	}
+	code, pub, rawPub, _ = call(caller, &auth, http.MethodGet, "/api/v1/assistant-shares/"+shareID+"/messages", nil)
+	if code != http.StatusOK || len(pub["messages"].([]any)) != 4 || !strings.Contains(rawPub, "Follow-up reply") ||
+		strings.Contains(rawPub, "Foreign") || strings.Contains(rawPub, "Legacy") || strings.Contains(rawPub, "Unregistered") || strings.Contains(rawPub, "Background") {
+		t.Fatalf("unverified future turn changed the share: %d %s", code, rawPub)
 	}
 
 	// Rewind/edit replaces history generation -> ingestShare pauses with source_changed and retains sealed 4 messages.
@@ -606,6 +643,7 @@ func TestAssistantShareIncludeFutureAndPauseOnClearEditArchive(t *testing.T) {
 	// PauseConversationShares directly tests /clear and archive pause hooks.
 	// Create a second live share to test explicit conversation_cleared pause.
 	const session2 = "asst-conv-clear-1"
+	seedAssistantOwnerReceipt(t, store, auth, machine, session2, assistantshare.FirstTurnReceiptKey, "Before clear")
 	seedAssistantConversationPage(t, store, machine, session2, "gen-c1", "", 0, 2, []proto.Item{
 		{ID: "u1", Seq: 1, Role: "user", Kind: proto.KindText, Text: "Before clear", TS: time.Unix(500, 0)},
 		{ID: "a1", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "Reply before clear", TS: time.Unix(501, 0)},
@@ -657,6 +695,7 @@ func TestAdminShareRevokeBothAgentAndAssistant(t *testing.T) {
 		{ID: "a1", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "Assistant secret reply", TS: time.Unix(601, 0)},
 	})
 	d, caller, auth, call := setupAssistantShareDevices(t, store, issuer, managerID, subject)
+	seedAssistantOwnerReceipt(t, store, auth, machine, asstSession, assistantshare.FirstTurnReceiptKey, "Assistant secret body")
 
 	// Seed Agent share as well.
 	agentOwner := db.SessionShareOwnership{

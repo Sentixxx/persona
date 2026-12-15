@@ -1361,7 +1361,10 @@ func (s *Service) startRoutes() {
 					return startops.EncodeResult(lang, nil, 0, err, startResultUnknown(err) || nodeMayHaveTaken(err) || relayInDoubt(err))
 				}
 				if launch.Human && human && !reply && (origin == "" || origin == OriginUser) && strings.TrimSpace(in.Prompt) != "" {
-					s.bindConversationShareTurn(execCtx, sess.MachineID, sess.SessionID)
+					turn := s.bindConversationShareTurn(execCtx, sess.MachineID, sess.SessionID)
+					if turn.Bound && in.Guest == nil && launch.Space == "" {
+						sharedelegation.RecordAssistantOwnerText(execCtx, s.store(), sess.MachineID, sess.SessionID, params.ClientMsgID, in.Prompt, &turn.Caller, turn.ReceiptAuthority)
+					}
 				}
 				result := s.finishAppStart(execCtx, sess, params, in.ReportTasks, launch.Human && human)
 				if *note != "" {
@@ -1492,7 +1495,7 @@ func (s *Service) messageParams(ctx context.Context, p SendParams, owner bool) (
 	} else {
 		_, said = p.Params["images"] // the node asking what its own message runs on carries neither (NodeAnswer)
 	}
-	hasContent := hasOwnerMessageContent(text, p.Params["images"])
+	hasContent := sharedelegation.HasOwnerMessageContent(text, p.Params["images"])
 	sent, _ := p.Params["text"].(string)
 	id, _ := p.Params["client_msg_id"].(string)
 	// How the user's app sent it when not typed in the app itself ("intent", "share"): it never counts as their own
@@ -1537,6 +1540,9 @@ func (s *Service) messageParams(ctx context.Context, p SendParams, owner bool) (
 		}
 	}
 	if err == nil && said {
+		if owner && own && p.Human && !p.ReplyInput && !marked && id != "" && approvalTarget == "" && clarifyingCardOf(ctx) == "" && p.ShareTurnToken != "" {
+			sharedelegation.RecordAssistantOwnerText(ctx, s.store(), p.MachineID, p.SessionID, id, text, p.Caller, p.ReceiptAuthority)
+		}
 		s.setConversationOriginDevice(p.SessionID, string(p.OriginDeviceID))
 	}
 	if err == nil && said && owner {
@@ -1550,19 +1556,6 @@ func (s *Service) messageParams(ctx context.Context, p SendParams, owner bool) (
 		}
 	}
 	return params, err
-}
-
-func hasOwnerMessageContent(text string, images any) bool {
-	if strings.TrimSpace(text) != "" {
-		return true
-	}
-	switch imgs := images.(type) {
-	case []proto.Image:
-		return len(imgs) > 0
-	case []any:
-		return len(imgs) > 0
-	}
-	return false
 }
 
 // ownerInterjects: params are the owner's own message to conversation id, ready to send. On a round they did not
