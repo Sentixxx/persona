@@ -3,14 +3,110 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/closedtasks"
+	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
+
+func TestCoreWorkspaceRetentionSettings(t *testing.T) {
+	store := newContainerWorkspaceMemStore()
+	service := New(Options{Hub: newFakeHub().withMachine(), Store: func() Store { return store }})
+	read := func(method, body string, status int) taskworkspace.Retention {
+		t.Helper()
+		req := httptest.NewRequest(method, "/api/v1/assistant", strings.NewReader(body))
+		req.Header.Set(assistantwire.ManagerHeader, service.managerIdentity())
+		response := httptest.NewRecorder()
+		service.ServeHTTP(response, req)
+		if response.Code != status {
+			t.Fatalf("%s settings: %d %s", method, response.Code, response.Body)
+		}
+		var view assistantView
+		if err := json.Unmarshal(response.Body.Bytes(), &view); err != nil {
+			t.Fatal(err)
+		}
+		return view.WorkspaceCleanupRetention
+	}
+	if got := read("GET", "", 200); got != "off" {
+		t.Fatalf("default retention = %s", got)
+	}
+	for _, value := range []taskworkspace.Retention{"24h", "off", "immediate", "12h", "37h", "72h", "168h"} {
+		if got := read("PUT", `{"workspace_cleanup_retention":"`+string(value)+`"}`, 200); got != value {
+			t.Fatalf("retention PUT = %s, want %s", got, value)
+		}
+		if got := read("GET", "", 200); got != value {
+			t.Fatalf("persisted retention = %s, want %s", got, value)
+		}
+	}
+	read("PUT", `{"workspace_cleanup_retention":"0h"}`, 400)
+	if got := read("PUT", `{"notes":"Keep my policy"}`, 200); got != "168h" {
+		t.Fatalf("an unrelated settings write dropped retention: %s", got)
+	}
+}
+
+func TestCoreWorkspaceReclaimBlocksPoolReservation(t *testing.T) {
+	service := New(Options{Hub: newFakeHub().withMachine()})
+	host := closedTasksHost{service}
+	var record taskworkspace.Record
+	record.Plan.Source.MachineID = "box"
+	release, _, ok := service.tryClaimGroup("example-pool", 0, 1)
+	if !ok || !host.WorkspaceBusy(record) {
+		t.Fatal("an active pool reservation must block cleanup")
+	}
+	release()
+	if host.WorkspaceBusy(record) {
+		t.Fatal("released pool reservation still blocks cleanup")
+	}
+}
+
+func TestCoreWorkspaceImmediateReclaimWakesOnClosure(t *testing.T) {
+	ctx := t.Context()
+	store := repositorystore.New(taskRecoveryDatabase(t))
+	harness := newWorkspaceTestHarness(t, store)
+	const id, op = "todo_reclaim_wake", "op_reclaim_wake"
+	now := time.Now().UTC()
+	mustDo(t, store.CreateTodo(ctx, db.TodoRow{ID: id, Title: "Delivered work", Origin: "conv1", CreatedAt: now, UpdatedAt: now}))
+	mustDo(t, store.PutSetting(ctx, taskworkspace.RetentionSettingKey, taskworkspace.RetentionSetting{Since: now, Override: "immediate"}))
+	harness.f.answerNode("task.workspace.capabilities", func(string, json.RawMessage) (any, error) {
+		return taskworkspace.Capabilities{Capability: taskworkspace.Capability, EmptyRepositories: true, SafeReclaim: true}, nil
+	})
+	mustDo(t, harness.s.ensureBackendWorkspacePlan(ctx, id, namingRequest{OperationID: op, MachineID: "box", Layout: "container", SelectedRepoIDs: []string{}}))
+	_, err := harness.s.PrepareBackendWorkspace(ctx, id, op)
+	mustDo(t, err)
+	harness.f.answerNode("task.workspace.reclaim", func(_ string, raw json.RawMessage) (any, error) {
+		var req taskworkspace.Request
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, err
+		}
+		result := *harness.physical[req.OperationID]
+		result.State, result.ReclaimAttempt = "removed", req.Reclaim.Attempt
+		result.Cleanup = &taskworkspace.CleanupResult{Removed: true}
+		return result, nil
+	})
+	loop, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		closedtasks.New(closedTasksHost{harness.s}).RunReclaim(loop, &harness.s.todos.reclaimWake, time.Hour)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	env := &todoEnv{t: t, s: harness.s, f: harness.f}
+	env.must("PATCH", "/api/v1/todos/"+id, `{"done":true}`)
+	waitFor(t, "the close event to trigger reclaim", func() bool {
+		record, err := store.TaskWorkspace(ctx, id, op)
+		return err == nil && record != nil && record.State == "removed"
+	})
+}
 
 func doneTaskStartup(t *testing.T, done time.Time, row proto.Session, cards ...proto.Interaction) (*Service, *fakeHub) {
 	t.Helper()

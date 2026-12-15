@@ -34,8 +34,10 @@ func (s *Service) observeWorkspaceMerge(ctx context.Context, todo string, status
 	if st, ok := s.store().(interface {
 		SaveWorkspaceDeliveryMerge(context.Context, string, string, taskworkspace.MergeProof) (bool, error)
 	}); ok {
-		if _, err := st.SaveWorkspaceDeliveryMerge(ctx, s.managerIdentity(), todo, *proof); err != nil {
+		if changed, err := st.SaveWorkspaceDeliveryMerge(ctx, s.managerIdentity(), todo, *proof); err != nil {
 			s.logf("task %s: save workspace merge evidence: %v", todo, err)
+		} else if changed {
+			s.todos.reclaimWake.Notify()
 		}
 	}
 }

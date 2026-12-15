@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/closedtasks"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 )
 
@@ -29,23 +30,24 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var in struct {
 		Settings
-		ConversationTagFilters     json.RawMessage `json:"conversation_tag_filters"`
-		ExpectedWorkGuide          *bool           `json:"expected_work_guide"`
-		ExpectedTodosV2            *bool           `json:"expected_todos_v2"`
-		ExpectedIntegrationsV2     *bool           `json:"expected_integrations_v2"`
-		ExpectedAgentsHighlights   *bool           `json:"expected_agents_highlights"`
-		ExpectedTimelineHighlights *bool           `json:"expected_timeline_highlights"`
-		WorkspaceRulesPatch        json.RawMessage `json:"workspace_rules"`
-		Permission                 json.RawMessage `json:"default_permission_mode"`
-		Readonly                   json.RawMessage `json:"readonly_mode"`
-		OrchestrationPolicyRaw     json.RawMessage `json:"orchestration_policy"`
-		MinutesRetention           json.RawMessage `json:"minutes_days"`
-		TranscriptionMode          json.RawMessage `json:"meeting_transcription_default"`
-		Glossary                   json.RawMessage `json:"meeting_glossary"`
-		TranscriptionExtension     json.RawMessage `json:"meeting_transcription_extension"`
-		DictationMode              json.RawMessage `json:"dictation_transcription_mode"`
-		DictationExtension         json.RawMessage `json:"dictation_transcription_extension"`
-		TodosV2QuietHoursPatch     json.RawMessage `json:"todos_v2_quiet_hours"`
+		ConversationTagFilters     json.RawMessage                  `json:"conversation_tag_filters"`
+		ExpectedWorkGuide          *bool                            `json:"expected_work_guide"`
+		ExpectedTodosV2            *bool                            `json:"expected_todos_v2"`
+		ExpectedIntegrationsV2     *bool                            `json:"expected_integrations_v2"`
+		ExpectedAgentsHighlights   *bool                            `json:"expected_agents_highlights"`
+		ExpectedTimelineHighlights *bool                            `json:"expected_timeline_highlights"`
+		WorkspaceRulesPatch        json.RawMessage                  `json:"workspace_rules"`
+		WorkspaceCleanupRetention  assistantwire.WorkspaceRetention `json:"workspace_cleanup_retention"`
+		Permission                 json.RawMessage                  `json:"default_permission_mode"`
+		Readonly                   json.RawMessage                  `json:"readonly_mode"`
+		OrchestrationPolicyRaw     json.RawMessage                  `json:"orchestration_policy"`
+		MinutesRetention           json.RawMessage                  `json:"minutes_days"`
+		TranscriptionMode          json.RawMessage                  `json:"meeting_transcription_default"`
+		Glossary                   json.RawMessage                  `json:"meeting_glossary"`
+		TranscriptionExtension     json.RawMessage                  `json:"meeting_transcription_extension"`
+		DictationMode              json.RawMessage                  `json:"dictation_transcription_mode"`
+		DictationExtension         json.RawMessage                  `json:"dictation_transcription_extension"`
+		TodosV2QuietHoursPatch     json.RawMessage                  `json:"todos_v2_quiet_hours"`
 	}
 	var raw json.RawMessage
 	if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
@@ -117,6 +119,16 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 	if in.TaskWorkspacePreference != "" && !validWorkspacePreference(in.TaskWorkspacePreference) {
 		apierr.Write(w, http.StatusBadRequest, errors.New("task_workspace_preference must be prefer-existing or prefer-new"))
 		return
+	}
+	retentionTouched := jsonHasKey(raw, "workspace_cleanup_retention")
+	if retentionTouched {
+		if !s.explicitSettingsTarget(w, r) {
+			return
+		}
+		if _, valid := in.WorkspaceCleanupRetention.Grace(); !valid && in.WorkspaceCleanupRetention != assistantwire.WorkspaceRetentionOff {
+			apierr.WriteCode(w, http.StatusBadRequest, "invalid_workspace_cleanup_retention", i18n.Err("http-status.bad_request"))
+			return
+		}
 	}
 	if len(in.WorkspaceRulesPatch) > 0 {
 		if !s.explicitSettingsTarget(w, r) {
@@ -355,7 +367,13 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 	errTimelineHighlightsChanged := errors.New("timeline_highlights setting changed")
 	var labsSeenChanged bool
 	var beforeTodoSettings Settings
-	saved, err := s.updateSettings(ctx, func(v *Settings) error {
+	var save func(context.Context, Store, Settings) error
+	if retentionTouched {
+		save = func(ctx context.Context, _ Store, profile Settings) error {
+			return closedtasks.New(closedTasksHost{s}).SaveRetention(ctx, in.WorkspaceCleanupRetention, time.Now(), settingsKey, profile)
+		}
+	}
+	saved, err := s.updateSettingsSave(ctx, func(v *Settings) error {
 		beforeTodoSettings = *v
 		var err error
 		if labsSeenChanged, err = applyLabsSeen(v, labsSeen); err != nil {
@@ -675,7 +693,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		return nil
-	})
+	}, save)
 	if err != nil {
 		if errors.Is(err, errGuideChanged) || errors.Is(err, errTodosV2Changed) || errors.Is(err, errIntegrationsV2Changed) || errors.Is(err, errAgentsHighlightsChanged) || errors.Is(err, errTimelineHighlightsChanged) {
 			apierr.WriteCode(w, http.StatusConflict, "configuration_conflict", err)
@@ -694,11 +712,14 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 	if guideChanged || saved.tasksKernelOn() != beforeTodoSettings.tasksKernelOn() {
 		s.mcpChanges.Notify()
 	}
+	if retentionTouched {
+		s.todos.reclaimWake.Notify()
+	}
 	todoProjectionChanged := todoRevisionPrefsOf(saved) != todoRevisionPrefsOf(beforeTodoSettings)
 	if todoProjectionChanged {
 		s.todoRevisionChanged()
 	}
-	if todoProjectionChanged || saved.todosV2AutoSeenMode() != beforeTodoSettings.todosV2AutoSeenMode() ||
+	if retentionTouched || todoProjectionChanged || saved.todosV2AutoSeenMode() != beforeTodoSettings.todosV2AutoSeenMode() ||
 		saved.todosV2QuietHours() != beforeTodoSettings.todosV2QuietHours() ||
 		saved.todosV2DigestWindowMinutes() != beforeTodoSettings.todosV2DigestWindowMinutes() ||
 		saved.tasksKernelOn() != beforeTodoSettings.tasksKernelOn() ||

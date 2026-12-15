@@ -2,8 +2,6 @@
 // completed tasks"): with manager.json's assistant.closed_worktree_ttl_hours, a task's own worktree (branch
 // task/<to-do id> in a node's checkouts folder) goes once its task has been closed that long and nothing in it would be
 // lost, which the node checks right before removing it (worktree.reclaim, node/worktree_reclaim.go; #23208).
-//
-//persona:layer application
 package closedtasks
 
 import (
@@ -17,9 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-// MaxWorktreeTTLHours bounds assistant.closed_worktree_ttl_hours (a year).
-const MaxWorktreeTTLHours = 24 * 365
 
 const (
 	methodReclaim    = "worktree.reclaim" // the node's (node/worktree_reclaim.go)

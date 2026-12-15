@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
 
 // Stopping the agents of finished tasks (docs/assistant/todos.md "Stop Agents of completed tasks"). Once a task opened from an
@@ -66,7 +67,10 @@ type doneSeenAgent struct {
 func (s *Service) taskCloseLoop(ctx context.Context) {
 	// A slow or disconnected node must not delay agent retirement.
 	cleanupDone := make(chan struct{})
-	go func() { defer close(cleanupDone); closedtasks.Run(ctx, closedTasksHost{s}, taskCloseEvery) }() // checkouts, hourly
+	go func() {
+		defer close(cleanupDone)
+		closedtasks.New(closedTasksHost{s}).RunReclaim(ctx, &s.todos.reclaimWake, taskCloseEvery)
+	}()
 	defer func() { <-cleanupDone }()
 	t := time.NewTicker(taskCloseEvery)
 	defer t.Stop()
@@ -97,20 +101,36 @@ func (s *Service) taskCloseLoop(ctx context.Context) {
 // closedTasksHost is closedtasks' Host (internal/assistant/closedtasks): the to-dos' Agents and the Service.
 type closedTasksHost struct{ *Service }
 
-func (h closedTasksHost) EachTaskFolder(fn func(todo string, closed time.Time, machine, folder string)) {
-	if !h.todosLoaded() {
-		return
+func (h closedTasksHost) ManagerIdentity() string { return h.managerIdentity() }
+
+func (h closedTasksHost) WorkspaceBusy(record taskworkspace.Record) bool {
+	source := record.Plan.Source
+	if h.taskStartOnWay(source.TodoID) {
+		return true
 	}
-	h.todos.mu.RLock()
-	defer h.todos.mu.RUnlock()
-	for _, t := range h.todos.todos {
-		var closed time.Time
-		if t.DoneAt != nil {
-			closed = *t.DoneAt
+	machine := h.canonical(source.MachineID)
+	h.admission.mu.Lock()
+	defer h.admission.mu.Unlock()
+	if h.admission.machineClaims[machine] > 0 || h.admission.machineClaims[source.MachineID] > 0 {
+		return true
+	}
+	for _, active := range h.admission.groupClaims {
+		if active > 0 {
+			return true
 		}
-		for _, a := range t.Agents {
-			fn(t.ID, closed, h.canonical(a.MachineID), a.Cwd)
-		}
+	}
+	return false
+}
+
+func (h closedTasksHost) ReleaseStoppedUses(ctx context.Context, record *taskworkspace.Record) error {
+	return h.releaseStoppedBackendUses(ctx, record, "")
+}
+
+func (h closedTasksHost) ObserveWorkspaceMerge(ctx context.Context, todo, url string) {
+	forge, github := h.forge().(prStatusForge)
+	if observed := h.observeFollowupPR(ctx, url, forge, github); observed.outcome == followupObserved {
+		observed.status.URL = url
+		h.observeWorkspaceMerge(ctx, todo, observed.status)
 	}
 }
 

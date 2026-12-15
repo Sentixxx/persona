@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/closedtasks"
 	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistant/logicalkeep"
 	"github.com/nwverse/persona/server/internal/assistant/projects"
@@ -1115,13 +1116,14 @@ type assistantView struct {
 	IdleReleaseMinutes         int                            `json:"idle_release_minutes"`
 	SessionTreeRuntime         proto.SessionTreeRuntimeConfig `json:"session_tree_runtime"`
 	// StartRequestedTasks is in effect, like MainTasksQuiet.
-	StartRequestedTasks       bool   `json:"start_requested_tasks"`
-	HerdrTerminalReclaim      bool   `json:"herdr_terminal_reclaim"`
-	HerdrTerminalGraceMinutes int    `json:"herdr_terminal_grace_minutes"`
-	TaskWorkspacePreference   string `json:"task_workspace_preference"`
-	ReadonlyMode              string `json:"readonly_mode"`
-	OrchestrationPolicy       string `json:"orchestration_policy"`
-	MaxReworkRounds           int    `json:"max_rework_rounds"`
+	StartRequestedTasks       bool                             `json:"start_requested_tasks"`
+	HerdrTerminalReclaim      bool                             `json:"herdr_terminal_reclaim"`
+	WorkspaceCleanupRetention assistantwire.WorkspaceRetention `json:"workspace_cleanup_retention,omitempty"`
+	HerdrTerminalGraceMinutes int                              `json:"herdr_terminal_grace_minutes"`
+	TaskWorkspacePreference   string                           `json:"task_workspace_preference"`
+	ReadonlyMode              string                           `json:"readonly_mode"`
+	OrchestrationPolicy       string                           `json:"orchestration_policy"`
+	MaxReworkRounds           int                              `json:"max_rework_rounds"`
 	// RecordingDays, DeliveryGate and DoneNeedsDelivery are in effect, like MainTasksQuiet. RecordingDays is the old
 	// name of RecordingAudioDays, for clients from before #16412 (0: forever).
 	RecordingDays      int    `json:"recording_days"`
@@ -1235,6 +1237,7 @@ func (s *Service) viewWithSettings(ctx context.Context, v Settings, withArchived
 		ApprovalMirrorTools: approvalMirrorToolNames(v),
 		StartRequestedTasks: quietOn(v.StartRequestedTasks), RecordingDays: recordingAudioDaysOf(v), RecordingAudioDays: recordingAudioDaysOf(v),
 		HerdrTerminalReclaim:      quietOn(v.HerdrTerminalReclaim),
+		WorkspaceCleanupRetention: closedtasks.New(closedTasksHost{s}).Retention(ctx),
 		HerdrTerminalGraceMinutes: herdrTerminalGraceMinutes(v),
 		RecordingTextDays:         recordingTextDaysOf(v), MinutesDays: kb.MinutesDaysFor(minutesDaysSetting(v), recordingTextDaysOf(v)),
 		IdleAutoCompact: idleAutoCompactOf(v), IdleAutoCompactMinutes: idleAutoCompactMinutesOf(v), IdleAutoCompactTokens: idleAutoCompactTokensOf(v),
