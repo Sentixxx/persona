@@ -32,7 +32,7 @@ import { Icon } from "../../../ui/icons";
 import { Markdown, MarkdownFileLinks } from "../../../ui/Markdown";
 import { scrollBehavior } from "../../../ui/stream/motion";
 import { ImageViewer, type ViewerImage } from "../../chat/ImageViewer";
-import { PanelHeader } from "../../../ui/PanelHeader";
+import { PanelHeader, type PanelHeaderTitleButton } from "../../../ui/PanelHeader";
 import { TOKEN_CLASS } from "./file-data";
 import { GutterNumber, LineBox, useLinePick, type LinePick } from "./LineComment";
 import { BackHeader, Empty, FileGlyph, Segmented, useWindow } from "./parts";
@@ -220,6 +220,13 @@ type Mode = "rendered" | "source";
  * One file (or folder) with its header: back (in a stack) or the file's icon, the name and path, the Markdown / JSON
  * switch, copy path, download. `onOpenPath` opens another path it links to (a folder's entry, a Markdown link).
  */
+export interface FileViewTitleTrigger {
+  onClick: () => void;
+  expanded: boolean;
+  controls: string;
+  buttonRef?: React.Ref<HTMLButtonElement>;
+}
+
 export function FileView({
   mid,
   sid,
@@ -228,6 +235,7 @@ export function FileView({
   line,
   lineTo,
   leading,
+  titleTrigger,
   readOnly,
   onBack,
   onClose,
@@ -244,6 +252,8 @@ export function FileView({
   lineTo?: number;
   /** Optional leading control in the header (e.g. directory tree toggle in the File Workbench). */
   leading?: React.ReactNode;
+  /** Optional interactive trigger on the file name/path title area (e.g. header file-tree popover). */
+  titleTrigger?: FileViewTitleTrigger;
   /** Suppresses edit, Show in Files, and line comments while keeping reads and downloads available. */
   readOnly?: boolean;
   onBack?: () => void;
@@ -475,12 +485,21 @@ export function FileView({
     );
   }
 
+  const headerTitleButton: PanelHeaderTitleButton | undefined = titleTrigger
+    ? {
+        ...titleTrigger,
+        label: t("files-tree.switchFileHint", { name }),
+        title: t("files-tree.switchFile"),
+        testId: "file-header-tree-trigger",
+      }
+    : undefined;
+
   return (
     <>
       {onBack ? (
-        <BackHeader title={name} subtitle={where} leading={leading} actions={actions} onBack={onBack} onClose={onClose} />
+        <BackHeader title={name} subtitle={where} leading={leading} titleButton={headerTitleButton} actions={actions} onBack={onBack} onClose={onClose} />
       ) : (
-        <PanelHeader icon={kind === "directory" ? "folder" : kind === "image" ? "image" : "read"} title={name} subtitle={where} leading={leading} actions={actions} onClose={onClose} />
+        <PanelHeader icon={kind === "directory" ? "folder" : kind === "image" ? "image" : "read"} title={name} subtitle={where} leading={leading} titleButton={headerTitleButton} actions={actions} onClose={onClose} />
       )}
       <div className="flex min-h-0 flex-1 flex-col" key={fileScope}>
         {doc.pageError && !doc.changed && (kind !== "sheet" || mode === "source") && <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-3 py-2 text-xs text-ink-2">
