@@ -382,6 +382,11 @@ export function shortTime(iso?: string, now = new Date()): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
+export function whenExact(iso?: string): string {
+  const at = timeOrNaN(iso);
+  return isMeaningfulTime(at, Date.now()) ? formatDate(at, { dateStyle: "medium", timeStyle: "short" }) : "";
+}
+
 /** "512 B", "1.5 KB", "250 MB". The unit and the decimal follow the figure as it is shown, after rounding, as the
  *  machine pages' bytesBin does: 1023.5 KB is "1.0 MB", not "1024 KB"; 99.95 KB is "100 KB", not "100.0 KB" (#9969). */
 export function bytes(n?: number): string {

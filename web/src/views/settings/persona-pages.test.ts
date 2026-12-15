@@ -40,6 +40,8 @@ describe("persona-pages URL and anchor routing", () => {
     expect(at("/settings?tab=persona#default-permissions")).toBe("security");
     expect(at("/settings?tab=persona#standing-authorizations")).toBe("security");
     expect(at("/settings?tab=persona#runs-on-cwd")).toBe("runtime");
+    expect(at("/settings?tab=persona#repositories")).toBe("runtime");
+    expect(at("/settings?tab=persona#repository-mirror-defaults")).toBe("runtime");
     expect(at("/settings?tab=persona#claude-interactive")).toBe("runtime");
   });
 

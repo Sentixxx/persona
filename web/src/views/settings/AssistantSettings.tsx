@@ -27,13 +27,14 @@ export interface AssistantSettingsProps {
   /** Without its header (the profile page and Settings shell have their own). */
   bare?: boolean;
   manager?: string;
+  revealAnchor?: string;
   /** The domain page the URL asks for (persona-pages.ts requestedPersonaPage); null: the first page (`memory`). */
   requested?: PersonaPage | null;
   /** Called when the user switches pages; when omitted, the component manages its own page state locally. */
   onPage?: (page: PersonaPage) => void;
 }
 
-export function AssistantSettings({ bare, manager, requested, onPage }: AssistantSettingsProps = {}) {
+export function AssistantSettings({ bare, manager, requested, revealAnchor, onPage }: AssistantSettingsProps = {}) {
   const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner);
   return (
     <ConfigurationManager manager={manager}>
@@ -44,6 +45,7 @@ export function AssistantSettings({ bare, manager, requested, onPage }: Assistan
           owner={owner}
           bare={bare}
           requested={requested}
+          revealAnchor={revealAnchor}
           onPage={onPage}
         />
       )}
@@ -56,12 +58,14 @@ function AssistantSettingsForManager({
   owner,
   bare,
   requested,
+  revealAnchor,
   onPage,
 }: {
   manager: string;
   owner: string;
   bare?: boolean;
   requested?: PersonaPage | null;
+  revealAnchor?: string;
   onPage?: (page: PersonaPage) => void;
 }) {
   const scopedApi = useCallback<ScopedApi>(
@@ -141,7 +145,8 @@ function AssistantSettingsForManager({
       case "security":
         return <SecurityPage manager={manager} info={info} scopedApi={scopedApi} setInfo={setInfo} />;
       case "runtime":
-        return <RuntimePage manager={manager} owner={owner} info={info} scopedApi={scopedApi} setInfo={setInfo} agentsBusy={agentsBusy} setAgents={setAgents} />;
+        return <RuntimePage manager={manager} owner={owner} info={info} scopedApi={scopedApi} setInfo={setInfo} agentsBusy={agentsBusy} setAgents={setAgents}
+          revealRepositories={revealAnchor === "repositories" || revealAnchor === "repository-mirror-defaults"} />;
     }
   };
 

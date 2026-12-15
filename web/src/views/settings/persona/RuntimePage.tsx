@@ -14,8 +14,10 @@ import { TaskTrust } from "../TaskTrust";
 import { MAX_ARCHIVE_DAYS, MAX_IDLE_HOURS, supervisionModeOf, type AgentsPatch, type AssistantState, type ScopedApi } from "./types";
 
 const WorkspaceNaming = lazyPage(() => import("../../../ui/WorkspaceNaming").then((m) => m.WorkspaceNamingSettingsGroup));
+const Repositories = lazyPage(() => import("../Repositories").then((module) => module.Repositories));
 
 export interface RuntimePageProps {
+  revealRepositories?: boolean;
   manager: string;
   owner: string;
   info: AssistantState | null;
@@ -25,7 +27,7 @@ export interface RuntimePageProps {
   setAgents: (patch: AgentsPatch) => Promise<void>;
 }
 
-export function RuntimePage({ manager, owner, info, scopedApi, setInfo, agentsBusy, setAgents }: RuntimePageProps) {
+export function RuntimePage({ manager, owner, info, scopedApi, setInfo, agentsBusy, setAgents, revealRepositories }: RuntimePageProps) {
   const machines = useStore((s) => s.machines);
   const [execution, setExecution] = useState<MainExecution | null>(null);
   const [workspaceBusy, setWorkspaceBusy] = useState(false);
@@ -106,6 +108,12 @@ export function RuntimePage({ manager, owner, info, scopedApi, setInfo, agentsBu
         </Row>
         <TaskTrust manager={manager} machineName={(id) => machines.find((m) => m.id === id)?.name || id} />
       </Group>
+
+      <PageBoundary page="repositories">
+        <Suspense fallback={<Loading />}>
+          <Repositories manager={manager} owner={owner} defaultExpanded={revealRepositories} />
+        </Suspense>
+      </PageBoundary>
 
       {info?.manager === manager && info.workspace_naming_version && (
         <div data-settings-group="workspace-naming">

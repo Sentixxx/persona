@@ -607,6 +607,7 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
                 <AssistantProfile
                   manager={linkedManager}
                   requested={personaPage}
+                  revealAnchor={scrollAnchor ?? rawHashAnchor}
                   onPage={(next) => pick("persona", null, undefined, { view: next })}
                 />
               )}
@@ -1112,8 +1113,8 @@ function Advanced({ onPick }: { onPick: (k: Tab) => void }) {
 }
 
 /** The assistant's profile (domain-paged settings: memory, supervision, security, runtime). */
-function AssistantProfile({ manager, requested, onPage }: { manager?: string; requested?: PersonaPage | null; onPage?: (page: PersonaPage) => void }) {
-  return <AssistantSettings bare manager={manager} requested={requested} onPage={onPage} />;
+function AssistantProfile(props: AssistantSettingsProps) {
+  return <AssistantSettings bare {...props} />;
 }
 
 /** Settings › General's line under "Runs on": the computer by name; none yet ("" from the hub) says so; nothing before it is read. */
