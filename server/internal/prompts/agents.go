@@ -27,6 +27,10 @@ func RenderReadonlyTaskConstraint(language string) string {
 	return render("agents/readonly_task", struct{ Language string }{language})
 }
 
+func RenderIrreversibleTaskConstraint(language string) string {
+	return render("agents/irreversible_task", struct{ Language string }{language})
+}
+
 type TaskContinuation struct {
 	TodoID   string
 	Readonly bool
