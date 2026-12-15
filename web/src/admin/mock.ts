@@ -14,7 +14,7 @@
 import { setTransport } from "./api";
 import { installMockFollower, mockLogs, mockMetrics, mockOverview } from "./mock-metrics";
 import type { CatalogItem, Market } from "../lib/extension-market";
-import type { UsageSource, UsageSources, AdminMachine, AdminExtension, AdminState, Device, DeviceOwnerBinding, DiscoveredHub, MeshView, MetricsWindow, NetworkView, Overview, OwnerSubject, Peer, PermissionLine, ExtensionPreview } from "./types";
+import type { UsageSource, UsageSources, AdminMachine, AdminExtension, AdminState, AdminSessionRow, AdminOwnerShare, Device, DeviceOwnerBinding, DiscoveredHub, MeshView, MetricsWindow, NetworkView, Overview, OwnerSubject, Peer, PermissionLine, ExtensionPreview } from "./types";
 import { deviceIneligibleReason, isOrdinaryOwnerCredential } from "./logic";
 import { t } from "../i18n";
 
@@ -172,15 +172,66 @@ export function installMock(scenario: string) {
             ],
           }
         : { role: "center", center: { hub_id: SELF, name: state.hub_name, online: true }, term: 1, hubs: [{ hub_id: SELF, name: state.hub_name, role: "center", online: true, self: true }] };
-  let ownerSubjects: OwnerSubject[] = [{ owner_subject: "00000000-0000-4000-8000-000000000001", label: t("admin-pages-devices.sharing_default_owner_label"), revision: 1 }];
+  const subPrimary = "00000000-0000-4000-8000-000000000001";
+  const subSecond = "00000000-0000-4000-8000-000000000002";
+  let ownerSubjects: OwnerSubject[] =
+    scenario === "empty"
+      ? []
+      : [
+          { owner_subject: subPrimary, label: t("admin-pages-devices.sharing_default_owner_label"), revision: 1 },
+          { owner_subject: subSecond, label: "Alex", revision: 1 },
+        ];
   const ownerBindings = new Map<string, DeviceOwnerBinding>([
-    ["dev_a1", { credential_id: "dev_a1", owner_subject: ownerSubjects[0].owner_subject, binding_revision: 1, revoked: false }],
+    ["dev_a1", { credential_id: "dev_a1", owner_subject: subPrimary, binding_revision: 1, revoked: false }],
+    ["dev_old", { credential_id: "dev_old", owner_subject: subPrimary, binding_revision: 2, revoked: true }],
   ]);
   let devices: Device[] = [
     { id: "dev_a1", name: "iPhone", kind: "phone", role: "full", created_at: iso(60 * 24 * 40), last_seen: iso(3) },
     { id: "dev_b2", name: "Apple Watch", kind: "watch", role: "answer", created_at: iso(60 * 24 * 38), last_seen: iso(50) },
     { id: "dev_c3", name: "Chrome · Web", kind: "other", role: "full", created_at: iso(60 * 24 * 2), last_seen: iso(60 * 5) },
     { id: "dev_d4", name: "Desktop · Persona Link", kind: "link", role: "link", machine_id: "desk", created_at: iso(60 * 24 * 9), last_seen: iso(180) },
+    { id: "dev_old", name: "Old iPad", kind: "phone", role: "full", created_at: iso(60 * 24 * 90), last_seen: iso(60 * 24 * 12), revoked_at: iso(60 * 24 * 10) },
+  ];
+  const mockAdminSessions: AdminSessionRow[] = [
+    {
+      machine_id: "server", machine_name: local.name, session_id: "sess_legacy_1",
+      title: "Migrate SQLite cache to Postgres", agent: "claude", status: "idle",
+      updated_at: iso(12), owner_subject: null, owner_revision: 0,
+    },
+    {
+      machine_id: "server", machine_name: local.name, session_id: "sess_delegated_2",
+      title: "Nightly benchmark triage", agent: "codex", status: "idle",
+      updated_at: iso(45), owner_subject: null, owner_revision: 0,
+    },
+    {
+      machine_id: "server", machine_name: local.name, session_id: "sess_owned_3",
+      title: "Release checklist review", agent: "claude", status: "idle",
+      updated_at: iso(120), owner_subject: subPrimary, owner_label: ownerSubjects[0]?.label, owner_revision: 1, attributed_at: iso(60 * 24),
+    },
+    {
+      machine_id: "example-workstation", machine_name: "开发机", session_id: "sess_ws_1",
+      title: "Refactor auth middleware", agent: "claude", status: "idle",
+      updated_at: iso(25), owner_subject: null, owner_revision: 0,
+    },
+    {
+      machine_id: "example-workstation", machine_name: "开发机", session_id: "sess_ws_2",
+      title: "API pagination audit", agent: "codex", status: "idle",
+      updated_at: iso(180), owner_subject: subSecond, owner_label: "Alex", owner_revision: 1, attributed_at: iso(60 * 36),
+    },
+  ];
+  const mockAdminShares: (AdminOwnerShare & { owner_subject: string })[] = [
+    {
+      share_id: "sh_mock_1", owner_subject: subPrimary, machine_id: "server", machine_name: local.name,
+      session_id: "sess_owned_3", session_title: "Release checklist review",
+      status: "active", publication_status: "frozen", selection_count: 8, include_future: false, show_tools: false,
+      created_at: iso(60 * 6), expires_at: later(60 * 66),
+    },
+    {
+      share_id: "sh_mock_2", owner_subject: subPrimary, machine_id: "server", machine_name: local.name,
+      session_id: "sess_owned_3", session_title: "Release checklist review",
+      status: "expired", publication_status: "frozen", selection_count: 4, include_future: false, show_tools: true,
+      created_at: iso(60 * 24 * 5), expires_at: iso(60 * 24 * 2),
+    },
   ];
   const deviceWithOwner = (d: Device): Device => {
     const binding = ownerBindings.get(d.id);
@@ -521,6 +572,49 @@ export function installMock(scenario: string) {
       case "GET /owner-subjects":
         if (mesh.role === "member") return memberHub();
         return json({ subjects: ownerSubjects });
+      case "GET /owner-subjects/overview": {
+        if (mesh.role === "member") return memberHub();
+        const subjects = ownerSubjects.map((sub) => {
+          const boundDevices = [...ownerBindings.values()]
+            .filter((b) => b.owner_subject === sub.owner_subject)
+            .map((b) => {
+              const dev = devices.find((d) => d.id === b.credential_id);
+              return {
+                credential_id: b.credential_id,
+                name: dev?.name ?? b.credential_id,
+                kind: dev?.kind ?? "other",
+                role: dev?.role ?? "full",
+                status: b.revoked || dev?.revoked_at ? "revoked" : "active",
+                binding_revision: b.binding_revision,
+                last_seen: dev?.last_seen,
+                revoked_at: dev?.revoked_at,
+              };
+            });
+          const ownedSessions = mockAdminSessions
+            .filter((s) => s.owner_subject === sub.owner_subject)
+            .map((s) => ({
+              machine_id: s.machine_id,
+              machine_name: s.machine_name,
+              session_id: s.session_id,
+              title: s.title,
+              updated_at: s.updated_at,
+              owner_revision: s.owner_revision,
+              attributed_at: s.attributed_at,
+            }));
+          const shares = mockAdminShares
+            .filter((sh) => sh.owner_subject === sub.owner_subject)
+            .map(({ owner_subject: _ignored, ...rest }) => rest);
+          return {
+            owner_subject: sub.owner_subject,
+            label: sub.label,
+            revision: sub.revision,
+            devices: boundDevices,
+            sessions: ownedSessions,
+            shares,
+          };
+        });
+        return json({ subjects });
+      }
       case "POST /owner-subjects": {
         if (mesh.role === "member") return memberHub();
         const label = String(body.label ?? "").trim();
@@ -677,6 +771,22 @@ export function installMock(scenario: string) {
         pending = null;
         return put(np);
       }
+    }
+    if (path.split("?")[0] === "/sessions" && method === "GET") {
+      if (mesh.role === "member") return memberHub();
+      const query = new URLSearchParams(path.split("?")[1] ?? "");
+      const mid = query.get("machine_id") ?? "";
+      const q = (query.get("q") ?? "").trim().toLowerCase();
+      const m = machines.find((x) => x.id === mid);
+      if (mid && !m) return fail(404, "not_found");
+      const rows = mockAdminSessions
+        .filter((s) => (!mid || s.machine_id === mid))
+        .filter((s) => !q || s.title.toLowerCase().includes(q) || (s.owner_label ?? "").toLowerCase().includes(q) || (s.agent ?? "").toLowerCase().includes(q));
+      return json({
+        machine: m ? { id: m.id, name: m.name, online: m.online } : undefined,
+        sessions: rows,
+        total: rows.length,
+      });
     }
     const devOwner = /^\/devices\/([^/]+)\/owner$/.exec(path);
     if (devOwner) {

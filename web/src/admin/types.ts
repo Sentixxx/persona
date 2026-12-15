@@ -167,6 +167,84 @@ export interface DeviceOwnerBinding {
   revoked: boolean;
 }
 
+export interface AdminOwnerDevice {
+  credential_id: string;
+  name: string;
+  kind: string;
+  role: string;
+  status: "active" | "revoked" | string;
+  binding_revision: number;
+  last_seen?: string;
+  revoked_at?: string;
+}
+
+export interface AdminOwnerSession {
+  machine_id: string;
+  machine_name: string;
+  session_id: string;
+  title: string;
+  updated_at?: string;
+  owner_revision: number;
+  attributed_at?: string;
+}
+
+export interface AdminOwnerShare {
+  share_id: string;
+  machine_id: string;
+  machine_name: string;
+  session_id: string;
+  session_title: string;
+  status: "active" | "revoked" | "expired" | string;
+  publication_status: "frozen" | "live" | "paused" | string;
+  selection_count: number;
+  include_future: boolean;
+  show_tools: boolean;
+  created_at: string;
+  expires_at: string;
+}
+
+export interface AdminOwnerSubjectDetail {
+  owner_subject: string;
+  label: string;
+  revision: number;
+  devices: AdminOwnerDevice[];
+  sessions: AdminOwnerSession[];
+  shares: AdminOwnerShare[];
+}
+
+export interface AdminOwnerOverviewResponse {
+  subjects: AdminOwnerSubjectDetail[];
+  inventory_partial?: boolean;
+}
+
+export interface AdminSessionMachine {
+  id: string;
+  name: string;
+  online: boolean;
+}
+
+export interface AdminSessionRow {
+  machine_id: string;
+  machine_name: string;
+  session_id: string;
+  title: string;
+  agent?: string;
+  agent_label?: string;
+  status?: string;
+  updated_at?: string;
+  owner_subject: string | null;
+  owner_label?: string;
+  owner_revision: number;
+  attributed_at?: string;
+}
+
+export interface AdminSessionsResponse {
+  machine?: AdminSessionMachine;
+  sessions: AdminSessionRow[];
+  total: number;
+  inventory_partial?: boolean;
+}
+
 export interface Device {
   id: string;
   name: string;

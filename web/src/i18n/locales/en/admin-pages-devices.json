@@ -3,7 +3,7 @@
   "pair_phone": "Pair phone",
   "managed_by_named": "Devices are managed by the primary server \"{name}\"",
   "managed_by_primary": "Devices are managed by the primary server",
-  "member_detail": "This Persona server is a member of a group. The primary server issues and revokes credentials for phones, watches and browsers; devices already paired here don't need to pair again. To pair a new phone or revoke a device, go to the primary server's admin page.",
+  "member_detail": "This Persona server belongs to a group. The primary server manages device credentials and sharing enrollment. Paired devices stay connected. To pair a phone, allow sharing or revoke a device, open the primary server's admin page.",
   "credentials_one": "{count} credential",
   "credentials_other": "{count} credentials",
   "footer": "A revoked device disconnects right away and has to pair again to reconnect. The main token (token in hub.json) isn't listed here; change it in hub.json.",

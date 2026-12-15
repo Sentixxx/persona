@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { addUsageSource, createOwnerSubject, editUsageSource, enrollDeviceOwner, getDeviceOwner, getOwnerSubjects, getUsageSources, removeUsageSource, saveUsageSettings, testUsageSource, addLinkMachine, addServiceMachine, adminApi, AdminError, errorText, handleLoginRequired, getExtensions, getMarkets, installExtension, linkPair, previewExtension, repairConnector, resetExtensionRoot, setCenter, setCsrf, setTransport, uninstallExtension, uploadExtension, withdrawDeviceOwner } from "./api";
+import { addUsageSource, createOwnerSubject, editUsageSource, enrollDeviceOwner, getAdminSessions, getDeviceOwner, getOwnerSubjects, getOwnerSubjectsOverview, getUsageSources, removeUsageSource, saveUsageSettings, testUsageSource, addLinkMachine, addServiceMachine, adminApi, AdminError, errorText, handleLoginRequired, getExtensions, getMarkets, installExtension, linkPair, previewExtension, repairConnector, resetExtensionRoot, setCenter, setCsrf, setTransport, uninstallExtension, uploadExtension, withdrawDeviceOwner } from "./api";
 
 type Call = { url: string; init: RequestInit };
 
@@ -222,5 +222,16 @@ describe("trusted sharing ownership (docs/server/agent-sharing.md「Trusted owne
     for (const c of [calls[1], calls[3], calls[4]]) {
       expect((c.init.headers as Record<string, string>)["X-Persona-CSRF"]).toBe("tok");
     }
+  });
+
+  it("loads owner overview and lists machine sessions", async () => {
+    setCsrf("tok");
+    const calls = stub(200, { subjects: [], sessions: [], total: 0 });
+    await getOwnerSubjectsOverview();
+    await getAdminSessions("box/1", "legacy");
+    expect(calls.map((c) => `${c.init.method} ${c.url.replace("/api/v1/admin", "")}`)).toEqual([
+      "GET /owner-subjects/overview",
+      "GET /sessions?machine_id=box%2F1&q=legacy",
+    ]);
   });
 });

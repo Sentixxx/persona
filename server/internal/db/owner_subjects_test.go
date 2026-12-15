@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -196,5 +197,87 @@ func TestOwnerBindingsBatchAndEligibility(t *testing.T) {
 	}
 	if _, ok := byID["batch-unbound"]; ok {
 		t.Fatalf("unbound credential unexpectedly returned in OwnerBindings")
+	}
+}
+
+func TestAdminSharingInventoryQueries(t *testing.T) {
+	d := open(t)
+	ctx := context.Background()
+	subA := "20000000-0000-4000-8000-000000000001"
+	subB := "20000000-0000-4000-8000-000000000002"
+
+	o1, err := d.AttributeSession(ctx, SessionShareOwnership{
+		Machine: "inv-box-1", SessionID: "inv-sess-1", Issuer: "inv-issuer-a",
+		Subject: subA, Incarnation: "inc-1", Generation: "gen-1",
+	}, "admin-1", "Claimed in test", "chk-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.AttributeSession(ctx, SessionShareOwnership{
+		Machine: "inv-box-2", SessionID: "inv-sess-2", Issuer: "inv-issuer-a",
+		Subject: subA, Incarnation: "inc-2", Generation: "gen-2",
+	}, "admin-1", "Claimed in test", "chk-2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.AttributeSession(ctx, SessionShareOwnership{
+		Machine: "inv-box-1", SessionID: "inv-sess-other", Issuer: "inv-issuer-b",
+		Subject: subB, Incarnation: "inc-3", Generation: "gen-3",
+	}, "admin-1", "Other issuer", "chk-3"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Save a share for issuer A and one for issuer B.
+	secretHash := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	otherHash := "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	err = d.ShareTransaction(ctx, func(tx *ShareTx) error {
+		if err := tx.SaveShare(ShareRow{
+			ID: "share-inv-a", Issuer: "inv-issuer-a", Subject: subA,
+			Machine: o1.Machine, Session: o1.SessionID, Hash: secretHash,
+			Expires: time.Now().Add(24 * time.Hour), Live: false, Active: true,
+			Header: json.RawMessage(`{"Meta":{"share_id":"share-inv-a","status":"active"}}`),
+			Body:   json.RawMessage(`{"secret_body":"must_not_load"}`),
+		}); err != nil {
+			return err
+		}
+		return tx.SaveShare(ShareRow{
+			ID: "share-inv-b", Issuer: "inv-issuer-b", Subject: subB,
+			Machine: "inv-box-1", Session: "inv-sess-other", Hash: otherHash,
+			Expires: time.Now().Add(24 * time.Hour), Live: false, Active: true,
+			Header: json.RawMessage(`{"Meta":{"share_id":"share-inv-b","status":"active"}}`),
+			Body:   json.RawMessage(`{"secret_body":"other_issuer"}`),
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	allA, err := d.AdminSessionOwnerships(ctx, "inv-issuer-a", "")
+	if err != nil {
+		t.Fatalf("AdminSessionOwnerships all: %v", err)
+	}
+	if len(allA) != 2 {
+		t.Fatalf("expected 2 ownerships for inv-issuer-a, got %d: %+v", len(allA), allA)
+	}
+	if allA[0].AttributedAt.IsZero() {
+		t.Fatalf("expected non-zero AttributedAt: %+v", allA[0])
+	}
+
+	box1Only, err := d.AdminSessionOwnerships(ctx, "inv-issuer-a", "inv-box-1")
+	if err != nil {
+		t.Fatalf("AdminSessionOwnerships machine filter: %v", err)
+	}
+	if len(box1Only) != 1 || box1Only[0].SessionID != "inv-sess-1" {
+		t.Fatalf("expected only inv-sess-1 for inv-box-1, got %+v", box1Only)
+	}
+
+	sharesA, err := d.AdminShareHeaders(ctx, "inv-issuer-a")
+	if err != nil {
+		t.Fatalf("AdminShareHeaders: %v", err)
+	}
+	if len(sharesA) != 1 || sharesA[0].ID != "share-inv-a" {
+		t.Fatalf("expected 1 share for inv-issuer-a, got %+v", sharesA)
+	}
+	if sharesA[0].Hash != "" || len(sharesA[0].Body) != 0 {
+		t.Fatalf("AdminShareHeaders must never load token_hash or full body: hash=%q bodyLen=%d", sharesA[0].Hash, len(sharesA[0].Body))
 	}
 }
