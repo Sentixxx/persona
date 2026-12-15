@@ -544,7 +544,13 @@ func (s *Service) dispatchStartRefusal(ctx context.Context, am Device, launch a2
 	}
 	dispatchAllowAll(ctx, s, am, launch.Launcher, probe)
 	_, err := s.agentStartedHost(ctx, am, probe)
-	return err
+	if err != nil {
+		return err
+	}
+	if pick := pickOf(probe); pick.effort != "" && pick.effort != "auto" {
+		return s.checkLaunchEffort(ctx, am.ID, s.launcherAgent(ctx, am.ID, pick.launcher), probe)
+	}
+	return nil
 }
 
 // dispatchAllowAll starts a dispatched Agent, a supervised task's (superviseDispatched), in Allow all as agent_start

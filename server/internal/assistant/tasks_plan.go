@@ -298,6 +298,9 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 			if err := s.applyTaskTier(ctx, &preview); err != nil {
 				return "", fmt.Errorf("task %d: %w", i+1, err)
 			}
+			if err := s.preflightTaskEffort(ctx, *t); err != nil {
+				return "", fmt.Errorf("task %d: %w", i+1, err)
+			}
 			if t.Continues != "" {
 				if prevTodo, ok := s.todoNow(t.Continues); ok {
 					if err := s.checkContinuationBlockers(ctx, prevTodo, t.Permission, t.Readonly, false); err != nil {

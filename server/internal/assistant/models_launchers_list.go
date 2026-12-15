@@ -790,6 +790,10 @@ func (s *Service) cachedLauncherModelRows(ctx context.Context, machine, launcher
 	} else {
 		keys = append(keys, base+"\x00assistant")
 	}
+	return s.cachedLauncherRowsForKeys(keys...)
+}
+
+func (s *Service) cachedLauncherRowsForKeys(keys ...string) []proto.AgentModel {
 	c := &s.models
 	c.cacheMu.Lock()
 	defer c.cacheMu.Unlock()

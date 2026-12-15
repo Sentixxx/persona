@@ -65,6 +65,7 @@
   "speed_type": "speed 必须是字符串：standard、fast 或 ultrafast。",
   "speed_invalid": "Agent speed {speed} 无效：请使用 standard、fast 或 ultrafast。",
   "speed_resume": "speed {speed} 只能用于新的 Agent 启动，不能用于恢复；请留空以使用 launcher 自己的设置。",
+  "effort_unsupported": "{launcher} 上的模型 {model} 不支持推理强度 {effort}。可选值为 {supported}。",
   "speed_unsupported": "launcher {launcher}（{kind}）不能在新的 Agent 启动中应用 speed {speed}；请留空或选择 standard。",
   "retried_on_launcher": "改用 {to} 重新开始：{from} 在 {machine} 上没开起来",
   "start_auto_retried": "临时出错后已自动重新开始 {count} 次：{reason}",

@@ -65,6 +65,7 @@
   "speed_type": "speed は文字列で指定してください：standard、fast、ultrafast。",
   "speed_invalid": "Agent speed {speed} が無効です。standard、fast、ultrafast のいずれかを指定してください。",
   "speed_resume": "speed {speed} は新しい Agent の開始時にのみ適用され、再開時には適用されません。launcher 自身の設定を使うには指定しないでください。",
+  "effort_unsupported": "{launcher} のモデル {model} は推論強度 {effort} に対応していません。{supported} から選んでください。",
   "speed_unsupported": "launcher {launcher}（{kind}）では、新しい Agent の開始に speed {speed} を適用できません。指定しないか、standard を選択してください。",
   "retried_on_launcher": "{to} で開始し直しました：{from} は {machine} で開始できませんでした",
   "start_auto_retried": "一時的なエラーのあと自動で {count} 回やり直しました：{reason}",

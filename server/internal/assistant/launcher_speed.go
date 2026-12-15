@@ -2,8 +2,11 @@ package assistant
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -87,7 +90,69 @@ func (s *Service) resolveFitPlanTask(ctx context.Context, t *PlanTask) (startAge
 	if err != nil {
 		return startAgent{}, nil, false, err
 	}
-	return fit, params, true, nil
+	return fit, params, true, s.checkLaunchEffort(ctx, m.ID, fit.agent, params)
+}
+
+type launchEffortRefusal struct{ error }
+
+func (s *Service) checkLaunchEffort(ctx context.Context, machine, agent string, params map[string]any) error {
+	pick := pickOf(params)
+	if pick.effort == "" || pick.effort == "auto" || pick.launcher == "" || !startTakesEffort(agent) {
+		return nil
+	}
+	host, _ := params["host"].(string)
+	var rows []proto.AgentModel
+	if host == "" {
+		rows = s.cachedLauncherRowsForKeys(launcherModelCacheKey(ctx, machine, pick.launcher))
+	}
+	if len(rows) == 0 && agent == "codex" {
+		lookup, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		if host != "" {
+			lookup = context.WithValue(lookup, launcherModelHostKey{}, host)
+		}
+		list, err := s.launcherModelRows(lookup, machine, pick.launcher, false)
+		if err != nil {
+			return nil
+		}
+		rows = list.Models
+		if host == "" {
+			s.cacheLauncherModelRows(ctx, machine, pick.launcher, rows)
+		}
+	}
+	for _, row := range rows {
+		if pick.model == "" && !row.Default || pick.model != "" && pick.model != row.ID && pick.model != row.Resolved && !slices.Contains(row.Aliases, pick.model) {
+			continue
+		}
+		if len(row.Efforts) > 0 && !slices.Contains(row.Efforts, pick.effort) {
+			return &launchEffortRefusal{i18n.ErrEnglish("assistant-tasks.effort_unsupported", i18n.Args{
+				"launcher": i18n.Verbatim(pick.launcher), "model": i18n.Verbatim(row.ID),
+				"effort": i18n.Verbatim(pick.effort), "supported": i18n.Verbatim(strings.Join(row.Efforts, ", ")),
+			})}
+		}
+		break
+	}
+	return nil
+}
+
+func (s *Service) preflightTaskEffort(ctx context.Context, task PlanTask) error {
+	devices := []Device{{ID: task.Machine}}
+	if task.Machine == "" {
+		devices = s.devices(ctx)
+	}
+	var refusal *launchEffortRefusal
+	for _, device := range devices {
+		candidate := task
+		candidate.Machine = device.ID
+		_, _, _, err := s.resolveFitPlanTask(ctx, &candidate)
+		if !errors.As(err, &refusal) {
+			return nil
+		}
+	}
+	if refusal != nil {
+		return refusal
+	}
+	return nil
 }
 
 // fitPlanTaskSpeed resolves a plan task's current tier and launcher before its

@@ -65,6 +65,7 @@
   "speed_type": "speed must be a string: standard, fast or ultrafast",
   "speed_invalid": "invalid Agent speed {speed}: use standard, fast or ultrafast",
   "speed_resume": "speed {speed} applies only to a new Agent start, not a resume; leave speed out to use the launcher's own setting",
+  "effort_unsupported": "Model {model} on {launcher} does not support reasoning effort {effort}. Choose one of {supported}.",
   "speed_unsupported": "launcher {launcher} ({kind}) cannot apply speed {speed} to a new Agent start; leave speed out or choose standard",
   "retried_on_launcher": "started again with {to}: {from} couldn’t start on {machine}",
   "start_auto_retried": "started again automatically after a temporary failure ({count} time(s)): {reason}",

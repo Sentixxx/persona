@@ -153,6 +153,8 @@ func (s *Service) startPlanWithRelease(ctx context.Context, id string, edits []P
 			if _, err := s.fitPlanTaskSpeed(ctx, &p.Tasks[i]); err != nil {
 				return nil, planInvalid{err}
 			}
+		} else if err := s.preflightTaskEffort(ctx, p.Tasks[i]); err != nil {
+			return nil, planInvalid{err}
 		}
 		p.Tasks[i].Permission = strings.TrimSpace(p.Tasks[i].Permission)
 		if p.Tasks[i].Machine != "" {
