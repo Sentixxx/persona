@@ -144,5 +144,10 @@
   "member_hub": "仅中心 hub 支持确认会话归属，请前往中心 hub 确认后再分享。",
   "legacy_get_link": "获取可复制链接",
   "legacy_link_help": "获取可复制链接，同时保留此前分享的链接。",
-  "share_link_unrecoverable": "无法取回这个链接。此前分享的链接已保留。"
+  "share_link_unrecoverable": "无法取回这个链接。此前分享的链接已保留。",
+  "open_at": "打开位置",
+  "open_at_start": "从头开始",
+  "open_at_latest": "最新消息",
+  "recent_heading": "最新消息",
+  "load_older": "加载更早的消息"
 }

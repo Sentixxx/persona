@@ -31,6 +31,54 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); setToken(""); });
 
 describe("sharing dialog", () => {
+  it("loads the latest preview window on demand and prepends older messages before publishing", async () => {
+    const calls: string[] = [];
+    const expiry = expires();
+    let created: Record<string, unknown> | undefined;
+    const model = setup(async (url, init) => {
+      const address = String(url);
+      calls.push(address);
+      if (address.includes("/share-catalog")) return response(catalog());
+      if (address.endsWith("/sharing/site")) return response({ origin, ready: true, http: false });
+      if (address.includes("share-preview")) {
+        const older = address.includes("cursor=earlier");
+        expect(address).toContain("order=desc");
+        expect(address).toContain("limit=25");
+        if (!older) expect(JSON.parse(String(init?.body))).not.toHaveProperty("open_at");
+        return response({
+          preview_id: "view", expires_at: expiry, policy_version: 1, selected_count: 2, omitted_count: 0,
+          messages: [{ message_id: older ? "first" : "second", role: "assistant", text: "Reply" }],
+          next_cursor: older ? null : "earlier",
+        });
+      }
+      created = JSON.parse(String(init?.body));
+      return response({ share: metadata({ open_at: "latest" }), public_url: origin + path });
+    });
+    await model.beginCreate();
+    model.change({ openAt: "latest" });
+    expect(calls.some((address) => address.includes("preview"))).toBe(false);
+    await model.preview();
+    expect(model.canSave()).toBe(false);
+    await model.morePreview();
+    expect(model.state.preview?.messages.map((message) => message.message_id)).toEqual(["first", "second"]);
+    model.acknowledge(true);
+    await model.save();
+    expect(created).toMatchObject({ open_at: "latest", acknowledgement: { preview_id: "view", policy_version: 1 } });
+    model.dispose();
+  });
+
+  it("can change just the opening position without widening a frozen selection", async () => {
+    const model = setup(async (url) => response(String(url).includes("/messages")
+      ? { messages: [], revision: 1, content_version: 1, next_cursor: null }
+      : { share: metadata({ open_at: "start" }), can_widen: false, reason: "machine_offline" }));
+    await model.edit("published");
+    model.change({ openAt: "latest" });
+    expect(model.policy()).toEqual({ expected_revision: 1, open_at: "latest" });
+    expect(model.needsPreview()).toBe(false);
+    expect(model.canSave()).toBe(true);
+    model.dispose();
+  });
+
   it.each([true, false])("rechecks existing links and only issues a legacy link on request (recoverable %s)", async (recoverable) => {
     const calls: string[] = [];
     const link = origin + path;

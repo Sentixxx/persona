@@ -63,3 +63,11 @@
 .share-choice input { accent-color: var(--accent-ink); }
 .share-stack h3 { font-size: var(--share-heading); font-weight: var(--share-emphasis); }
 .share-work > .share-box + .share-box { margin-top: var(--share-space-s); }
+.share-snippet .share-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.share-reply-preview { overflow-wrap: anywhere; line-height: var(--share-leading); }
+.share-reply-preview > * + * { margin-block-start: var(--share-space-m); }
+.share-reply-preview :is(pre, .md-table-wrap) { overflow-x: auto; max-width: 100%; }
+.share-reply-preview :is(ul, ol) { padding-inline-start: var(--share-space-xl); list-style: revert; }
+.share-reply-preview a { color: var(--accent-ink); text-decoration: underline; }
+.share-reply-preview .md-code-head { display: flex; align-items: center; justify-content: space-between; }
+.share-reply-preview .md-code-copy { min-height: var(--share-tap); min-width: var(--share-tap); }

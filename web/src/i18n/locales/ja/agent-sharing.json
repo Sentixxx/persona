@@ -144,5 +144,10 @@
   "member_hub": "所有権の確認はメインハブでのみ利用できます。メインハブでこの会話を開いて所有権を確認してください。",
   "legacy_get_link": "コピー用リンクを取得",
   "legacy_link_help": "共有済みのリンクを残したまま、コピー用リンクを取得できます。",
-  "share_link_unrecoverable": "このリンクを取得できませんでした。共有済みのリンクは保持されています。"
+  "share_link_unrecoverable": "このリンクを取得できませんでした。共有済みのリンクは保持されています。",
+  "open_at": "最初に表示する位置",
+  "open_at_start": "会話の最初から",
+  "open_at_latest": "最新のメッセージから",
+  "recent_heading": "最新のメッセージ",
+  "load_older": "古いメッセージを読み込む"
 }

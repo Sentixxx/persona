@@ -80,15 +80,19 @@ export class SharesClient {
     if (this.targetKind !== "agent") throw new ShareError("source_unsupported");
     return this.request<OwnershipClaimResult>(`${this.sessionPath}/ownership-claim`, "POST", { confirmed: true });
   }
-  preview(policy: CreatePolicy | UpdatePolicy, share?: string) {
-    const { remove_message_ids: _remove, ...update } = policy as UpdatePolicy;
+  preview(policy: CreatePolicy | UpdatePolicy, share?: string, newest = false) {
+    const { remove_message_ids: _remove, open_at: _position, ...update } = policy as UpdatePolicy;
     const body = share
       ? { operation: "update", share_id: share, ...update, ...(this.targetKind === "assistant" && update.show_tools !== undefined ? { show_tools: false } : {}) }
-      : { operation: "create", ...policy, ...(this.targetKind === "assistant" ? { show_tools: false } : {}) };
+      : { operation: "create", ...update, ...(this.targetKind === "assistant" ? { show_tools: false } : {}) };
     // Offline removal is narrowing and never needs a preview; the preview endpoint accepts target policies only.
-    return this.request<Preview>(`${this.sessionPath}/share-preview`, "POST", body);
+    return this.request<Preview>(`${this.sessionPath}/share-preview${newest ? "?order=desc&limit=25" : ""}`, "POST", body);
   }
-  previewPage(id: string, cursor: string) { return this.request<Preview>(`${this.sessionPath}/share-preview/${encodeURIComponent(id)}?${new URLSearchParams({ cursor, limit: "100" })}`); }
+  previewPage(id: string, cursor: string, newest = false) {
+    const query = new URLSearchParams({ cursor, limit: newest ? "25" : "100" });
+    if (newest) query.set("order", "desc");
+    return this.request<Preview>(`${this.sessionPath}/share-preview/${encodeURIComponent(id)}?${query}`);
+  }
   create(policy: CreatePolicy, acknowledgement?: Acknowledgement) {
     return this.request<{ share: ShareMetadata; public_url: string }>(this.sharesBase, "POST", {
       client_request_id: uuid(), machine: this.machine, session_id: this.session, ...policy,

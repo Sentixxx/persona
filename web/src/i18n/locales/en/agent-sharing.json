@@ -144,5 +144,10 @@
   "member_hub": "Ownership confirmation is only available on the primary hub. Open this conversation on the primary hub to confirm ownership.",
   "legacy_get_link": "Get copyable link",
   "legacy_link_help": "Get a copyable link while keeping any link you already shared.",
-  "share_link_unrecoverable": "Couldn't retrieve a copy of this link. Your previously shared links were kept."
+  "share_link_unrecoverable": "Couldn't retrieve a copy of this link. Your previously shared links were kept.",
+  "open_at": "Open at",
+  "open_at_start": "Start of conversation",
+  "open_at_latest": "Latest message",
+  "recent_heading": "Latest messages",
+  "load_older": "Load older messages"
 }
