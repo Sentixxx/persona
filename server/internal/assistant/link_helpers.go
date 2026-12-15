@@ -155,6 +155,23 @@ func todoLink(web, id string) string {
 	return deeplink.Web(web, deeplink.Todo(id))
 }
 
+func todoReceiptLink(web string, todo Todo) string {
+	if todo.ID == "" || strings.TrimSpace(todo.Title) == "" {
+		return ""
+	}
+	if target, ok := botcard.NormalizeVisualURL(todoLink(web, todo.ID)); ok {
+		return "[" + botcard.EscapeMarkdownSafe(todo.Title) + "](" + target + ")"
+	}
+	return ""
+}
+
+func (s *Service) withTodoReceiptLink(ctx context.Context, receipt string, todo Todo) string {
+	if link := todoReceiptLink(s.webBase(ctx), todo); link != "" {
+		return receipt + "\nLink: " + link
+	}
+	return receipt
+}
+
 func linkNamer(l i18n.Lang, web string) func(*url.URL) string {
 	host := ""
 	if w, err := url.Parse(strings.TrimSpace(web)); err == nil {

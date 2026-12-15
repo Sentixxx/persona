@@ -398,7 +398,13 @@ func (s *Service) toolTodoCreate(ctx context.Context, machine, self string, args
 		if ok, outcome, err := s.confirmOutbound(ctx, machine, self, "todo_create", "", title, args); err != nil || !ok {
 			return todoNotAllowed(outcome, err)
 		}
-		return s.larkModule().DecideTopicTodo(ctx, run, title, strings.TrimSpace(a.Notes))
+		id, err := s.larkModule().DecideTopicTodo(ctx, run, title, strings.TrimSpace(a.Notes))
+		if err == nil {
+			if todo, ok := s.todoNow(id); ok {
+				return s.withTodoReceiptLink(ctx, id, todo), nil
+			}
+		}
+		return id, err
 	}
 	if err := checkToolRepositoryRows(a.RepositoryBindings, "repository_bindings."); err != nil {
 		return "", err
@@ -418,6 +424,9 @@ func (s *Service) toolTodoCreate(ctx context.Context, machine, self string, args
 		return "", errConcernMain
 	}
 	now, loc := time.Now(), s.location(ctx)
+	saved := func(todo Todo, hint string) string {
+		return s.withTodoReceiptLink(ctx, todoLine(todo, now, loc)+hint, todo)
+	}
 	var plan db.TodoEdit
 	if err := setToolDue(&plan, a.Due, now, loc); err != nil {
 		return "", err
@@ -474,7 +483,7 @@ func (s *Service) toolTodoCreate(ctx context.Context, machine, self string, args
 		if err := checkTodoCreateRetry(ctx, s.listTodoBlockers, t, row, bindings, blockers); err != nil {
 			return "", err
 		}
-		return "Already there, not created again: " + todoLine(t, now, loc), nil
+		return "Already there, not created again: " + saved(t, ""), nil
 	}
 	leader, piece := false, false
 	if kind == db.KindConcern {
@@ -498,21 +507,21 @@ func (s *Service) toolTodoCreate(ctx context.Context, machine, self string, args
 	}
 	switch {
 	case duplicate:
-		return "Already there, not created again: " + todoLine(t, now, loc), nil
+		return "Already there, not created again: " + saved(t, ""), nil
 	case kind == db.KindConcern:
-		return "Concern recorded (it stays open until you report its outcome with concern_report): " + todoLine(t, now, loc), nil
+		return "Concern recorded (it stays open until you report its outcome with concern_report): " + saved(t, ""), nil
 	case leader:
 		t, err = s.assignNewDirectionTodo(ctx, t)
 		if err != nil {
 			return "", fmt.Errorf("the to-do could not be saved, nothing changed: %w", err)
 		}
 		return "Created under your direction (you supervise it; to have an Agent do it, use task_plan with todo_id " + t.ID +
-			"): " + todoLine(t, now, loc) + reuseHintText("todo_create", s.activeReuseHints(ctx, self, 3)), nil
+			"): " + saved(t, reuseHintText("todo_create", s.activeReuseHints(ctx, self, 3))), nil
 	case piece:
 		return "Created as a piece of " + t.PartOf + " (to have an Agent do it when its turn comes, use task_plan with todo_id " + t.ID +
-			"): " + todoLine(t, now, loc), nil
+			"): " + saved(t, ""), nil
 	default:
-		return "Created: " + todoLine(t, now, loc) + reuseHintText("todo_create", s.activeReuseHints(ctx, self, 3)), nil
+		return "Created: " + saved(t, reuseHintText("todo_create", s.activeReuseHints(ctx, self, 3))), nil
 	}
 }
 

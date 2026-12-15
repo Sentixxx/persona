@@ -138,6 +138,35 @@ func TestTodoTools(t *testing.T) {
 }
 
 // A task whose agent never started stays visible to the assistant, with why, instead of reading as finished work (#6014).
+func TestTodoCreateReceiptLinksToSavedTask(t *testing.T) {
+	env := newTodoEnv(t, nil)
+	web := ""
+	env.f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
+		return FeishuStatus{PublicURL: web}, nil
+	})
+	create := func() string {
+		t.Helper()
+		result, err := env.tool("todo_create", map[string]any{"title": "Review [example]"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	receipt := create()
+	id := idIn(t, receipt)
+	if strings.Contains(receipt, "Link:") {
+		t.Fatalf("receipt without web address: %s", receipt)
+	}
+	web = "https://assistant.example.com"
+	want := "[Review &#91;example&#93;](" + web + "/todos/" + id + ")"
+	if got := create(); !strings.HasPrefix(got, "Already there") || !strings.HasSuffix(got, "\nLink: "+want) {
+		t.Fatalf("duplicate receipt: %s, want saved task link %s", got, want)
+	}
+	if got := env.s.planReceiptLinks(t.Context(), []PlanTask{{TodoID: id}, {TodoID: "missing"}}); got != "\nTo-do links:\n- "+want {
+		t.Fatalf("plan receipt links: %s", got)
+	}
+}
+
 func TestTodoToolsFailedStart(t *testing.T) {
 	todoStores(t, func(t *testing.T, e *todoEnv, _ *db.DB) {
 		ctx := context.Background()

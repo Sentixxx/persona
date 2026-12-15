@@ -634,7 +634,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		b.WriteString(taskPlanEstimateNotes(started.Tasks))
 		b.WriteString(taskPlanDueNotes(started.Tasks, s.location(ctx)))
 		b.WriteString(taskPlanRoutingNotes(started.Tasks) + quotaPreviewNotes(s.lang(ctx), started.Tasks, quotaPreviews))
-		return b.String(), nil
+		return b.String() + s.planReceiptLinks(ctx, started.Tasks), nil
 	}
 	if !automatic {
 		showPlan(ctx, p)
@@ -748,9 +748,10 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 	b.WriteString(taskPlanEstimateNotes(started.Tasks))
 	b.WriteString(taskPlanDueNotes(started.Tasks, s.location(ctx)))
 	b.WriteString(taskPlanRoutingNotes(started.Tasks))
+	links := s.planReceiptLinks(ctx, started.Tasks)
 	if wait > 0 && len(started.Tasks) == 1 && scope == nil && started.Tasks[0].Error == "" {
 		t := started.Tasks[0]
-		receipt := s.waitAgentReply(ctx, b.String(), t.WaitInputID, wait, func(ctx context.Context) (string, string, error) {
+		receipt := s.waitAgentReply(ctx, b.String()+links, t.WaitInputID, wait, func(ctx context.Context) (string, string, error) {
 			todo, ok, err := s.todo(ctx, t.TodoID)
 			if !ok || err != nil {
 				return "", "", nil
@@ -769,7 +770,26 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		}
 		return receipt + quotaPreviewNotes(s.lang(ctx), started.Tasks, quotaPreviews), nil
 	}
-	return b.String() + quotaPreviewNotes(s.lang(ctx), started.Tasks, quotaPreviews), nil
+	return b.String() + quotaPreviewNotes(s.lang(ctx), started.Tasks, quotaPreviews) + links, nil
+}
+
+func (s *Service) planReceiptLinks(ctx context.Context, tasks []PlanTask) string {
+	web := s.webBase(ctx)
+	if web == "" {
+		return ""
+	}
+	var links []string
+	for _, task := range tasks {
+		if todo, ok := s.todoNow(task.TodoID); ok {
+			if link := todoReceiptLink(web, todo); link != "" {
+				links = append(links, link)
+			}
+		}
+	}
+	if len(links) == 0 {
+		return ""
+	}
+	return "\nTo-do links:\n- " + strings.Join(links, "\n- ")
 }
 
 // A supervisor can release a revised brief for the same work that was waiting for the owner or failed automatic
