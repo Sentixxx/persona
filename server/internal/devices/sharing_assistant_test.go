@@ -402,7 +402,9 @@ func TestAssistantShareGuestAndMeetingSourcesRefused(t *testing.T) {
 		if code != http.StatusOK || catalog["can_share"] != false || catalog["reason"] != "source_unsupported" {
 			t.Fatalf("private catalog %s: %d %s", session, code, raw)
 		}
-		logical := &db.LogicalConversation{Segments: []conversationlog.Segment{{MachineID: machine, SessionID: session, State: "retired"}}}
+		var retired conversationlog.Segment
+		retired.MachineID, retired.SessionID, retired.State = machine, session, "retired"
+		logical := &db.LogicalConversation{Segments: []conversationlog.Segment{retired}}
 		if _, err := devices.checkAssistantShareSources(ctx, store, machine, "ordinary", logical); err != shareFail("source_unsupported") {
 			t.Fatalf("accepted private segment %s: %v", session, err)
 		}

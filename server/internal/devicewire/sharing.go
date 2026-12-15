@@ -300,14 +300,19 @@ type ShareFrontier struct {
 	SubmissionSequence int64            `json:"submission_sequence"`
 	FirstSeen          map[string]int64 `json:"first_seen"`
 }
+
+type ShareCreationID string
+
+func (id ShareCreationID) Valid() bool { return id != "" }
+
 type ShareProjectionRequest struct {
-	BindPane        bool           `json:"bind_pane,omitempty"`
-	ClaimCreationID string         `json:"claim_creation_id,omitempty"`
-	AgyConversation string         `json:"agy_conversation,omitempty"`
-	Inspect         bool           `json:"inspect,omitempty"`
-	SessionID       string         `json:"session_id"`
-	Incarnation     string         `json:"incarnation"`
-	Previous        *ShareFrontier `json:"previous,omitempty"`
+	BindPane        bool            `json:"bind_pane,omitempty"`
+	ClaimCreationID ShareCreationID `json:"claim_creation_id,omitempty"`
+	AgyConversation string          `json:"agy_conversation,omitempty"`
+	Inspect         bool            `json:"inspect,omitempty"`
+	SessionID       string          `json:"session_id"`
+	Incarnation     string          `json:"incarnation"`
+	Previous        *ShareFrontier  `json:"previous,omitempty"`
 }
 type ShareProjectionMessage struct {
 	Submission bool   `json:"submission,omitempty"`
@@ -327,6 +332,7 @@ type ShareProjection struct {
 	Messages        []ShareProjectionMessage `json:"messages"`
 	Omitted         int                      `json:"omitted_messages"`
 	Omissions       []string                 `json:"omissions"`
+	OmissionCounts  map[string]int           `json:"omission_counts,omitempty"`
 }
 
 type modeActorKey struct{}

@@ -453,7 +453,7 @@ func TestOwnershipClaimHTTPFlowAndProtections(t *testing.T) {
 			return devicewire.ShareProjection{Complete: false, Reason: "source_changed", Messages: []devicewire.ShareProjectionMessage{}}, nil
 		}
 		projection, err := transcript.ProjectShareBytes(ctx, data, "src-claim", curInc, req.Previous)
-		projection.ReceiptVerified = req.ClaimCreationID == intent.CreationID
+		projection.ReceiptVerified = string(req.ClaimCreationID) == intent.CreationID
 		return projection, err
 	}
 	go mgrPeer.Serve(ctx, mgrConn)

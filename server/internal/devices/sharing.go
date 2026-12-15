@@ -255,6 +255,17 @@ type shareAck struct {
 	Preview   string `json:"preview_id"`
 	Insecure  bool   `json:"insecure_transport,omitempty"`
 }
+
+func (ack shareAck) validate(origin string) error {
+	if strings.HasPrefix(origin, "http://") && !ack.Insecure {
+		return shareFail("insecure_transport_ack_required")
+	}
+	if ack.Preview != "" && (!ack.Sensitive || ack.Policy != sharePolicyVersion) {
+		return shareFail("preview_required")
+	}
+	return nil
+}
+
 type sharePreview struct {
 	Snapshot shareSnapshot
 	Policy   sharePolicy
@@ -508,7 +519,7 @@ func (d *Devices) projectShareWithReceipt(ctx context.Context, o db.SessionShare
 	if err := m.call(ctx, devicewire.ProjectionMethod, devicewire.ShareProjectionRequest{
 		BindPane: bindPane,
 		Inspect:  o.Subject == "", SessionID: o.SessionID, Incarnation: o.Incarnation,
-		Previous: previous, ClaimCreationID: creationID, AgyConversation: o.AgyConversation,
+		Previous: previous, ClaimCreationID: devicewire.ShareCreationID(creationID), AgyConversation: o.AgyConversation,
 	}, &p); err != nil {
 		return p, classifyShareProjectionCallErr(m, err)
 	}
@@ -526,19 +537,18 @@ func (d *Devices) projectShareWithReceipt(ctx context.Context, o db.SessionShare
 	if !matchesShareConversation(o, p, creationID != "" || bindPane) || (creationID != "" && (!p.ReceiptVerified || p.Frontier.Incarnation != o.Incarnation)) {
 		return devicewire.ShareProjection{}, shareFail("source_changed")
 	}
-	receipts, err := d.shareDB().ShareSubmissions(ctx, o.Machine, o.SessionID, p.Frontier.Incarnation)
-	if err != nil {
-		return p, err
-	}
-	if len(receipts) > 10000 {
-		return p, shareFail("source_limit")
-	}
-	for _, r := range receipts {
-		p.Frontier.SubmissionSequence = max(p.Frontier.SubmissionSequence, r.Sequence)
-		if r.State == "delivered" {
-			p.Messages = append(p.Messages, devicewire.ShareProjectionMessage{Submission: true, Identity: shareHash([]byte("submission:" + r.ID)), FirstSeen: r.Sequence, Timestamp: r.Created, Message: devicewire.PublicShareMessage{Role: devicewire.PublicShareRoleUser, Text: r.Text}})
+	var receipts []db.ShareSubmissionReceipt
+	if o.Subject != "" {
+		var err error
+		receipts, err = d.shareDB().ShareSubmissions(ctx, o.Machine, o.SessionID, p.Frontier.Incarnation)
+		if err != nil {
+			return p, err
+		}
+		if len(receipts) > 10000 {
+			return p, shareFail("source_limit")
 		}
 	}
+	deduplicateShareReceipts(&p, receipts)
 	transcript.FilterShareProjection(&p)
 	// Receipt-backed input must be interleaved with replies, not appended after
 	// the entire conversation. Missing source times retain the adapter's order;
@@ -574,6 +584,63 @@ func shareProjectionContentHash(projection devicewire.ShareProjection) string {
 		projection.Messages[index].Message.ID = ""
 	}
 	return shareValueHash(projection)
+}
+
+func deduplicateShareReceipts(p *devicewire.ShareProjection, receipts []db.ShareSubmissionReceipt) {
+	// Match each delivered Persona submission receipt to at most one native
+	// runtime user message with the same sanitized text and compatible timestamp
+	// so Persona-sent inputs appear once rather than duplicating the runtime's
+	// own user record.
+	matchedNative := map[int]bool{}
+	for _, r := range receipts {
+		p.Frontier.SubmissionSequence = max(p.Frontier.SubmissionSequence, r.Sequence)
+		if r.State != "delivered" {
+			continue
+		}
+		receiptText := strings.TrimSpace(r.Text)
+		if receiptText == "" {
+			continue
+		}
+		for i, m := range p.Messages {
+			if matchedNative[i] || m.Submission || m.Message.Role != devicewire.PublicShareRoleUser {
+				continue
+			}
+			if strings.TrimSpace(m.Message.Text) != receiptText {
+				continue
+			}
+			if !m.Timestamp.IsZero() && !r.Created.IsZero() {
+				delta := m.Timestamp.Sub(r.Created)
+				if delta < -5*time.Second || delta > 2*time.Minute {
+					continue
+				}
+			}
+			matchedNative[i] = true
+			break
+		}
+	}
+	if len(matchedNative) > 0 {
+		kept := make([]devicewire.ShareProjectionMessage, 0, len(p.Messages)-len(matchedNative)+len(receipts))
+		for i, m := range p.Messages {
+			if !matchedNative[i] {
+				kept = append(kept, m)
+			}
+		}
+		p.Messages = kept
+	}
+	for _, r := range receipts {
+		if r.State == "delivered" {
+			p.Messages = append(p.Messages, devicewire.ShareProjectionMessage{
+				Submission: true,
+				Identity:   shareHash([]byte("submission:" + r.ID)),
+				FirstSeen:  r.Sequence,
+				Timestamp:  r.Created,
+				Message: devicewire.PublicShareMessage{
+					Role: devicewire.PublicShareRoleUser,
+					Text: r.Text,
+				},
+			})
+		}
+	}
 }
 
 func (d *Devices) newSnapshot(ctx context.Context, machine, session string) (shareSnapshot, error) {
@@ -922,28 +989,33 @@ func (d *Devices) preparePreview(ctx context.Context, t *db.ShareTx, p sharePoli
 	v.Version = shareValueHash(v)
 	return v, nil
 }
-func (d *Devices) acknowledged(ctx context.Context, t *db.ShareTx, ack shareAck, p sharePolicy, machine, session string) (sharePreview, error) {
-	var v sharePreview
-	if !ack.Sensitive || ack.Policy != sharePolicyVersion || ack.Preview == "" {
-		return v, shareFail("preview_required")
+
+// resolveShareForSave prepares the sealed message selection for share creation
+// or widening updates without requiring a prior preview or sensitive-content
+// acknowledgement. Plain HTTP origins still enforce insecure_transport=true,
+// and older clients that send preview_id keep their preview validation intact.
+func (d *Devices) resolveShareForSave(ctx context.Context, t *db.ShareTx, ack shareAck, p sharePolicy, machine, session string) (sharePreview, error) {
+	origin, handle := d.sharingOrigin()
+	if origin == "" || len(handle) != 16 {
+		return sharePreview{}, shareFail("public_origin_unavailable")
 	}
-	if err := t.Object(ack.Preview, "preview", shareActor(devicewire.CallerOf(ctx)), &v); err != nil {
-		return v, shareFail("preview_changed")
+	if err := ack.validate(origin); err != nil {
+		return sharePreview{}, err
 	}
-	if v.Snapshot.Machine != machine || v.Snapshot.Session != session || shareValueHash(p) != shareValueHash(v.Policy) {
-		return v, shareFail("preview_changed")
+	if ack.Preview != "" {
+		var v sharePreview
+		if err := t.Object(ack.Preview, "preview", shareActor(devicewire.CallerOf(ctx)), &v); err != nil {
+			return v, shareFail("preview_changed")
+		}
+		if !time.Now().Before(v.Expires) || v.Snapshot.Machine != machine || v.Snapshot.Session != session || shareValueHash(p) != shareValueHash(v.Policy) {
+			return v, shareFail("preview_changed")
+		}
+		if _, err := d.requireAuthority(ctx, v.Snapshot.Owner); err != nil {
+			return v, err
+		}
+		return v, nil
 	}
-	origin, _ := d.sharingOrigin()
-	if origin == "" {
-		return v, shareFail("public_origin_unavailable")
-	}
-	if strings.HasPrefix(origin, "http://") && !ack.Insecure {
-		return v, shareFail("insecure_transport_ack_required")
-	}
-	if _, err := d.requireAuthority(ctx, v.Snapshot.Owner); err != nil {
-		return v, err
-	}
-	return v, nil
+	return d.preparePreview(ctx, t, p, machine, session)
 }
 
 var reservedShareCallFields = []string{

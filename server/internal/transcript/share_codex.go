@@ -41,6 +41,10 @@ func projectCodexShare(ctx context.Context, data []byte, source, incarnation str
 	}
 	omit := func(reason string) {
 		out.Omitted++
+		if out.OmissionCounts == nil {
+			out.OmissionCounts = map[string]int{}
+		}
+		out.OmissionCounts[reason]++
 		for _, r := range out.Omissions {
 			if r == reason {
 				return

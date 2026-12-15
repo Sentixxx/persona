@@ -290,6 +290,10 @@ func ProjectAgyShareBytes(ctx context.Context, data []byte, source, incarnation 
 
 	omit := func(reason string) {
 		out.Omitted++
+		if out.OmissionCounts == nil {
+			out.OmissionCounts = map[string]int{}
+		}
+		out.OmissionCounts[reason]++
 		if !slices.Contains(out.Omissions, reason) {
 			out.Omissions = append(out.Omissions, reason)
 		}
@@ -388,7 +392,11 @@ func ProjectAgyShareBytes(ctx context.Context, data []byte, source, incarnation 
 			// USER_EXPLICIT is emitted for direct terminal/desktop typing, external
 			// RPC, A2A and assistant prompts alike. Omit as unknown_provenance so
 			// only verified share_submission_receipts publish human messages.
-			omit("unknown_provenance")
+			if step.Source == "SUBAGENT" {
+				omit("relayed_turn")
+			} else {
+				omit("unknown_provenance")
+			}
 		case "PLANNER_RESPONSE":
 			status := strings.ToUpper(strings.TrimSpace(step.Status))
 			switch status {

@@ -147,16 +147,16 @@ func (n *Node) shareProjection(ctx context.Context, params json.RawMessage) (dev
 	if n.state == nil {
 		return devicewire.ShareProjection{Reason: "source_changed", Messages: []devicewire.ShareProjectionMessage{}}, nil
 	}
-	if p.ClaimCreationID != "" {
+	if p.ClaimCreationID.Valid() {
 		state, ok := n.state.get(p.SessionID)
-		if !ok || p.Inspect || state.CreationID != p.ClaimCreationID || state.Incarnation != p.Incarnation || p.Incarnation == "" {
+		if !ok || p.Inspect || state.CreationID != string(p.ClaimCreationID) || state.Incarnation != p.Incarnation || p.Incarnation == "" {
 			return devicewire.ShareProjection{Reason: "source_changed", Messages: []devicewire.ShareProjectionMessage{}}, nil
 		}
 	}
 	projection, err := n.captureShareProjection(ctx, p)
-	if err == nil && projection.Complete && p.ClaimCreationID != "" {
+	if err == nil && projection.Complete && p.ClaimCreationID.Valid() {
 		state, ok := n.state.get(p.SessionID)
-		projection.ReceiptVerified = ok && state.CreationID == p.ClaimCreationID && state.Incarnation == p.Incarnation
+		projection.ReceiptVerified = ok && state.CreationID == string(p.ClaimCreationID) && state.Incarnation == p.Incarnation
 		if !projection.ReceiptVerified {
 			return devicewire.ShareProjection{Reason: "source_changed", Messages: []devicewire.ShareProjectionMessage{}}, nil
 		}
@@ -211,7 +211,7 @@ func (n *Node) captureShareProjection(ctx context.Context, p devicewire.SharePro
 				return deny("source_changed")
 			}
 		}
-		if !companion && p.AgyConversation == "" && !p.Inspect && !p.BindPane && p.ClaimCreationID == "" {
+		if !companion && p.AgyConversation == "" && !p.Inspect && !p.BindPane && !p.ClaimCreationID.Valid() {
 			return deny("source_changed")
 		}
 		agyDir := n.agyRootFor(agyConv)

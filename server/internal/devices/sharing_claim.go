@@ -329,12 +329,76 @@ func (d *Devices) shareClaimInspect(w http.ResponseWriter, r *http.Request) erro
 	return shareEncode(w, resp)
 }
 
+func mapClaimConfirmErr(err error) error {
+	switch {
+	case errors.Is(err, db.ErrEnrollmentConflict):
+		return shareFail("ownership_conflict")
+	case errors.Is(err, db.ErrClaimNotFound):
+		return shareMissing()
+	case errors.Is(err, db.ErrClaimChanged):
+		return shareFail("inspection_changed")
+	case errors.Is(err, db.ErrOwnerAdmission):
+		return shareFault{403, "owner_enrollment_required"}
+	default:
+		return err
+	}
+}
+
+// claimBindDirect verifies node capability and live transcript continuity, then
+// atomically writes session_share_ownership + session_attribution_audit via the
+// existing ConfirmSessionClaim / ConfirmOwnerSelfClaim DB methods.
+func (d *Devices) claimBindDirect(ctx context.Context, machine, session string, target shareClaimTarget) (db.SessionShareOwnership, error) {
+	if err := d.checkShareNodeCapability(machine, session); err != nil {
+		return db.SessionShareOwnership{}, err
+	}
+	c := devicewire.CallerOf(ctx)
+	var o db.SessionShareOwnership
+	if target.kind == shareClaimKindCandidate {
+		o = db.SessionShareOwnership{
+			Machine:     machine,
+			SessionID:   session,
+			Issuer:      target.candidate.Issuer,
+			Subject:     target.candidate.CandidateSubject,
+			Generation:  target.candidate.Generation,
+			Incarnation: target.candidate.Incarnation,
+		}
+	} else {
+		o = db.SessionShareOwnership{
+			Machine:     machine,
+			SessionID:   session,
+			Issuer:      c.Issuer,
+			Generation:  target.authority.Generation,
+			Incarnation: rand.Text(),
+		}
+	}
+	var creationID string
+	if target.candidate != nil {
+		creationID = target.candidate.CreationID
+	}
+	p, err := d.projectShareWithReceipt(ctx, o, nil, creationID)
+	if err != nil {
+		return db.SessionShareOwnership{}, err
+	}
+	if target.kind == shareClaimKindCandidate {
+		if p.Frontier.Incarnation != target.candidate.Incarnation {
+			return db.SessionShareOwnership{}, shareFail("source_changed")
+		}
+		o, err = d.shareDB().ConfirmSessionClaim(ctx, machine, session, c, target.authority, target.candidate.Incarnation, shareValueHash(p.Frontier), p.AgyConversation)
+	} else {
+		o, err = d.shareDB().ConfirmOwnerSelfClaim(ctx, machine, session, c, target.authority, p.Frontier.Incarnation, shareValueHash(p.Frontier), p.AgyConversation)
+	}
+	if err != nil {
+		return db.SessionShareOwnership{}, mapClaimConfirmErr(err)
+	}
+	return o, nil
+}
+
 func (d *Devices) shareClaimConfirm(w http.ResponseWriter, r *http.Request) error {
 	var req shareClaimConfirmRequest
 	if err := shareJSON(w, r, &req); err != nil {
 		return err
 	}
-	if !req.Confirmed || req.ID == "" || req.Version == "" {
+	if !req.Confirmed || (req.ID == "") != (req.Version == "") {
 		return shareFault{400, "invalid_request"}
 	}
 	c := devicewire.CallerOf(r.Context())
@@ -342,6 +406,19 @@ func (d *Devices) shareClaimConfirm(w http.ResponseWriter, r *http.Request) erro
 	target, err := d.claimSessionContext(r.Context(), machine, session)
 	if err != nil {
 		return err
+	}
+	if req.ID == "" {
+		o, err := d.claimBindDirect(r.Context(), machine, session, target)
+		if err != nil {
+			return err
+		}
+		shareReport(w, target.authority)
+		return shareEncode(w, shareClaimConfirmResponse{
+			OwnerSubject:  o.Subject,
+			OwnerRevision: o.Revision,
+			Incarnation:   o.Incarnation,
+			AuditID:       o.AuditID,
+		})
 	}
 	actor := shareClaimActor(c)
 	var insp shareClaimInspection
@@ -386,18 +463,7 @@ func (d *Devices) shareClaimConfirm(w http.ResponseWriter, r *http.Request) erro
 		o, err = d.shareDB().ConfirmOwnerSelfClaim(r.Context(), machine, session, c, target.authority, snap.Owner.Incarnation, shareValueHash(p.Frontier), p.AgyConversation)
 	}
 	if err != nil {
-		switch {
-		case errors.Is(err, db.ErrEnrollmentConflict):
-			return shareFail("ownership_conflict")
-		case errors.Is(err, db.ErrClaimNotFound):
-			return shareMissing()
-		case errors.Is(err, db.ErrClaimChanged):
-			return shareFail("inspection_changed")
-		case errors.Is(err, db.ErrOwnerAdmission):
-			return shareFault{403, "owner_enrollment_required"}
-		default:
-			return err
-		}
+		return mapClaimConfirmErr(err)
 	}
 	shareReport(w, target.authority)
 	return shareEncode(w, shareClaimConfirmResponse{

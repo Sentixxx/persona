@@ -150,6 +150,10 @@ func privateShareComponent(text string) bool {
 func FilterShareProjection(projection *devicewire.ShareProjection) {
 	omit := func() {
 		projection.Omitted++
+		if projection.OmissionCounts == nil {
+			projection.OmissionCounts = map[string]int{}
+		}
+		projection.OmissionCounts["forwarded_content"]++
 		if !slices.Contains(projection.Omissions, "forwarded_content") {
 			projection.Omissions = append(projection.Omissions, "forwarded_content")
 		}
@@ -365,6 +369,10 @@ func projectShareBytes(ctx context.Context, data []byte, source, incarnation str
 	}
 	omission := func(reason string) {
 		out.Omitted++
+		if out.OmissionCounts == nil {
+			out.OmissionCounts = map[string]int{}
+		}
+		out.OmissionCounts[reason]++
 		for _, r := range out.Omissions {
 			if r == reason {
 				return
