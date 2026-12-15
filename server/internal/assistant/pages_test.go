@@ -511,6 +511,49 @@ func TestPageTapDelivery(t *testing.T) {
 	}
 }
 
+type stubPageTurnStore struct {
+	pageStore
+	targets func() []db.AssistantPageTurnTarget
+}
+
+func (store stubPageTurnStore) AssistantPageTurnTargets(context.Context) ([]db.AssistantPageTurnTarget, error) {
+	return store.targets(), nil
+}
+
+func TestLoadPageTurnsPreservesConcurrentAwaitPageTurn(t *testing.T) {
+	service := &Service{}
+	service.awaitPageTurn("mac-old", "conv-old")
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	store := stubPageTurnStore{targets: func() []db.AssistantPageTurnTarget {
+		close(entered)
+		<-release
+		return []db.AssistantPageTurnTarget{{Machine: "mac-db", Conversation: "conv-db"}}
+	}}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		service.loadPageTurns(t.Context(), store)
+	}()
+	<-entered
+	service.awaitPageTurn("mac-live", "conv-live")
+	close(release)
+	<-done
+	if got, ok := service.pageTurnMachine("mac-db", "conv-db"); !ok || got != "mac-db" {
+		t.Fatalf("stored target = (%q, %v), want (mac-db, true)", got, ok)
+	}
+	if got, ok := service.pageTurnMachine("mac-live", "conv-live"); !ok || got != "mac-live" {
+		t.Fatalf("concurrent target = (%q, %v), want (mac-live, true)", got, ok)
+	}
+	if got, ok := service.pageTurnMachine("mac-old", "conv-old"); ok {
+		t.Fatalf("stale target before reload should be pruned, got (%q, true)", got)
+	}
+	service.loadPageTurns(t.Context(), stubPageTurnStore{targets: func() []db.AssistantPageTurnTarget { return nil }})
+	if got, ok := service.pageTurnMachine("mac-live", "conv-live"); ok {
+		t.Fatalf("completed target should be pruned on subsequent reload, got (%q, true)", got)
+	}
+}
+
 // A page whose conversation is gone goes to the main conversation, and says so; a failed delivery keeps the owner's
 // values for Retry; a page of the main conversation goes to whichever conversation is the main one now.
 func TestPageTapRedirectAndRetry(t *testing.T) {
