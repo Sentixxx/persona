@@ -330,6 +330,31 @@ func TestProjectShareErrorClassification(t *testing.T) {
 		assertFault(t, err, http.StatusConflict, "mesh_machine_unsupported")
 	})
 
+	t.Run("mesh-carried derived machine with hub-issued authority is not refused as mesh", func(t *testing.T) {
+		d := New(Options{})
+		auth := devicewire.ShareAuthority{Issuer: owner.Issuer, Machine: machineID, Generation: owner.Generation}
+		d.cfg = devicewire.Config{ShareAuthorities: map[string]devicewire.ShareAuthority{machineID: auth}}
+		m := &Machine{d: d, cfg: MachineConfig{ID: machineID, Kind: kindHub}, derived: true, online: true, info: capableInfo}
+		d.fleet.derivedByID = map[string]*Machine{machineID: m}
+		if d.meshShareBlocked(machineID) {
+			t.Fatal("derived machine with a current authority refused as mesh")
+		}
+		if a, err := d.requireAuthority(context.Background(), owner); err != nil || a != auth {
+			t.Fatalf("requireAuthority = %+v %v", a, err)
+		}
+		// Another generation (the hub re-bound the id to another path) stays refused.
+		stale := owner
+		stale.Generation = "previous-path-generation"
+		_, err := d.requireAuthority(context.Background(), stale)
+		assertFault(t, err, http.StatusConflict, "authority_unavailable")
+		// Withdrawn: back to mesh_machine_unsupported.
+		d.mu.Lock()
+		d.cfg.ShareAuthorities = map[string]devicewire.ShareAuthority{}
+		d.mu.Unlock()
+		_, err = d.requireAuthority(context.Background(), owner)
+		assertFault(t, err, http.StatusConflict, "mesh_machine_unsupported")
+	})
+
 	// Authority and ownership security boundaries stay intact.
 	t.Run("stale or missing authority on direct machine stays authority_unavailable", func(t *testing.T) {
 		env := newEnv(t, capableInfo, func(context.Context, string, json.RawMessage) (any, error) {

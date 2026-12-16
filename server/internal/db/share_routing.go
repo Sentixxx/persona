@@ -18,6 +18,13 @@ type ShareRoute struct {
 // ShareRouting admits only a live authoritative roster identity. The caller has
 // resolved this machine from the hub's roster, never from manager-reported state.
 func (d *DB) ShareRouting(ctx context.Context, issuer, machine, manager string) (ShareRoute, error) {
+	return d.ShareRoutingBound(ctx, issuer, machine, manager, "")
+}
+
+// ShareRoutingBound is ShareRouting for a machine whose id stands for a path the
+// hub verified (a mesh member's computer): a different binding retires the
+// previous generation, as a different manager does.
+func (d *DB) ShareRoutingBound(ctx context.Context, issuer, machine, manager, binding string) (ShareRoute, error) {
 	var route ShareRoute
 	route.Manager = manager
 	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
@@ -36,13 +43,13 @@ func (d *DB) ShareRouting(ctx context.Context, issuer, machine, manager string) 
 			return err
 		}
 		generation := rand.Text()
-		if _, err := tx.Exec(ctx, `INSERT INTO share_machine_authorities(issuer,machine_id,manager_id,generation) VALUES($1,$2,$3,$4)
-   ON CONFLICT(issuer,machine_id) DO UPDATE SET manager_id=EXCLUDED.manager_id,generation=EXCLUDED.generation,retired_at=NULL
-   WHERE share_machine_authorities.manager_id<>EXCLUDED.manager_id OR share_machine_authorities.retired_at IS NOT NULL`, issuer, machine, manager, generation); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO share_machine_authorities(issuer,machine_id,manager_id,generation,binding) VALUES($1,$2,$3,$4,$5)
+   ON CONFLICT(issuer,machine_id) DO UPDATE SET manager_id=EXCLUDED.manager_id,generation=EXCLUDED.generation,binding=EXCLUDED.binding,retired_at=NULL
+   WHERE share_machine_authorities.manager_id<>EXCLUDED.manager_id OR share_machine_authorities.binding<>EXCLUDED.binding OR share_machine_authorities.retired_at IS NOT NULL`, issuer, machine, manager, generation, binding); err != nil {
 			return err
 		}
 		route.Authority.Issuer, route.Authority.Machine = issuer, machine
-		return tx.QueryRow(ctx, `SELECT generation FROM share_machine_authorities WHERE issuer=$1 AND machine_id=$2 AND manager_id=$3 AND retired_at IS NULL`, issuer, machine, manager).Scan(&route.Authority.Generation)
+		return tx.QueryRow(ctx, `SELECT generation FROM share_machine_authorities WHERE issuer=$1 AND machine_id=$2 AND manager_id=$3 AND binding=$4 AND retired_at IS NULL`, issuer, machine, manager, binding).Scan(&route.Authority.Generation)
 	})
 	return route, err
 }

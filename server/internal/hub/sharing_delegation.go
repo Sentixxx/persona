@@ -281,7 +281,7 @@ func (h *Hub) verifyShareDelegation(ctx context.Context, managerID, machineID st
 	if err != nil || !ok {
 		return zero
 	}
-	route, err := routeStore.ShareRouting(ctx, issuer, machineID, managerID)
+	route, err := h.shareRoute(ctx, routeStore, machineID, managerID)
 	if err != nil {
 		return zero
 	}

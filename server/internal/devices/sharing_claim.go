@@ -102,7 +102,7 @@ func (d *Devices) canClaimSession(ctx context.Context, machine, session string) 
 	if store == nil || c.CredentialID == "" || c.Kind != "device" || c.Issuer == "" || c.OwnerSubject == "" || c.BindingRevision < 1 || c.AdmissionID == "" {
 		return devicewire.ShareAuthority{}, "", false
 	}
-	if d.isAssistantSession(machine, session) || d.isDerivedMachine(machine) {
+	if d.isAssistantSession(machine, session) || d.meshShareBlocked(machine) {
 		return devicewire.ShareAuthority{}, "", false
 	}
 	owner, err := store.SessionShareOwner(ctx, machine, session)
@@ -158,7 +158,7 @@ func (d *Devices) claimSessionContext(ctx context.Context, machine, session stri
 		if d.isAssistantSession(machine, session) {
 			return shareClaimTarget{}, shareFail("source_unsupported")
 		}
-		if d.isDerivedMachine(machine) {
+		if d.meshShareBlocked(machine) {
 			return shareClaimTarget{}, shareFail("mesh_machine_unsupported")
 		}
 		a, ok := d.currentShareAuthority(machine)
@@ -176,7 +176,7 @@ func (d *Devices) claimSessionContext(ctx context.Context, machine, session stri
 	if d.isAssistantSession(machine, session) {
 		return shareClaimTarget{}, shareFail("source_unsupported")
 	}
-	if d.isDerivedMachine(machine) {
+	if d.meshShareBlocked(machine) {
 		return shareClaimTarget{}, shareFail("mesh_machine_unsupported")
 	}
 	a, ok := d.currentShareAuthority(machine)

@@ -2958,7 +2958,7 @@ server's transport warning is shown and needs a second confirmation. The link ap
 lists existing links without tokens, narrows them (work details off, future off, shorter lifetime) without a new
 preview, and revokes after a destructive confirmation. Create is never retried automatically, every request names its
 manager with `X-Persona-Manager`, and responses that arrive after the session or manager changed are dropped.
-Sessions on a computer reached through another hub of the group are not shareable from the web yet.
+Sessions on a computer reached through another hub of the group are shareable once the center vouches for its path (`docs/server/agent-sharing.md`, "Creation receipts and source capability"); otherwise the dialog shows `mesh_machine_unsupported`.
 
 The public viewer is a separate document and build: `public-share/` with `vite.public.config.ts`, emitted to
 `dist/public-share/index.html` and `dist/public-share/share-assets/` and served by the hub only on the configured

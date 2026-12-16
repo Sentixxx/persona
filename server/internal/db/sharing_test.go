@@ -69,6 +69,38 @@ func TestShareRoutingIdentityAndAssignmentGenerations(t *testing.T) {
 		t.Fatal("retired capability became routable")
 	}
 }
+func TestShareRoutingBindingRotatesGeneration(t *testing.T) {
+	d := open(t)
+	ctx := context.Background()
+	issuer := "synthetic-binding-authority"
+	machine := "synthetic-machine@synthetic-member"
+	if err := d.SaveBusIdentity(ctx, BusIdentity{ID: "synthetic-carrier", Role: "manager", Name: "Synthetic carrier"}, "synthetic-carrier-hash"); err != nil {
+		t.Fatal(err)
+	}
+	first, err := d.ShareRoutingBound(ctx, issuer, machine, "synthetic-carrier", "hub:member-a/computer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := d.ShareRoutingBound(ctx, issuer, machine, "synthetic-carrier", "hub:member-a/computer")
+	if err != nil || again.Authority != first.Authority {
+		t.Fatalf("same binding changed the generation: %v %+v %+v", err, first.Authority, again.Authority)
+	}
+	moved, err := d.ShareRoutingBound(ctx, issuer, machine, "synthetic-carrier", "hub:member-b/computer")
+	if err != nil || moved.Authority.Generation == first.Authority.Generation {
+		t.Fatalf("a new path kept the generation: %v", err)
+	}
+	if d.VerifyShareAuthority(ctx, "synthetic-carrier", first.Authority) == nil {
+		t.Fatal("the previous path's authority stayed valid")
+	}
+	back, err := d.ShareRoutingBound(ctx, issuer, machine, "synthetic-carrier", "hub:member-a/computer")
+	if err != nil || back.Authority.Generation == first.Authority.Generation || back.Authority.Generation == moved.Authority.Generation {
+		t.Fatalf("returning to a path revived an old generation: %v", err)
+	}
+	roster, err := d.ShareRouting(ctx, issuer, machine, "synthetic-carrier")
+	if err != nil || roster.Authority.Generation == back.Authority.Generation {
+		t.Fatalf("an unbound roster route reused the bound generation: %v", err)
+	}
+}
 func TestShareCreationReceiptRequiresDurableMatchingState(t *testing.T) {
 	d := open(t)
 	ctx := context.Background()

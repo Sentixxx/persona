@@ -614,6 +614,7 @@ func TestSingleOwnerSelfClaimHTTPFlowAndRefusals(t *testing.T) {
 	issuer := "issuer-single-" + rand.Text()
 	machine := "m-single-" + rand.Text()
 	meshMachine := "m-mesh-" + rand.Text()
+	trustedMesh := "m-mesh-trusted-" + rand.Text()
 	oldMachine := "m-old-noproj-" + rand.Text()
 	oldAgyMachine := "m-old-noagy-" + rand.Text()
 	gen := "gen-" + rand.Text()
@@ -623,6 +624,7 @@ func TestSingleOwnerSelfClaimHTTPFlowAndRefusals(t *testing.T) {
 	authMain := devicewire.ShareAuthority{Issuer: issuer, Machine: machine, Generation: gen}
 	authOld := devicewire.ShareAuthority{Issuer: issuer, Machine: oldMachine, Generation: gen}
 	authOldAgy := devicewire.ShareAuthority{Issuer: issuer, Machine: oldAgyMachine, Generation: gen}
+	authMesh := devicewire.ShareAuthority{Issuer: issuer, Machine: trustedMesh, Generation: "gen-mesh-" + rand.Text()}
 
 	callerSingle := devicewire.Caller{
 		Kind: "device", Issuer: issuer, CredentialID: "cred-single-1",
@@ -724,10 +726,13 @@ func TestSingleOwnerSelfClaimHTTPFlowAndRefusals(t *testing.T) {
 			machine:       authMain,
 			oldMachine:    authOld,
 			oldAgyMachine: authOldAgy,
+			trustedMesh:   authMesh, // a mesh member's computer the hub vouches for (hub/sharing_authority.go)
 		},
 	}
 	attachMockNode(d, machine, []string{nodeproto.Sessions, devicewire.ProjectionCapability, devicewire.AgyProjectionCapability}, false)
 	attachMockNode(d, meshMachine, []string{nodeproto.Sessions, devicewire.ProjectionCapability, devicewire.AgyProjectionCapability}, true)
+	attachMockNode(d, trustedMesh, []string{nodeproto.Sessions, devicewire.ProjectionCapability, devicewire.AgyProjectionCapability}, true)
+	d.byID[trustedMesh].sessions = []proto.Session{{SessionID: cliSID, Title: "Mesh CLI session", Agent: "claude"}}
 	attachMockNode(d, oldMachine, []string{nodeproto.Sessions}, false)
 	attachMockNode(d, oldAgyMachine, []string{nodeproto.Sessions, devicewire.ProjectionCapability}, false)
 	d.byID[machine].sessions = []proto.Session{
@@ -875,6 +880,37 @@ func TestSingleOwnerSelfClaimHTTPFlowAndRefusals(t *testing.T) {
 		t.Fatalf("mesh GET ownership-claim = %d %+v, want 409 mesh_machine_unsupported", code, meshClaim)
 	}
 
+	// 3a. A mesh member's computer with hub-issued authority: the same single-owner flow as a direct machine, and the
+	// authority still has to match (a request without it, or with another machine's, is refused).
+	meshBase := "/api/v1/sessions/" + trustedMesh + "/" + cliSID
+	code, trustedCat := call(callerSingle, &authMesh, "GET", meshBase+"/share-catalog", nil)
+	if code != 200 || trustedCat["reason"] != "ownership_unbound" || trustedCat["can_claim"] != true {
+		t.Fatalf("trusted mesh catalog = %d %+v, want can_claim=true", code, trustedCat)
+	}
+	if code, out := call(callerSingle, &authMain, "GET", meshBase+"/ownership-claim", nil); code == 200 {
+		t.Fatalf("trusted mesh claim with another machine's authority = %d %+v", code, out)
+	}
+	code, meshInsp := call(callerSingle, &authMesh, "GET", meshBase+"/ownership-claim", nil)
+	if code != 200 || meshInsp["verification_id"] == nil {
+		t.Fatalf("trusted mesh GET ownership-claim = %d %+v", code, meshInsp)
+	}
+	code, meshConfirmed := call(callerSingle, &authMesh, "POST", meshBase+"/ownership-claim", map[string]any{
+		"verification_id": meshInsp["verification_id"], "verification_version": meshInsp["verification_version"], "confirmed": true,
+	})
+	if code != 200 || meshConfirmed["owner_subject"] != subjectA {
+		t.Fatalf("trusted mesh confirm = %d %+v", code, meshConfirmed)
+	}
+	if code, after := call(callerSingle, &authMesh, "GET", meshBase+"/share-catalog", nil); code != 200 || after["can_share"] != true {
+		t.Fatalf("trusted mesh post-claim catalog = %d %+v, want can_share=true", code, after)
+	}
+	// The hub stops vouching for it (its authority leaves the hand-over): sharing refuses it again.
+	d.mu.Lock()
+	delete(d.cfg.ShareAuthorities, trustedMesh)
+	d.mu.Unlock()
+	if code, after := call(callerSingle, &authMesh, "GET", meshBase+"/share-catalog", nil); code != 200 || after["can_share"] == true || after["reason"] != "mesh_machine_unsupported" {
+		t.Fatalf("withdrawn mesh catalog = %d %+v, want mesh_machine_unsupported", code, after)
+	}
+
 	code, oldCat := call(callerSingle, &authOld, "GET", "/api/v1/sessions/"+oldMachine+"/"+cliSID+"/share-catalog", nil)
 	if code != 200 || oldCat["reason"] != proto.CodeNodeOutdated || oldCat["can_claim"] == true {
 		t.Fatalf("old node catalog = %d %+v, want node_outdated without can_claim", code, oldCat)
@@ -926,8 +962,8 @@ func TestSingleOwnerSelfClaimHTTPFlowAndRefusals(t *testing.T) {
 			foundSelfClaimOwn++
 		}
 	}
-	if foundSelfClaimOwn != 2 {
-		t.Fatalf("expected 2 owner_self_claim ownership rows, got %d in %+v", foundSelfClaimOwn, ownerships)
+	if foundSelfClaimOwn != 3 { // local CLI, Antigravity CLI and the trusted mesh machine's session (3a)
+		t.Fatalf("expected 3 owner_self_claim ownership rows, got %d in %+v", foundSelfClaimOwn, ownerships)
 	}
 	audits, _ := inv["attribution_audits"].([]any)
 	foundSelfClaimAudit := 0
@@ -937,7 +973,7 @@ func TestSingleOwnerSelfClaimHTTPFlowAndRefusals(t *testing.T) {
 			foundSelfClaimAudit++
 		}
 	}
-	if foundSelfClaimAudit != 2 {
-		t.Fatalf("expected 2 owner_self_claim audit rows, got %d in %+v", foundSelfClaimAudit, audits)
+	if foundSelfClaimAudit != 3 {
+		t.Fatalf("expected 3 owner_self_claim audit rows, got %d in %+v", foundSelfClaimAudit, audits)
 	}
 }

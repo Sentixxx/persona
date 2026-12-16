@@ -1123,7 +1123,7 @@ func (d *Devices) shareInspect(w http.ResponseWriter, r *http.Request) error {
 	if candidate, err := d.shareDB().SessionShareClaimCandidate(r.Context(), machine, session); err != nil || candidate != nil {
 		return shareMissing()
 	}
-	if d.isDerivedMachine(machine) {
+	if d.meshShareBlocked(machine) {
 		return shareFail("mesh_machine_unsupported")
 	}
 	a, ok := d.currentShareAuthority(machine)
@@ -1189,7 +1189,7 @@ func (d *Devices) shareAttribute(w http.ResponseWriter, r *http.Request) error {
 		return shareFault{400, "invalid_request"}
 	}
 	machine, session := r.PathValue("mid"), r.PathValue("sid")
-	if d.isDerivedMachine(machine) {
+	if d.meshShareBlocked(machine) {
 		return shareFail("mesh_machine_unsupported")
 	}
 	if d.isAssistantSession(machine, session) {
@@ -1206,7 +1206,7 @@ func (d *Devices) shareAttribute(w http.ResponseWriter, r *http.Request) error {
 	if snap.Version != req.Version || snap.Machine != r.PathValue("mid") || snap.Session != r.PathValue("sid") || inspection.Admin != c.CredentialID {
 		return shareFail("inspection_changed")
 	}
-	if d.isDerivedMachine(snap.Machine) {
+	if d.meshShareBlocked(snap.Machine) {
 		return shareFail("mesh_machine_unsupported")
 	}
 	if d.isAssistantSession(snap.Machine, snap.Session) {
@@ -1324,7 +1324,7 @@ func (d *Devices) shareAdminInventory(w http.ResponseWriter, r *http.Request) er
 	}
 	for _, cand := range candidates {
 		authority, current := d.currentShareAuthority(cand.Machine)
-		if !current || authority.Issuer != cand.Issuer || authority.Generation != cand.Generation || d.isDerivedMachine(cand.Machine) {
+		if !current || authority.Issuer != cand.Issuer || authority.Generation != cand.Generation || d.meshShareBlocked(cand.Machine) {
 			continue
 		}
 		key := sessionKey(cand.Machine, cand.SessionID)

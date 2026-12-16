@@ -424,6 +424,17 @@ func (h *Hub) applyDeviceStatesFrom(owner string, st devicewire.States) {
 	if heldBefore != st.OwnList {
 		h.devicesConfigChanged() // its hand-over carries machines, or no longer does
 	}
+	if owner == h.devicesOwner() {
+		// A mesh member's computer appeared, left or took another path: the carrier's share authorities follow.
+		fp := h.meshShareFingerprint()
+		d.mu.Lock()
+		changed := fp != d.meshShares
+		d.meshShares = fp
+		d.mu.Unlock()
+		if changed {
+			h.devicesConfigChanged()
+		}
+	}
 	if st.OwnList && h.ownsList(owner) {
 		go h.settleOwnList(owner) // hub.json's machines it keeps now move out (machines_kept.go)
 	}
