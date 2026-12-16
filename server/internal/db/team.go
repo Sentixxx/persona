@@ -203,12 +203,6 @@ func (d *DB) EnsureTeamRoute(ctx context.Context, r TeamRoute) (TeamRoute, error
 		WHERE conversation=$1 AND route_key=$2 AND state<>'closed'`, r.Conversation, r.RouteKey))
 }
 
-// CloseTeamRoute closes route id: its key is free for another route, and nothing is dispatched through it again.
-func (d *DB) CloseTeamRoute(ctx context.Context, id string) error {
-	_, err := d.pool.Exec(ctx, `UPDATE team_routes SET state='closed',last_used_at=now() WHERE id=$1`, id)
-	return err
-}
-
 // MarkTeamRouteDigested records that route id digested execution item seq of machine/session. It answers false when
 // that reply (or a later one of the same session) was digested already, so a settle that fires twice digests once.
 func (d *DB) MarkTeamRouteDigested(ctx context.Context, id, machine, session string, seq int) (bool, error) {
@@ -294,14 +288,6 @@ func nullableJSON(raw json.RawMessage) any {
 		return nil
 	}
 	return string(raw)
-}
-
-// SettleTeamDirectives settles conversation's dispatched delegations to execution conversation session: its turn
-// reported back.
-func (d *DB) SettleTeamDirectives(ctx context.Context, conversation, session string) error {
-	_, err := d.pool.Exec(ctx, `UPDATE team_directives SET state='settled',updated_at=now()
-		WHERE conversation=$1 AND resolved_session=$2 AND op='delegate' AND state='dispatched'`, conversation, session)
-	return err
 }
 
 // OpenTeamDirectives are the directives a restart must look at again (proposed, awaiting approval, dispatching),

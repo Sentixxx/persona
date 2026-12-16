@@ -275,19 +275,26 @@ func (s *Service) teamNewLayer(ctx context.Context, front *db.TeamConversation, 
 		s.teamAskApproval(ctx, front, rec, d)
 		return nil
 	}
-	if err := st.MoveTeamDirective(ctx, rec.OnceID, db.TeamDirectiveUpdate{From: []string{"proposed", "awaiting_approval"}, To: "dispatching"}); err != nil {
+	approval := "auto"
+	if rec.State == "awaiting_approval" {
+		approval = "owner"
+	}
+	decision, _ := json.Marshal(map[string]any{"policy": cmp.Or(policies.HarnessPolicy, teamHarnessOff), "kind": "new",
+		"purpose": h.purpose, "workspace": h.workspace, "readonly": h.readonly, "approval": approval})
+	if err := st.MoveTeamDirective(ctx, rec.OnceID, db.TeamDirectiveUpdate{From: []string{"proposed", "awaiting_approval"}, To: "dispatching",
+		Decision: decision}); err != nil {
 		return err
 	}
 	fail := func(err error) error {
 		_ = st.MoveTeamDirective(ctx, rec.OnceID, db.TeamDirectiveUpdate{From: []string{"dispatching"}, To: "failed", Error: err.Error()})
 		return err
 	}
-	// A route of the same name stays the old conversation's: it is closed, and the new one takes the name.
+	// A route of the same name keeps its conversation (its reports still come back): the new one gets a name of its
+	// own beside it.
+	key := d.Route
 	for _, r := range routes {
-		if r.RouteKey == d.Route && r.Kind == "pinned" {
-			if err := st.CloseTeamRoute(ctx, r.ID); err != nil {
-				return fail(err)
-			}
+		if r.RouteKey == key {
+			key = d.Route + "#" + randomHex(3)
 		}
 	}
 	cfg := s.settings(ctx)
@@ -301,11 +308,21 @@ func (s *Service) teamNewLayer(ctx context.Context, front *db.TeamConversation, 
 	if err != nil {
 		return fail(err)
 	}
-	harness, _ := json.Marshal(map[string]any{"purpose": h.purpose, "workspace": h.workspace, "readonly": h.readonly, "approval": h.approval})
-	route, err := st.EnsureTeamRoute(ctx, db.TeamRoute{ID: "route-" + randomHex(8), Conversation: front.ID, RouteKey: d.Route, Kind: "pinned",
-		ExecMachine: s.canonical(c.MachineID), ExecSession: c.SessionID, TodoID: d.TodoID, Harness: harness, State: "busy"})
-	if err != nil {
-		return fail(err)
+	harness, _ := json.Marshal(map[string]any{"purpose": h.purpose, "workspace": h.workspace, "readonly": h.readonly, "approval": approval})
+	var route db.TeamRoute
+	for try := 0; ; try++ {
+		route, err = st.EnsureTeamRoute(ctx, db.TeamRoute{ID: "route-" + randomHex(8), Conversation: front.ID, RouteKey: key, Kind: "pinned",
+			ExecMachine: s.canonical(c.MachineID), ExecSession: c.SessionID, TodoID: d.TodoID, Harness: harness, State: "busy"})
+		if err != nil {
+			return fail(err)
+		}
+		if route.ExecSession == c.SessionID || try == 3 {
+			break
+		}
+		key = d.Route + "#" + randomHex(3) // another start took the name meanwhile: never record its conversation as this one
+	}
+	if route.ExecSession != c.SessionID {
+		return fail(errors.New("no route name left for the new conversation"))
 	}
 	if err := st.MoveTeamDirective(ctx, rec.OnceID, db.TeamDirectiveUpdate{From: []string{"dispatching"}, To: "dispatched", Dispatched: true,
 		RouteID: route.ID, ResolvedMachine: route.ExecMachine, ResolvedSession: route.ExecSession}); err != nil {
@@ -320,6 +337,10 @@ func (s *Service) teamNewLayer(ctx context.Context, front *db.TeamConversation, 
 // teamAskPrefix starts the id of every card the front raises.
 const teamAskPrefix = "ix_team_"
 
+// teamOwnerDecision makes every front card the owner's own: the front asks the owner, so no supervisor or reviewing
+// model may answer it for them (internalCard).
+var teamOwnerDecision = askUserDecisionClass(whyOnlyOwnerKnow, "")
+
 // teamAsk shows the owner the front's question as a card; the answer comes back as a message to the front.
 func (s *Service) teamAsk(ctx context.Context, front *db.TeamConversation, rec db.TeamDirective, d teamDirective) {
 	st := s.teamDB()
@@ -333,7 +354,7 @@ func (s *Service) teamAsk(ctx context.Context, front *db.TeamConversation, rec d
 	}
 	ix := proto.Interaction{ID: teamAskPrefix + randomHex(6), MachineID: front.MachineID, SessionID: front.ID, SessionTitle: "Persona",
 		Kind: proto.IxQuestion, CanCancel: true, ToolName: "ask_user", ToolInput: args, Questions: []proto.Question{q},
-		CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(askUserWait).UTC()}
+		DecisionClass: teamOwnerDecision, CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(askUserWait).UTC()}
 	if err := st.MoveTeamDirective(ctx, rec.OnceID, db.TeamDirectiveUpdate{From: []string{"dispatching"}, To: "dispatched", Dispatched: true,
 		ResolvedMachine: front.MachineID, ResolvedSession: ix.ID}); err != nil {
 		return
@@ -359,10 +380,17 @@ func (s *Service) teamAnswered(ctx context.Context, front *db.TeamConversation, 
 		return
 	}
 	// Kept first, settled after: an answer that could not be kept leaves its question open (a restart tells the owner).
-	line := i18n.T(lang, "assistant-team.answered", i18n.Args{"answer": answer})
-	if _, err := s.teamAppend(ctx, front, proto.Item{Role: "user", Kind: proto.KindText,
+	line := i18n.T(lang, "assistant-team.answered", i18n.Args{"answer": clipRunes(firstLine(answer), 120)})
+	item := proto.Item{ID: "team-item-" + randomHex(8), Role: "user", Kind: proto.KindText, TS: time.Now().UTC(),
 		Text:     prompts.RenderTeamFrontAnswer(prompts.TeamFrontAnswer{Language: string(lang), Question: question, Answer: answer}),
-		Injected: &proto.Injected{Kind: proto.InjectedSystem, State: "team_answer", Title: question, Line: line}}); err != nil {
+		Injected: &proto.Injected{Kind: proto.InjectedSystem, State: "team_answer", Title: clipRunes(question, 200), Line: line}}
+	if !teamItemFits(item) {
+		// Never a cut copy: the owner is asked to send it as a message instead.
+		_ = st.MoveTeamDirective(ctx, onceID, db.TeamDirectiveUpdate{From: []string{"dispatched"}, To: "failed", Error: "answer too long"})
+		s.teamNotice(ctx, front, "answer_too_long", i18n.T(lang, "assistant-team.answer_too_long"))
+		return
+	}
+	if _, err := s.teamAppend(ctx, front, item); err != nil {
 		s.logf("team %s: keep the answer: %v", front.ID, err)
 		return
 	}
@@ -376,7 +404,7 @@ func (s *Service) teamAskApproval(ctx context.Context, front *db.TeamConversatio
 	yes, no := i18n.T(lang, "assistant-team.approve"), i18n.T(lang, "assistant-team.decline")
 	question := i18n.T(lang, "assistant-team.approve_question", i18n.Args{"brief": clipRunes(d.Brief, 200)})
 	ix := proto.Interaction{ID: teamAskPrefix + randomHex(6), MachineID: front.MachineID, SessionID: front.ID, SessionTitle: "Persona",
-		Kind: proto.IxQuestion, CanCancel: true, ToolName: "ask_user",
+		Kind: proto.IxQuestion, CanCancel: true, ToolName: "ask_user", DecisionClass: teamOwnerDecision,
 		Questions: []proto.Question{{Question: question, Options: []proto.QuestionOption{{Label: yes}, {Label: no}}}},
 		CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(askUserWait).UTC()}
 	s.team.work.Go(func() {

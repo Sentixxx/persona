@@ -97,8 +97,12 @@ about 1,500 characters, its status (`done`, or `needs_you` while one of the owne
 settle that fires twice reports once (`team_routes.last_digest_*`). Turns the front did not ask for (a supervision
 wake-up of Main) come back too; the front decides whether the owner hears of them. Reports arriving within four
 seconds of each other wake the front once, and reports alone run at most three front turns in a row. A report is
-marked as reported only once it is kept, and settles the delegations its conversation was handed. Reports that wait
+marked as reported only once it is kept, and settles the delegations that turn read (never one still waiting in the
+conversation's queue). Reports that wait
 while the mode goes back to single_agent stay in the front's history and wake nothing.
+
+Every card the front raises (`ask_user`, an approval) is the owner's own decision: no supervisor or reviewing model
+may answer it. An answer too long to keep whole fails the question and asks the owner to send it as a message.
 
 ## Policies
 
@@ -107,7 +111,7 @@ Three open interfaces, each picked by name in `Settings.Team` and registered in 
 | Policy | Default | Does |
 | --- | --- | --- |
 | Reuse | `default-main` | `main` reuses the main route; `project:<id>` reuses the project's route or binds its existing leader; anything else needs a harness policy |
-| Harness | `off` (`default` available) | whether and how a new execution conversation starts: purpose, workspace, read only, and whether the owner approves first. Only a read-only one (started in the plan permission mode) the policy approves starts by itself; any other asks the owner on a card. Its work is its first message, so it is never relayed as well. |
+| Harness | `off` (`default` available) | whether and how a new execution conversation starts: purpose, workspace, read only, and whether the owner approves first. Only a read-only one (started in the plan permission mode) the policy approves starts by itself; any other asks the owner on a card. Its work is its first message, so it is never relayed as well; a route name already in use keeps its conversation and the new one gets a name beside it. |
 | Digest | `default` | how an execution reply becomes a report |
 
 Every decision is recorded with its directive (`team_directives.decision`) for later comparison of policies.

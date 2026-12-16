@@ -108,19 +108,23 @@ func (s *Service) teamTurn(ctx context.Context, id, trigger string) {
 	}
 	seq, err := st.BeginTeamTurn(ctx, id, trigger, auto)
 	if errors.Is(err, db.ErrTeamTurnBusy) {
-		s.teamMarkPending(id, trigger)
+		// Another manager's turn, or one a restart cut off that recovery has not ended yet: try again in a while,
+		// never at once (that would spin on the database).
+		time.AfterFunc(teamBusyRetry, func() { s.teamStartTurn(id, trigger) })
 		return
 	}
 	if err != nil {
 		s.logf("team %s: begin a turn: %v", id, err)
 		return
 	}
+	s.teamHold(id, true)
 	defer func() {
 		ectx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
 		if err := st.EndTeamTurn(ectx, id, seq); err != nil {
 			s.logf("team %s: end turn %d: %v", id, seq, err)
 		}
+		s.teamHold(id, false)
 	}()
 	cfg := s.settings(ctx)
 	lang := s.lang(ctx)
@@ -240,12 +244,22 @@ func (s *Service) teamCompact(ctx context.Context, id string, client *ai.Client,
 	}
 }
 
-// teamMarkPending notes input for front id that a running turn (of this or another manager) has not read.
-func (s *Service) teamMarkPending(id, trigger string) {
+// teamBusyRetry is how long a turn waits when its front's turn is taken in the database.
+var teamBusyRetry = 3 * time.Second
+
+// teamHold notes whether this process holds front id's turn in the database (what recovery must leave alone).
+func (s *Service) teamHold(id string, on bool) {
 	b := &s.team
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.keepPendingLocked(id, trigger)
+	if b.holding == nil {
+		b.holding = map[string]bool{}
+	}
+	if on {
+		b.holding[id] = true
+	} else {
+		delete(b.holding, id)
+	}
 }
 
 // teamFix asks the front once to correct an invalid directive block (without streaming: nothing of it is shown).

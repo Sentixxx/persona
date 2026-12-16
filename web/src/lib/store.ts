@@ -498,7 +498,16 @@ export function cardSessionRow(mid: string, sid: string): Session | undefined {
     const row = listedRows().get(id) ?? cardRows.get(id)?.row;
     if (row) return row;
   }
-  return getSession(mid, sid);
+  return getSession(mid, sid) ?? teamFrontRow(mid, sid);
+}
+
+/** Team mode's front (docs/assistant/team-mode.md) is the manager's own conversation and never in a session list: its
+ *  cards are answered as a Persona conversation's are. */
+function teamFrontRow(mid: string, sid: string): Session | undefined {
+  const a = state.assistant;
+  if (!a || a.main_mode !== "team" || !a.main_front || a.main_front !== sid) return undefined;
+  if ((a.main_front_machine_id || a.machine_id) !== mid) return undefined;
+  return { machine_id: mid, session_id: sid, title: "Persona", assistant: true, status: "idle" } as Session;
 }
 
 /** List changes say which off-page rows changed: a changed row is that session's newest word, a removed one (hidden,

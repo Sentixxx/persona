@@ -150,26 +150,6 @@ func (m *teamMemStore) EnsureTeamRoute(_ context.Context, r db.TeamRoute) (db.Te
 	return r, nil
 }
 
-func (m *teamMemStore) CloseTeamRoute(_ context.Context, id string) error {
-	m.tmu.Lock()
-	defer m.tmu.Unlock()
-	if r := m.routes[id]; r != nil {
-		r.State = "closed"
-	}
-	return nil
-}
-
-func (m *teamMemStore) SettleTeamDirectives(_ context.Context, conv, session string) error {
-	m.tmu.Lock()
-	defer m.tmu.Unlock()
-	for _, d := range m.dirs {
-		if d.Conversation == conv && d.ResolvedSession == session && d.Op == "delegate" && d.State == "dispatched" {
-			d.State = "settled"
-		}
-	}
-	return nil
-}
-
 func (m *teamMemStore) MarkTeamRouteDigested(_ context.Context, id, machine, session string, seq int) (bool, error) {
 	m.tmu.Lock()
 	defer m.tmu.Unlock()
@@ -1085,14 +1065,27 @@ func TestTeamReportSettlesDelegation(t *testing.T) {
 	x.send("q", "c1")
 	x.settle()
 	once := teamOnceID(x.front().ID, 1, "d1")
-	x.f.setItems(proto.Item{Seq: 5, Role: "assistant", Kind: proto.KindText, Text: "looked"})
+	delegated := x.sentTo("conv1", 1)
+	if len(delegated) != 1 {
+		t.Fatalf("delegated %q", delegated)
+	}
+	// A turn that did not read the delegation (a supervision wake-up) settles nothing.
+	x.model.script("嗯。")
+	x.f.setItems(proto.Item{Seq: 3, Role: "user", Kind: proto.KindText, Text: "supervision"}, proto.Item{Seq: 4, Role: "assistant", Kind: proto.KindText, Text: "checked tasks"})
+	x.s.teamTurnSettled(context.Background(), "server", "conv1")
+	if d := x.st.directive(once); d.State != "dispatched" {
+		t.Fatalf("a turn that did not read it settled it: %s", d.State)
+	}
+	time.Sleep(3 * teamWakeDelay)
+	x.settle()
+	x.f.setItems(proto.Item{Seq: 5, Role: "user", Kind: proto.KindText, Text: delegated[0]}, proto.Item{Seq: 6, Role: "assistant", Kind: proto.KindText, Text: "looked"})
 	x.s.teamTurnSettled(context.Background(), "server", "conv1")
 	time.Sleep(3 * teamWakeDelay)
 	x.settle()
 	if d := x.st.directive(once); d.State != "settled" {
 		t.Fatalf("directive = %s", d.State)
 	}
-	if second := x.model.calls()[1]; strings.Contains(second.System, "Directives still in progress") || strings.Contains(second.System, "未完成的委派") {
+	if second := x.model.calls()[len(x.model.calls())-1]; strings.Contains(second.System, "Directives still in progress") || strings.Contains(second.System, "未完成的委派") {
 		t.Fatal("a settled delegation is still listed as in progress")
 	}
 }
@@ -1151,16 +1144,12 @@ func TestTeamRecoverLeavesOwnTurn(t *testing.T) {
 	if _, err := x.st.BeginTeamTurn(ctx, front.ID, teamTriggerUser, false); err != nil {
 		t.Fatal(err)
 	}
-	x.s.team.mu.Lock()
-	x.s.team.running = map[string]context.CancelFunc{front.ID: func() {}}
-	x.s.team.mu.Unlock()
+	x.s.teamHold(front.ID, true)
 	x.s.teamRecover(ctx, true)
 	if c := x.front(); c.TurnState != "running" {
 		t.Fatal("this process's own turn was ended")
 	}
-	x.s.team.mu.Lock()
-	x.s.team.running = nil
-	x.s.team.mu.Unlock()
+	x.s.teamHold(front.ID, false)
 }
 
 // The new-execution-conversation path (harness policy "default"): a writable one waits for the owner, and the work
@@ -1212,5 +1201,114 @@ func TestTeamNewLayerAsksThenStartsOnce(t *testing.T) {
 	x.s.relays.mu.Unlock()
 	if queued != 0 {
 		t.Fatal("the new conversation's work was also relayed")
+	}
+}
+
+// Every card the front raises is the owner's own: no supervisor or reviewing model may answer it.
+func TestTeamCardsAreOwnerOnly(t *testing.T) {
+	x := newTeamFixture(t)
+	x.teamOn()
+	x.model.script("问一下。"+control(`{"id":"q1","op":"ask_user","question":"Which pool?","options":["A","B"]}`), "好的，用 A。")
+	x.send("q", "c1")
+	var ix proto.Interaction
+	for deadline := time.Now().Add(3 * time.Second); ix.ID == "" && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		x.s.questions.mu.Lock()
+		for _, q := range x.s.questions.m {
+			ix = q.ix
+		}
+		x.s.questions.mu.Unlock()
+	}
+	if ix.ID == "" || !ix.DecisionClass.Valid() || x.s.internalCard(ix) {
+		t.Fatalf("card = %+v, internal = %v", ix, x.s.internalCard(ix))
+	}
+	x.answerCards(func(q string, _ []proto.QuestionOption) proto.Resolution {
+		return proto.Resolution{Answers: map[string]string{q: "A"}}
+	})
+	x.settle()
+	items := x.items()
+	if last := items[len(items)-1]; last.Text != "好的，用 A。" {
+		t.Fatalf("last = %+v", last)
+	}
+}
+
+// An answer too long to keep whole is never kept cut: the question fails and the owner is told.
+func TestTeamLongAnswerIsNotCut(t *testing.T) {
+	x := newTeamFixture(t)
+	x.teamOn()
+	x.model.script("问一下。" + control(`{"id":"q1","op":"ask_user","question":"Details?"}`))
+	x.send("q", "c1")
+	x.answerCards(func(q string, _ []proto.QuestionOption) proto.Resolution {
+		return proto.Resolution{Answers: map[string]string{q: strings.Repeat("&", 12000)}}
+	})
+	x.settle()
+	if d := x.st.directive(teamOnceID(x.front().ID, 1, "q1")); d.State != "failed" {
+		t.Fatalf("directive = %s", d.State)
+	}
+	items := x.items()
+	if last := items[len(items)-1]; last.Injected == nil || last.Injected.Title != "answer_too_long" {
+		t.Fatalf("last = %+v", last)
+	}
+	for _, it := range items {
+		if it.FullSize > 0 {
+			t.Fatalf("a cut item was kept: %+v", it)
+		}
+	}
+}
+
+// A turn the database says is taken waits and tries again later: no spin, and it runs once the turn is free.
+func TestTeamBusyTurnWaits(t *testing.T) {
+	x := newTeamFixture(t)
+	x.teamOn()
+	old := teamBusyRetry
+	teamBusyRetry = 50 * time.Millisecond
+	t.Cleanup(func() { teamBusyRetry = old })
+	front := x.front()
+	if _, err := x.st.BeginTeamTurn(context.Background(), front.ID, teamTriggerUser, false); err != nil { // a cut-off turn
+		t.Fatal(err)
+	}
+	x.model.script("在。")
+	x.send("q", "c1")
+	time.Sleep(120 * time.Millisecond)
+	if n := len(x.model.calls()); n != 0 {
+		t.Fatalf("%d calls while the turn was taken", n)
+	}
+	if done, _ := x.s.teamRecover(context.Background(), true); !done {
+		t.Fatal("recovery did not finish")
+	}
+	for deadline := time.Now().Add(3 * time.Second); len(x.model.calls()) == 0 && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	x.settle()
+	items := x.items()
+	if last := items[len(items)-1]; last.Text != "在。" {
+		t.Fatalf("items = %+v", items)
+	}
+}
+
+// A second new conversation under a route name keeps the first one's route (its reports still come back).
+func TestTeamNewLayerKeepsSameNameRoute(t *testing.T) {
+	x := newTeamFixture(t)
+	if _, err := x.s.setMainMode(context.Background(), mainModeRequest{Mode: mainModeTeam, Team: &teamSettings{HarnessPolicy: teamHarnessDefault}}); err != nil {
+		t.Fatal(err)
+	}
+	front := x.front()
+	if _, err := x.st.EnsureTeamRoute(context.Background(), db.TeamRoute{ID: "old", Conversation: front.ID, RouteKey: "research/pools", Kind: "pinned",
+		ExecMachine: "server", ExecSession: "old-session", Harness: json.RawMessage(`{"readonly":true}`), State: "busy"}); err != nil {
+		t.Fatal(err)
+	}
+	x.model.script("好。" + control(`{"id":"d1","op":"delegate","route":"research/pools","reuse":"new","brief":"Look again.","intent":"readonly"}`))
+	x.send("q", "c1")
+	x.settle()
+	routes, _ := x.st.TeamRoutes(context.Background(), front.ID)
+	var keys []string
+	for _, r := range routes {
+		keys = append(keys, r.RouteKey+"="+r.ExecSession)
+	}
+	if len(routes) != 3 || !slices.Contains(keys, "research/pools=old-session") {
+		t.Fatalf("routes = %q", keys)
+	}
+	d := x.st.directive(teamOnceID(front.ID, 1, "d1"))
+	if d.State != "dispatched" || d.ResolvedSession == "old-session" || !strings.Contains(string(d.Decision), `"approval":"auto"`) {
+		t.Fatalf("directive = %+v (%s)", d, d.Decision)
 	}
 }

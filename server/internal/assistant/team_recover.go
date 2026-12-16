@@ -82,13 +82,13 @@ func (s *Service) teamRecover(ctx context.Context, first bool) (done, started bo
 	return done, true
 }
 
-// teamRunning are the fronts with a turn running in this process.
+// teamRunning are the fronts whose turn this process holds in the database.
 func (s *Service) teamRunning() []string {
 	b := &s.team
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	out := make([]string, 0, len(b.running))
-	for id := range b.running {
+	out := make([]string, 0, len(b.holding))
+	for id := range b.holding {
 		out = append(out, id)
 	}
 	return out

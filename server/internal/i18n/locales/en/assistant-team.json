@@ -27,5 +27,6 @@
   "approve_question": "Persona wants to open a new execution conversation for: {brief}",
   "status_unknown": "unclear",
   "text_only": "The Persona front reads text only. Send the picture in the main conversation instead.",
-  "too_long": "This message is too long for the Persona front. Shorten it or put the text in a file."
+  "too_long": "This message is too long for the Persona front. Shorten it or put the text in a file.",
+  "answer_too_long": "Your answer was too long for the Persona front to keep whole. Send it as a message instead."
 }

@@ -76,11 +76,38 @@ func (s *Service) teamTurnSettled(ctx context.Context, machine, sid string) {
 	if _, err := st.MarkTeamRouteDigested(ctx, route.ID, s.canonical(machine), sid, last); err != nil {
 		s.logf("team %s: mark the report: %v", front.ID, err)
 	}
-	// The delegations this conversation was handed are done with for the front's state: their outcome is the report.
-	if err := st.SettleTeamDirectives(ctx, front.ID, sid); err != nil {
-		s.logf("team %s: settle directives: %v", front.ID, err)
-	}
+	// The delegations this turn worked on are done with for the front's state: their outcome is the report.
+	s.teamSettleRead(ctx, front, sid, items)
 	s.teamWakeSoon(front.ID)
+}
+
+// teamSettleRead settles the dispatched delegations to session sid whose message is among items (the turn that just
+// reported): only those, never one still waiting in the conversation's queue.
+func (s *Service) teamSettleRead(ctx context.Context, front *db.TeamConversation, sid string, items []proto.Item) {
+	st := s.teamDB()
+	list, err := st.TeamDirectivesOf(ctx, front.ID, 100)
+	if err != nil {
+		return
+	}
+	lang := string(s.lang(ctx))
+	for _, rec := range list {
+		if rec.Op != "delegate" || rec.State != "dispatched" || rec.ResolvedSession != sid {
+			continue
+		}
+		d, ok := teamDirectiveOf(rec.Payload)
+		if !ok {
+			continue
+		}
+		want := relayWords(prompts.RenderTeamDelegate(prompts.TeamDelegate{Language: lang, Brief: d.Brief, Intent: d.Intent, TodoID: d.TodoID}))
+		for _, it := range items {
+			if it.Role == "user" && it.Kind == proto.KindText && want != "" && relayWords(it.Text) == want {
+				if err := st.MoveTeamDirective(ctx, rec.OnceID, db.TeamDirectiveUpdate{From: []string{"dispatched"}, To: "settled"}); err != nil {
+					s.logf("team %s: settle %s: %v", front.ID, rec.OnceID, err)
+				}
+				break
+			}
+		}
+	}
 }
 
 // teamRouteOf is the front route machine/sid executes now: Main through the main route, a project's current leader

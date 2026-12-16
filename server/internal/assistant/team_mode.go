@@ -75,11 +75,9 @@ type teamStore interface {
 	PutTeamSummary(context.Context, string, string, int) error
 	TeamRoutes(context.Context, string) ([]db.TeamRoute, error)
 	EnsureTeamRoute(context.Context, db.TeamRoute) (db.TeamRoute, error)
-	CloseTeamRoute(context.Context, string) error
 	MarkTeamRouteDigested(context.Context, string, string, string, int) (bool, error)
 	ProposeTeamDirective(context.Context, db.TeamDirective) (db.TeamDirective, bool, error)
 	MoveTeamDirective(context.Context, string, db.TeamDirectiveUpdate) error
-	SettleTeamDirectives(context.Context, string, string) error
 	OpenTeamDirectives(context.Context) ([]db.TeamDirective, error)
 	TeamDirectivesOf(context.Context, string, int) ([]db.TeamDirective, error)
 }
@@ -99,6 +97,8 @@ type teamBook struct {
 	fronts map[string]string
 	// running is the cancel of each front's running turn; pending marks a front whose new input arrived while it ran.
 	running map[string]context.CancelFunc
+	// holding are the fronts whose turn this process holds in the database (BeginTeamTurn until EndTeamTurn).
+	holding map[string]bool
 	pending map[string]string // the trigger of the turn to run next
 	// consumed is the last item seq each front's latest turn read (teamContext); 0 is unknown (after a restart).
 	consumed map[string]int
