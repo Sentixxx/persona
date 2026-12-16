@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/nwverse/persona/server/internal/assistant/taskwatch"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -227,6 +228,7 @@ func (s *Service) sessionMCPToolsVisible(ctx context.Context, machine, session s
 		if assistant {
 			tools = append(tools, s.healthTools(ctx, machine, session)...)
 			tools = append(tools, s.externalSourceTools(ctx, machine, session)...)
+			tools = append(tools, s.taskWatchTools(ctx)...)
 			tools = append(tools, s.projectTools(ctx, machine, session)...)
 			tools = exttools.FilterMainSpace(s.guardTools(ctx, machine, session, tools), s.ext, s.agentCallerSpace(ctx, machine, session))
 			tools = append(tools, s.spaceTools(ctx, machine, session)...) // space_state_update (track_space_md.go)
@@ -320,7 +322,7 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 	if res, refused := s.inboxVisibilityToolRefusal(ctx, machine, session, origin, name, args); refused {
 		return res
 	}
-	if isExternalSourceTool(name) {
+	if isExternalSourceTool(name) || name == taskwatch.ToolName {
 		if !assistant {
 			return proto.TextResult("unknown tool "+name, true)
 		}

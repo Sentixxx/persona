@@ -459,7 +459,7 @@ func (s *Service) sweepPRStatusesBounded(now time.Time) {
 // delivery live, its stage deploy) and asked to be verified; a task gone or watched too long is let go.
 func (s *Service) sweepDeploys(now time.Time) {
 	defer s.sweepTopicFollowupsBounded(now)
-	defer s.sweepParkRepliesBounded(now)
+	defer s.parkWakeSources().SweepAll(now) // bound person replies, then task watches (park_reply.go)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	b := &s.reports

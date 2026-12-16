@@ -1465,6 +1465,9 @@ Ordinary tasks keep their existing workflow.
 
 ## Parked tasks
 
+**Task watches.** An `external_event` park can wait on one chat topic, merge request (CI, approval, terminal state) or
+extension object bound to the task with `evidence.watch_id` or `evidence.watch`; see `docs/assistant/task-watches.md`.
+
 **External PR events (#9775, #18954).** Set `evidence.pr_event: "merged"` on an `external_event` or
 `merge_review` park to wait for this exact GitHub PR to merge. For other `external_event` waits, use `terminal` when merge or
 closure ends the wait, or to `terminal_or_review` when a new submitted review also ends it. Set `evidence.url`

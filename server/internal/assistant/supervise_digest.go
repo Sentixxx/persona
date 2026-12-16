@@ -988,6 +988,8 @@ func (s *Service) digestEntryForCurrentSignal(ctx context.Context, g superviseSi
 		return s.parentCloseoutDigestEntry(ctx, g, web)
 	case sigTopicFollowup:
 		return s.topicFollowupDigestEntry(ctx, g, web)
+	case sigTaskWatch:
+		return s.taskWatchDigestEntry(ctx, g, web)
 	case sigCardlessWait:
 		// P1-1: an unreadable acceptance book is not evidence of no card — restore and retry before any claim logic.
 		if s.cardlessDigestShouldRetry(g) {
@@ -1083,6 +1085,9 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 		return s.agentSendRepliesDigestEntry(ctx, g, web)
 	case sigTopicFollowup:
 		e, ok, _ := s.topicFollowupDigestEntry(ctx, g, web)
+		return e, ok
+	case sigTaskWatch:
+		e, ok, _ := s.taskWatchDigestEntry(ctx, g, web)
 		return e, ok
 	case sigTodoReady:
 		e, ok, _ := s.todoReadyDigestEntry(ctx, g, web)

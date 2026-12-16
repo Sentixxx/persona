@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/task/evidence/evidencestore"
+	"github.com/nwverse/persona/server/internal/assistant/taskwatch"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -203,6 +204,8 @@ type TaskReview struct {
 	Reply *connectorwire.LarkReplyObservation `json:"reply,omitempty"`
 	// ExternalPR is this external-event park's observed object, independent of the task's PR associations.
 	ExternalPR *externalPRObservation `json:"external_pr,omitempty"`
+	// WatchWake is the task-watch event that ended this exact park, committed with the pending-review transition.
+	WatchWake *taskwatch.Event `json:"watch_wake,omitempty"`
 	// ExternalIssue is the last read of the GitHub issue this park's evidence names (park_issue_wake.go, #14050).
 	ExternalIssue *externalIssueObservation `json:"external_issue,omitempty"`
 	// Decided: the owner's decision (its id) that ended this park before its time (parkDecided, parked.go), and

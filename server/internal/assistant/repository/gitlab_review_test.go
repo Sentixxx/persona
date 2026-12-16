@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/taskwatch/taskwatchwire"
 )
 
 // GitLabReview asks GET /api/v4/projects/<encoded path>/merge_requests/<iid> (field names as GitLab's REST docs give
@@ -85,5 +87,49 @@ func TestGitLabReview(t *testing.T) {
 		if _, err := c.GitLabReview(context.Background(), bad.id, bad.link, ""); err == nil {
 			t.Errorf("%+v %+v: read", bad.id, bad.link)
 		}
+	}
+}
+
+// GitLabMRState reads the head pipeline from the merge request and the approval from its approvals endpoint; an
+// approvals read that fails leaves the approval unknown instead of failing the state.
+func TestGitLabMRState(t *testing.T) {
+	const mr = "https://gitlab.example.test/group/project/-/merge_requests/9"
+	id, link, err := ParseTaskLink(mr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, mrBody, approvals string
+		approvalStatus          int
+		want                    taskwatchwire.MRSnapshot
+	}{
+		{name: "running, not approved", mrBody: `{"iid":9,"state":"opened","sha":"abc","web_url":"` + mr + `","head_pipeline":{"status":"running"}}`,
+			approvals: `{"approved":false,"approved_by":[]}`, want: taskwatchwire.MRSnapshot{State: "open", HeadSHA: "abc", CI: "running", Review: "pending", Approvals: 0}},
+		{name: "failed, approved twice", mrBody: `{"iid":9,"state":"opened","sha":"abc","web_url":"` + mr + `","head_pipeline":{"status":"failed"}}`,
+			approvals: `{"approved":true,"approved_by":[{"user":{"id":1}},{"user":{"id":2}}]}`, want: taskwatchwire.MRSnapshot{State: "open", HeadSHA: "abc", CI: "failed", Review: "approved", Approvals: 2}},
+		{name: "merged, no pipeline, approvals hidden", mrBody: `{"iid":9,"state":"merged","sha":"def","web_url":"` + mr + `","head_pipeline":null}`,
+			approvalStatus: 403, approvals: `{}`, want: taskwatchwire.MRSnapshot{State: "merged", HeadSHA: "def", CI: "none", Approvals: -1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := Checker{transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				body, status := tc.mrBody, 200
+				switch req.URL.String() {
+				case "https://gitlab.example.test/api/v4/projects/group%2Fproject/merge_requests/9":
+				case "https://gitlab.example.test/api/v4/projects/group%2Fproject/merge_requests/9/approvals":
+					body, status = tc.approvals, tc.approvalStatus
+					if status == 0 {
+						status = 200
+					}
+				default:
+					t.Errorf("asked %s", req.URL)
+				}
+				return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}},
+					Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+			})}
+			got, err := c.GitLabMRState(context.Background(), id, link, "")
+			if err != nil || got != tc.want {
+				t.Fatalf("got %+v %v, want %+v", got, err, tc.want)
+			}
+		})
 	}
 }
