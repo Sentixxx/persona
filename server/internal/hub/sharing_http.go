@@ -467,8 +467,9 @@ func (h *Hub) forwardShareManagement(w http.ResponseWriter, r *http.Request) {
 			h.shareTransportError(w, r, 409, "authority_unavailable")
 			return
 		}
+		_, meshTrusted := h.meshShareBinding(machine)
 		if isShareClaimRoute(r) {
-			if m.isDerivedMachine() {
+			if m.isDerivedMachine() && !meshTrusted {
 				h.shareTransportError(w, r, 409, "mesh_machine_unsupported")
 				return
 			}
@@ -477,13 +478,13 @@ func (h *Hub) forwardShareManagement(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if !m.isDerivedMachine() {
+		if !m.isDerivedMachine() || meshTrusted {
 			store := h.shareRoutingStore()
 			if store == nil {
 				h.shareTransportError(w, r, 503, "authority_unavailable")
 				return
 			}
-			route, err := store.ShareRouting(ctx, h.hubID(), machine, id)
+			route, err := h.shareRoute(ctx, store, machine, id)
 			if err != nil {
 				h.shareTransportError(w, r, 409, "authority_unavailable")
 				return
@@ -1376,7 +1377,7 @@ func (h *Hub) adminShareRoutes(mux *http.ServeMux) {
 				h.shareTransportError(w, r, 409, "authority_unavailable")
 				return
 			}
-			if m.isDerivedMachine() {
+			if _, trusted := h.meshShareBinding(machine); m.isDerivedMachine() && !trusted {
 				h.shareTransportError(w, r, 409, "mesh_machine_unsupported")
 				return
 			}
@@ -1395,7 +1396,7 @@ func (h *Hub) adminShareRoutes(mux *http.ServeMux) {
 				h.shareTransportError(w, r, 503, "authority_unavailable")
 				return
 			}
-			route, err := store.ShareRouting(ctx, h.hubID(), machine, id)
+			route, err := h.shareRoute(ctx, store, machine, id)
 			if err != nil {
 				h.shareTransportError(w, r, 409, "authority_unavailable")
 				return

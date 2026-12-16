@@ -40,6 +40,9 @@ type devicesState struct {
 	// computers as its mesh record lists them (what each one's manager says of reaching it), by manager.
 	absorbed   map[string]string
 	recEntries map[string][]devicewire.RecMachine
+	// meshShares: the mesh members' computers the hub vouches for in sharing and their paths, as last handed over
+	// (sharing_authority.go meshShareFingerprint).
+	meshShares string
 	// reported: what each manager last reported of its own machines (machine_entries.go), kept in hub_settings;
 	// reportedRead: the setting was read into it (at start, or before a write since); reportedForgot, entriesForgot:
 	// the managers removed since, the machines removed since, not taken back from the setting read late; refused:

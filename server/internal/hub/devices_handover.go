@@ -40,6 +40,25 @@ func (h *Hub) devicesConfigFor(id string) devicewire.Config {
 			}
 		}
 	}
+	// A mesh member's computer the carrier reaches: authority only while the hub vouches for its path
+	// (sharing_authority.go meshShareBinding), bound to that path.
+	if store := h.shareRoutingStore(); store != nil && id == h.devicesOwner() {
+		for _, m := range h.machinesNow() {
+			if !m.isDerivedMachine() {
+				continue
+			}
+			if _, ok := h.meshShareBinding(m.cfg.ID); !ok {
+				continue
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			route, err := h.shareRoute(ctx, store, m.cfg.ID, id)
+			cancel()
+			if err == nil {
+				out.ShareRoutingHandle = route.Handle
+				out.ShareAuthorities[m.cfg.ID] = route.Authority
+			}
+		}
+	}
 	if len(out.ShareRoutingHandle) == 0 {
 		if store := h.managerShareHandleStore(); store != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

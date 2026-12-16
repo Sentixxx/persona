@@ -24,6 +24,21 @@ type sharingErrorMemStore struct {
 	binding       db.OwnerBinding
 	tokHash       string
 	unenrolledHsh string
+	bindings      map[string]string // the path binding each bound route was asked for (ShareRoutingBound)
+}
+
+func (s *sharingErrorMemStore) ShareRoutingBound(ctx context.Context, issuer, machine, manager, binding string) (db.ShareRoute, error) {
+	if binding == "" {
+		return db.ShareRoute{}, errors.New("bound route without a binding")
+	}
+	route, err := s.ShareRouting(ctx, issuer, machine, manager)
+	if err == nil {
+		if s.bindings == nil {
+			s.bindings = map[string]string{}
+		}
+		s.bindings[machine] = binding
+	}
+	return route, err
 }
 
 func (s *sharingErrorMemStore) TouchDeviceToken(context.Context, string) error { return nil }
@@ -492,5 +507,68 @@ func TestHubSharingErrorClassificationAndLocalization(t *testing.T) {
 	mu.Unlock()
 	if calls != 0 {
 		t.Fatalf("unenrolled device reached manager %d times", calls)
+	}
+
+	// 8. A mesh member's computer the hub vouches for (the carrier reports it, every path is through a current member
+	// that names it): authority bound to its path, issued to the carrier and relayed on device and admin routes.
+	meshM.mu.Lock()
+	meshM.owner = devicesOwner
+	meshM.paths = []pathInfo{{Via: viaHub, HubID: "synthetic-member", ID: "computer"}}
+	meshM.mu.Unlock()
+	setMeshMember(h, "synthetic-member", "computer")
+	cfgFor = h.devicesConfigFor(devicesOwner)
+	if got := cfgFor.ShareAuthorities[meshMid]; got != meshRoute.Authority {
+		t.Fatalf("trusted mesh machine authority = %+v, want %+v", got, meshRoute.Authority)
+	}
+	if got := store.bindings[meshMid]; got != "hub:synthetic-member/computer" {
+		t.Fatalf("mesh authority binding = %q", got)
+	}
+	mu.Lock()
+	replyStatus, replyBody = http.StatusOK, []byte(`{"can_share":true,"can_include_future":true,"messages":[]}`)
+	mu.Unlock()
+	if status, out, _ := deviceCall("/api/v1/sessions/"+meshMid+"/"+sid+"/share-catalog", "en", deviceToken); status != http.StatusOK || out["can_share"] != true {
+		t.Fatalf("trusted mesh catalog = %d %v", status, out)
+	}
+	mu.Lock()
+	auth := lastReq.ShareAuthority
+	mu.Unlock()
+	if auth == nil || *auth != meshRoute.Authority {
+		t.Fatalf("trusted mesh catalog relayed authority %+v", auth)
+	}
+	mu.Lock()
+	replyStatus, replyBody, lastReq = http.StatusOK, []byte(`{"can_claim":true}`), assistantwire.HTTPRequest{}
+	mu.Unlock()
+	if status, out, _ := deviceCall("/api/v1/sessions/"+meshMid+"/"+sid+"/ownership-claim", "en", deviceToken); status != http.StatusOK || out["can_claim"] != true {
+		t.Fatalf("trusted mesh ownership-claim = %d %v", status, out)
+	}
+	mu.Lock()
+	auth = lastReq.ShareAuthority
+	mu.Unlock()
+	if auth == nil || *auth != meshRoute.Authority {
+		t.Fatalf("trusted mesh ownership-claim relayed authority %+v", auth)
+	}
+	mu.Lock()
+	replyStatus, replyBody, lastReq = http.StatusOK, []byte(`{"verification_id":"v"}`), assistantwire.HTTPRequest{}
+	mu.Unlock()
+	if code, out, _ := adminCall(http.MethodGet, "/api/v1/admin/sessions/"+meshMid+"/"+sid+"/ownership-inspection", "en", ""); code != http.StatusOK || out["verification_id"] != "v" {
+		t.Fatalf("trusted mesh inspection = %d %v", code, out)
+	}
+	mu.Lock()
+	auth = lastReq.ShareAuthority
+	mu.Unlock()
+	if auth == nil || *auth != meshRoute.Authority {
+		t.Fatalf("trusted mesh inspection relayed authority %+v", auth)
+	}
+
+	// The member no longer names the computer: the hub stops vouching for it at once.
+	setMeshMember(h, "synthetic-member", "another-computer")
+	if _, ok := h.devicesConfigFor(devicesOwner).ShareAuthorities[meshMid]; ok {
+		t.Fatal("authority issued for a mesh machine its member no longer names")
+	}
+	if status, out, _ := deviceCall("/api/v1/sessions/"+meshMid+"/"+sid+"/ownership-claim", "en", deviceToken); status != http.StatusConflict || out["code"] != "mesh_machine_unsupported" {
+		t.Fatalf("untrusted mesh ownership-claim = %d %v, want 409 mesh_machine_unsupported", status, out)
+	}
+	if code, out, _ := adminCall(http.MethodGet, "/api/v1/admin/sessions/"+meshMid+"/"+sid+"/ownership-inspection", "en", ""); code != http.StatusConflict || out["code"] != "mesh_machine_unsupported" {
+		t.Fatalf("untrusted mesh inspection = %d %v, want 409 mesh_machine_unsupported", code, out)
 	}
 }

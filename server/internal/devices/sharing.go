@@ -410,7 +410,7 @@ func (d *Devices) recoverShareURL(ctx context.Context, row db.ShareRow, meta sha
 func (d *Devices) withOwnerURL(ctx context.Context, row db.ShareRow, meta shareMetadata, saved devicewire.ShareAuthority) shareMetadata {
 	if row.TargetKind == db.ShareTargetAgent {
 		authority, ok := d.currentShareAuthority(row.Machine)
-		if !ok || authority != saved || authority.Issuer != row.Issuer || d.isAssistantSession(row.Machine, row.Session) || d.isDerivedMachine(row.Machine) {
+		if !ok || authority != saved || authority.Issuer != row.Issuer || d.isAssistantSession(row.Machine, row.Session) || d.meshShareBlocked(row.Machine) {
 			meta.PublicURL = ""
 			return meta
 		}
@@ -427,6 +427,17 @@ func (d *Devices) isDerivedMachine(machine string) bool {
 	derived := m.derived
 	m.mu.Unlock()
 	return derived || m.cfg.Kind == kindHub
+}
+
+// meshShareBlocked reports whether sharing refuses machine as a mesh member's computer: one the hub handed no
+// current authority for. The hub issues it only for such a computer whose path it vouches for, bound to that path
+// (hub/sharing_authority.go meshShareBinding), so the ownership checks below then hold for it as for any other.
+func (d *Devices) meshShareBlocked(machine string) bool {
+	if !d.isDerivedMachine(machine) {
+		return false
+	}
+	_, ok := d.currentShareAuthority(machine)
+	return !ok
 }
 
 func isMeetingRoomShareCwd(cwd string) bool {
@@ -454,7 +465,7 @@ func (d *Devices) isAssistantSession(machine, session string) bool {
 }
 
 func (d *Devices) requireAuthority(ctx context.Context, o db.SessionShareOwnership) (devicewire.ShareAuthority, error) {
-	if d.isDerivedMachine(o.Machine) {
+	if d.meshShareBlocked(o.Machine) {
 		return devicewire.ShareAuthority{}, shareFail("mesh_machine_unsupported")
 	}
 	a, ok := d.currentShareAuthority(o.Machine)
@@ -782,7 +793,7 @@ func (d *Devices) newSnapshot(ctx context.Context, machine, session string) (sha
 			if d.isAssistantSession(machine, session) {
 				return shareSnapshot{}, shareFail("source_unsupported")
 			}
-			if d.isDerivedMachine(machine) {
+			if d.meshShareBlocked(machine) {
 				return shareSnapshot{}, shareFail("mesh_machine_unsupported")
 			}
 		}

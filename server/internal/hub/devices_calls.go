@@ -71,7 +71,7 @@ func (b *busNode) Call(ctx context.Context, method string, params, out any) erro
 		attachNodeCaller(ctx, &p)
 		if p.Authority == nil && p.Caller != nil && p.Caller.OwnerSubject != "" {
 			if store := b.h.shareRoutingStore(); store != nil {
-				if route, err := store.ShareRouting(ctx, b.h.hubID(), b.id, owner); err == nil {
+				if route, err := b.h.shareRoute(ctx, store, b.id, owner); err == nil {
 					p.Authority = &route.Authority
 				}
 			}

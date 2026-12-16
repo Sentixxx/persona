@@ -191,6 +191,20 @@ hub.json does not remove its authority. The keeper/owner filter and live routing
 generation validation still apply; reported-only machines receive no authority.
 This does not change the separate handover of actual machine configuration.
 
+A computer a member hub carries (a derived machine) is the one exception, and
+only on the center. Its id is assigned by the carrier to a path, so the center
+issues authority for it only while the carrier reports it and every path to it
+goes through a current member whose record names that computer
+(`hub/sharing_authority.go`, `meshShareBinding`). The authority row stores
+those paths as its binding (`share_machine_authorities.binding`); a different
+binding starts a new generation, so an id reused for another computer inherits
+no ownership, claim candidate or link. Only the carrier receives this authority.
+When the center stops vouching for the computer, its authority leaves the
+handover and the manager answers `mesh_machine_unsupported` again. The member
+hub relays the node stream unchanged and needs no newer build. The node must
+advertise `share_projection.v1`, plus `share_projection_agy.v1` for Antigravity
+sessions.
+
 The manager persists a creation intent and sends opaque creation/incarnation IDs
 only to nodes advertising `creation_receipt.v1`. Terminal, asynchronous, runtime
 launcher and engine-runtime start returns record those IDs in node state. The
