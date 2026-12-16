@@ -14,6 +14,7 @@ import { Icon } from "../../ui/icons";
 import { ChatView } from "../../views/chat/ChatView";
 import { ProjectFoldersPanel } from "./ProjectFoldersPanel";
 import { SessionConfigTab } from "./SessionConfigTab";
+import { SessionTreeRefresher } from "./session-tree-refresh";
 import {
   collectPersistedKeys,
   countsFromProjectedTrees,
@@ -635,41 +636,45 @@ export function SessionTreeWorkspace({
   const embeddedMid = embeddedSession?.mid;
   const embeddedSid = embeddedSession?.sid;
 
-  const refresh = useCallback(async (silent = false, includeDormant = dormantForestRef.current) => {
-    if (!silent) {
-      setLoading(true);
-      setError(null);
-    }
-    try {
-      const [treeResp, poolList, fetchedDirect] = await Promise.all([
-        adapter.listProjectedTrees
-          ? adapter.listProjectedTrees(
-              includeDormant
-                ? { scope: "all", include_dormant: true, limit: 500 }
-                : { scope: "live", include_dormant: false, limit: 200 },
-            )
-          : adapter.listTrees().then((list) => ({ trees: list, counts: undefined })),
-        adapter.listPools ? adapter.listPools() : Promise.resolve([]),
-        embeddedMid && embeddedSid
-          ? adapter.getTree(embeddedMid, embeddedSid, { includeDormant }).catch(() => null)
-          : Promise.resolve(null),
-      ]);
-      setTrees(treeResp.trees);
-      setDirectView(fetchedDirect);
-      setServerCounts(treeResp.counts);
-      setPools(poolList);
-      if (includeDormant) {
-        dormantForestRef.current = true;
-        setDormantForestLoaded(true);
-      }
-      return treeResp.trees;
-    } catch (err) {
-      if (!silent) setError(err instanceof Error ? err.message : String(err));
-      return null;
-    } finally {
-      if (!silent) setLoading(false);
-    }
-  }, [adapter, embeddedMid, embeddedSid]);
+  const refresher = useMemo(
+    () =>
+      new SessionTreeRefresher(
+        adapter,
+        embeddedMid && embeddedSid ? { mid: embeddedMid, sid: embeddedSid } : undefined,
+        {
+          applyForest: (list, counts, includeDormant) => {
+            setTrees(list);
+            setServerCounts(counts);
+            if (includeDormant) {
+              dormantForestRef.current = true;
+              setDormantForestLoaded(true);
+            }
+          },
+          applyDirect: setDirectView,
+          applyPools: setPools,
+          setLoading,
+          setError,
+        },
+      ),
+    [adapter, embeddedMid, embeddedSid],
+  );
+
+  useEffect(() => {
+    // A new target must never show the previous Session's subtree while its own loads.
+    setDirectView(null);
+    refresher.activate();
+    return () => refresher.dispose();
+  }, [refresher]);
+
+  const refresh = useCallback(
+    (silent = false, includeDormant = dormantForestRef.current) => refresher.refresh(silent, includeDormant),
+    [refresher],
+  );
+
+  useEffect(() => {
+    // The embedded board only needs the whole forest for the reparent picker in its config tab.
+    if (embeddedSession && nodeTab === "config") void refresher.wantForest(dormantForestRef.current);
+  }, [embeddedSession, nodeTab, refresher]);
 
   const loadDormantForest = useCallback(async () => {
     if (dormantForestRef.current || dormantForestLoading) return;
@@ -705,7 +710,10 @@ export function SessionTreeWorkspace({
   // All classification, urgency sorting, multi-level herdr/subagent hierarchy, rollups,
   // and auto-expand flags are computed by the Go server and carried in `trees`.
   const allTrees = trees;
-  const persistedKeys = useMemo(() => collectPersistedKeys(allTrees), [allTrees]);
+  const persistedKeys = useMemo(
+    () => collectPersistedKeys(directView ? [...allTrees, directView] : allTrees),
+    [allTrees, directView],
+  );
 
   const machineNameById = useMemo(() => {
     const map = new Map<string, string>();
@@ -758,7 +766,7 @@ export function SessionTreeWorkspace({
 
   const resolved = useMemo(() => {
     if (embeddedMid && embeddedSid) {
-      const targetKey = `${embeddedMid}:${embeddedSid}`;
+      const targetKey = nodeKey({ machine_id: embeddedMid, session_id: embeddedSid });
       const foundPath = routePathForNode(allTrees, targetKey);
       if (foundPath.length > 0) {
         const hit = resolveRoutePath(allTrees, foundPath);
@@ -1061,7 +1069,7 @@ export function SessionTreeWorkspace({
     if (!currentNode) return;
     await ensurePersisted(currentNode);
     if (req.new_parent_machine_id && req.new_parent_session_id) {
-      const targetKey = `${req.new_parent_machine_id}/${req.new_parent_session_id}`;
+      const targetKey = nodeKey({ machine_id: req.new_parent_machine_id, session_id: req.new_parent_session_id });
       if (!persistedKeys.has(targetKey)) {
         const targetTree = allTrees.find((t) => nodeKey(t.node) === targetKey);
         if (targetTree) await ensurePersisted(targetTree.node);
