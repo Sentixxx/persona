@@ -76,6 +76,32 @@ project's history before clearing it. Registered legacy leaders keep their exist
 project ends its direction and preserves its history. Open supervision assignments go to the active parent project's
 leader, the General Master, or Main, in that order. New internal cards use that destination while the handoff saves.
 
+## Issue board and intake
+
+`GET /api/v1/projects/{id}/board` (`projects/board.go`) is the project → Issue projection: it returns the project's
+Issues, each in one of four lanes (`intake`, `in_progress`, `needs_user`, `done`; a question that can wait counts as
+`needs_user`), a one-line summary (the work's wait reason, then the owner's latest comment, then its stage, then its
+description), and its active Agents (count and up to three labels; released, offline or finished runs are only counted
+as dormant). `done_limit` (default 20) bounds the done Issues returned; the counts include all of them.
+
+On the web, a project page opens on its **Issues** tab (`web/src/modules/projects/ProjectIssueBoard.tsx`), which draws
+the board as returned with lane counts and Issues (title, state, one-line summary, active Agent count and labels).
+Filter chips narrow it to one state, with Needs you highlighted and a Decide shortcut to the Issue. The sessions behind
+an Issue stay folded until opened, and only then read from the project workspace. The owner adds an Issue from the top
+of the tab (unassigned, so the intake patrol picks it up), loads more delivered Issues, and switches the intake patrol
+on or off.
+
+The **intake patrol** (`projects/intake.go`) lets the owner only file Issues. Every few minutes (default 5) it tells
+each live project's manager about the project's unclaimed Issues: open, in the to-do section (not someday, not a
+question that can wait), with no active Agent and no hand-off sent or pending. The message lists up to 8 of them,
+oldest first, and asks the manager only to assess and delegate: judge each Issue's difficulty, pick a pool or model,
+machine and directory, and hand it to an independent Agent with `task_plan`, leaving merges, deploys and outward actions
+to the owner. The ledger `project_intake_wakes` keeps one Issue quiet for the cooldown (default 120 minutes) whatever
+happens to it meanwhile, so a manager that edits an Issue it cannot take yet does not wake itself again; a failed
+delivery is retried after a quarter of the cooldown. A new Issue created without an assignee runs the patrol at once;
+a mesh member leaves it to the center. `GET|PUT /api/v1/projects/intake-settings` reads and changes `disabled`,
+`interval_minutes`, `cooldown_minutes` and `max_issues_per_wake`.
+
 ## Filing and Unsorted
 
 Filing a session moves its subtree below the Project. The manager registers live and historical sessions in the tree.

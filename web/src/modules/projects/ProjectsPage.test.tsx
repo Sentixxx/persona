@@ -233,7 +233,10 @@ describe("Project detail page and Move-to assignment API", () => {
     const masterLink = host.querySelector<HTMLAnchorElement>("[data-project-master-link]");
     expect(masterLink?.getAttribute("href")).toBe("/persona/dir-web");
 
-    // Sessions tab active by default, linking to existing session view.
+    // Issues is the default tab; the Sessions tab links to the existing session view.
+    expect(host.querySelector("#project-tab-issues")?.getAttribute("aria-selected")).toBe("true");
+    act(() => host.querySelector<HTMLButtonElement>("#project-tab-session")!.click());
+    await flush();
     const sessionRow = host.querySelector('[data-member-row=\'session:["macbook","sess-nav"]\']');
     expect(sessionRow).not.toBeNull();
     expect(sessionRow?.querySelector<HTMLAnchorElement>("a")?.getAttribute("href")).toBe("/s/macbook/sess-nav");
@@ -310,13 +313,22 @@ describe("Project detail page and Move-to assignment API", () => {
     act(() => root.render(<ProjectsPage id="persona-web" onToggleSidebar={() => {}} />));
     await flush();
 
+    const issuesTab = host.querySelector<HTMLButtonElement>("#project-tab-issues")!;
     const sessionTab = host.querySelector<HTMLButtonElement>("#project-tab-session")!;
     const todoTab = host.querySelector<HTMLButtonElement>("#project-tab-todo")!;
     const inboxTab = host.querySelector<HTMLButtonElement>("#project-tab-inbox_item")!;
 
-    expect(sessionTab.tabIndex).toBe(0);
+    expect(issuesTab.tabIndex).toBe(0);
+    expect(sessionTab.tabIndex).toBe(-1);
     expect(todoTab.tabIndex).toBe(-1);
     expect(inboxTab.tabIndex).toBe(-1);
+
+    act(() => {
+      issuesTab.focus();
+      issuesTab.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    await flush();
+    expect(sessionTab.getAttribute("aria-selected")).toBe("true");
 
     act(() => {
       sessionTab.focus();
@@ -339,7 +351,7 @@ describe("Project detail page and Move-to assignment API", () => {
       settingsTab.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
     });
     await flush();
-    expect(sessionTab.getAttribute("aria-selected")).toBe("true");
+    expect(issuesTab.getAttribute("aria-selected")).toBe("true");
   });
 
   it("preserves status=merged and merged_into when editing a merged project", async () => {

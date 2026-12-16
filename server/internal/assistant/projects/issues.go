@@ -38,6 +38,7 @@ const (
 // IssueTodo is the project's read adapter for core's canonical to-do projection.
 type IssueTodo struct {
 	id, title, notes, stage, prURL, itemType string
+	progress                                 string
 	personalExplicit                         bool
 	effectiveProject                         assistantwire.ProjectID
 	section                                  assistantwire.TodoBoardSectionKey
@@ -61,6 +62,12 @@ func NewIssueTodo(row db.TodoRow, effective assistantwire.ProjectID, section ass
 				Cwd: run.Cwd, Agent: run.Agent, StartError: run.StartError, LinkedAt: run.LinkedAt, Active: run.ReleasedAt == nil, ReleasedAt: run.ReleasedAt})
 		}
 	}
+	return t
+}
+
+// WithProgress returns t carrying its latest progress line (a wait reason or an outcome), for the board's summary.
+func (t IssueTodo) WithProgress(progress string) IssueTodo {
+	t.progress = progress
 	return t
 }
 
@@ -206,6 +213,7 @@ type projectIssue struct {
 	Origin           string         `json:"origin"`
 	PRURL            string         `json:"pr_url,omitempty"`
 	Stage            string         `json:"stage,omitempty"`
+	Progress         string         `json:"progress,omitempty"`
 	NeedsYou         bool           `json:"needs_you"`
 	Runs             []issueRun     `json:"runs"`
 	DormantRunCount  int            `json:"dormant_run_count,omitempty"`
@@ -215,6 +223,8 @@ type projectIssue struct {
 	DoneAt           *time.Time     `json:"done_at,omitempty"`
 	DispatchedAt     *time.Time     `json:"dispatched_at,omitempty"`
 	DeliveryPending  bool           `json:"delivery_pending,omitempty"`
+	// section is the to-do board section behind Status (backlog folds several).
+	section assistantwire.TodoBoardSectionKey
 }
 
 type issueSession struct {
@@ -280,9 +290,10 @@ func (c *Component) issueView(ctx context.Context, t IssueTodo, rec projectIssue
 		ID: t.id, ProjectID: folder.ID, ProjectName: folder.Name, Title: t.title, Notes: t.notes, Status: status,
 		AssigneeKind: cmp.Or(rec.AssigneeKind, noAssignee), AssigneePoolID: rec.AssigneePoolID,
 		AssigneeMasterID: rec.AssigneeMasterID, AssigneeRoleID: rec.AssigneeRoleID, Origin: cmp.Or(rec.Origin, "manual"),
-		DoneWhen: rec.DoneWhen, Stage: t.stage, PRURL: t.prURL, NeedsYou: status == needsYou && !t.quiet,
+		DoneWhen: rec.DoneWhen, Stage: t.stage, PRURL: t.prURL, Progress: t.progress, NeedsYou: status == needsYou && !t.quiet,
 		Runs: append([]issueRun{}, t.runs...), Comments: append([]issueComment{}, rec.Comments...),
 		CreatedAt: t.createdAt, UpdatedAt: t.updatedAt, DoneAt: t.doneAt, DispatchedAt: rec.DispatchedAt, DeliveryPending: rec.Delivery != nil && rec.DispatchedAt == nil,
+		section: t.section,
 	}
 	if out.DoneWhen == nil {
 		out.DoneWhen = t.doneWhen

@@ -486,9 +486,11 @@ machines.read        GET /api/v1/machines/{mid}/stat
 -                    GET /api/v1/project-rules/conflicts
 -                    GET /api/v1/projects
 -                    GET /api/v1/projects/assignments
+-                    GET /api/v1/projects/intake-settings
 -                    GET /api/v1/projects/unsorted
 -                    GET /api/v1/projects/workspaces/list
 -                    GET /api/v1/projects/{id}
+-                    GET /api/v1/projects/{id}/board
 -                    GET /api/v1/projects/{id}/members
 -                    GET /api/v1/projects/{id}/workspace
 notify               GET /api/v1/push/grading
@@ -1164,6 +1166,7 @@ kb.write             PUT /api/v1/kb/{kind}/{id}
 -                    PUT /api/v1/project-rules/order
 -                    PUT /api/v1/project-rules/{id}
 -                    PUT /api/v1/projects/assignments
+-                    PUT /api/v1/projects/intake-settings
 -                    PUT /api/v1/projects/{id}
 -                    PUT /api/v1/push/grading
 push.grading         PUT /api/v1/push/grading/layer

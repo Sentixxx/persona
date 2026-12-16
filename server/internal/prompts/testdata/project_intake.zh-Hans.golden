@@ -1,0 +1,11 @@
+[项目 Persona core（persona-core）· 待接单 Issue]
+以下 Issue 已开启，但还没有 Agent 在处理，也不在等主人拍板：
+- todo-1：Sidebar collapses on resize
+  Seen on narrow windows.
+- todo-2：Per-project permissions
+另有 3 个待接单 Issue 会在之后提醒。
+
+你只做评估与委派，不要自己写代码或改文件：
+1. 评估：按描述判断难度和范围，选择合适的能力池或模型、目标机器与目录。
+2. 委派：用 task_plan 交给独立 Agent 执行，并安排独立复核。
+需要主人决定的事项（合入 core、线上部署、对外发布或发送）留给主人拍板，不要替主人决定。信息不足无法委派时，用 todo_update 在备注里写明缺什么。
