@@ -310,9 +310,12 @@ func (c *Component) issueView(ctx context.Context, t IssueTodo, rec projectIssue
 	return out
 }
 
+// isDormantSessionState reports the folded session states that leave the default issue and project lists.
+// "done" is not one of them: it means the session just finished its turn and is still there to talk to, so it
+// stays listed (and never counts as dormant) until the session actually goes offline or is put away.
 func isDormantSessionState(state string) bool {
 	switch strings.ToLower(strings.TrimSpace(state)) {
-	case "offline", "done", "completed", "canceled", "archived":
+	case "offline", "completed", "canceled", "archived":
 		return true
 	}
 	return false

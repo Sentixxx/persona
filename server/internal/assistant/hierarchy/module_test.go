@@ -169,6 +169,22 @@ func TestModuleRegistrationRoutesAndConstraint(t *testing.T) {
 		t.Fatalf("GET /api/v1/sessions/tree = %d: %s", recGet.Code, recGet.Body.String())
 	}
 
+	// The sidebar's on-demand history section reads scope=dormant; an unknown scope stays a 400.
+	recDormant := httptest.NewRecorder()
+	p.Mux.ServeHTTP(recDormant, httptest.NewRequest(http.MethodGet, "/api/v1/sessions/tree?scope=dormant&include_dormant=1&limit=200", nil))
+	if recDormant.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/sessions/tree?scope=dormant = %d: %s", recDormant.Code, recDormant.Body.String())
+	}
+	var dormantList proto.SessionTreeListResponse
+	if err := json.Unmarshal(recDormant.Body.Bytes(), &dormantList); err != nil || dormantList.Trees == nil {
+		t.Fatalf("scope=dormant body = %s (err %v), want a trees array", recDormant.Body.String(), err)
+	}
+	recBad := httptest.NewRecorder()
+	p.Mux.ServeHTTP(recBad, httptest.NewRequest(http.MethodGet, "/api/v1/sessions/tree?scope=bogus", nil))
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("GET /api/v1/sessions/tree?scope=bogus = %d, want 400", recBad.Code)
+	}
+
 	// Verify agent-only tools refuse non-agent surface calls.
 	for _, toolName := range []string{"tree_spawn", "tree_report"} {
 		_, ok, err := reg.RunTool(ctx, toolName, json.RawMessage(`{}`))

@@ -309,7 +309,8 @@
           "unread": 1,
           "trees": 1,
           "history": 1
-        }
+        },
+        "dormant_roots": 1
       }
     },
     {

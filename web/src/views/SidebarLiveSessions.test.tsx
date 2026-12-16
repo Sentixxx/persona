@@ -665,12 +665,19 @@ describe("SidebarLiveSessions thin projection renderer", () => {
     dormantRoot.node.state = "completed";
     dormantRoot.projection!.live = false;
     dormantRoot.projection!.bucket = "history" as never;
+    dormantRoot.projection!.sort_at = "2026-11-01T08:00:00Z";
+    const newerDormantRoot = makeProjectedRoot("newer-root", "idle", undefined, { title: "Newer dormant root", status: "offline", ownStatus: "offline" });
+    newerDormantRoot.node.state = "completed";
+    newerDormantRoot.projection!.live = false;
+    newerDormantRoot.projection!.bucket = "history" as never;
+    newerDormantRoot.projection!.sort_at = "2026-11-20T08:00:00Z";
 
     apiMock.mockImplementation((path: string) => {
       if (path === "/sessions/tree?scope=live&limit=200") {
         return Promise.resolve({
           trees: [lead],
-          counts: { total: 2, active: 1, running: 1, attention: 0, needs_you: 0, unread: 0, trees: 1, history: 1 },
+          counts: { total: 3, active: 1, running: 1, attention: 0, needs_you: 0, unread: 0, trees: 1, history: 2 },
+          dormant_roots: 2,
         });
       }
       if (path === "/sessions/tree?machine_id=devbox&session_id=lead-1&include_dormant=1") {
@@ -679,10 +686,10 @@ describe("SidebarLiveSessions thin projection renderer", () => {
           children: [activeChild, dormantChild],
         });
       }
-      if (path === "/sessions/tree?scope=all&include_dormant=1&limit=200") {
+      if (path === "/sessions/tree?scope=dormant&include_dormant=1&limit=200") {
         return Promise.resolve({
-          trees: [lead, dormantRoot],
-          counts: { total: 2, active: 1, running: 1, attention: 0, needs_you: 0, unread: 0, trees: 1, history: 1 },
+          trees: [dormantRoot, newerDormantRoot],
+          counts: { total: 3, active: 1, running: 1, attention: 0, needs_you: 0, unread: 0, trees: 1, history: 2 },
         });
       }
       return Promise.reject(new Error(`unexpected ${path}`));
@@ -705,12 +712,58 @@ describe("SidebarLiveSessions thin projection renderer", () => {
     expect(apiMock).toHaveBeenCalledWith("/sessions/tree?machine_id=devbox&session_id=lead-1&include_dormant=1");
     expect(host!.querySelector('[data-live-tree-dormant-list="devbox/lead-1"]')?.textContent).toContain("Completed worker");
 
-    // Click root-level dormant toggle -> lazy-loads dormant root without polluting active count.
+    // Root-level history section shows the hub's dormant_roots count and loads nothing until clicked.
     const rootDormantBtn = host!.querySelector<HTMLButtonElement>('[data-testid="sidebar-dormant-roots-toggle"]');
     expect(rootDormantBtn).not.toBeNull();
+    expect(rootDormantBtn!.textContent).toContain("2");
+    expect(apiMock).not.toHaveBeenCalledWith("/sessions/tree?scope=dormant&include_dormant=1&limit=200");
     await act(async () => rootDormantBtn!.click());
     await act(async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); });
-    expect(apiMock).toHaveBeenCalledWith("/sessions/tree?scope=all&include_dormant=1&limit=200");
-    expect(host!.querySelector('[data-testid="sidebar-dormant-roots-list"]')?.textContent).toContain("Old dormant root");
+    expect(apiMock).toHaveBeenCalledWith("/sessions/tree?scope=dormant&include_dormant=1&limit=200");
+    const list = host!.querySelector('[data-testid="sidebar-dormant-roots-list"]');
+    expect(list?.textContent).toContain("Old dormant root");
+    // Most recent activity first.
+    const order = [...list!.querySelectorAll("[data-live-tree-node]")].map((el) => el.getAttribute("data-live-tree-node"));
+    expect(order.slice(0, 2)).toEqual(["devbox/newer-root", "devbox/old-root"]);
+    // Collapsing hides the list without another request.
+    await act(async () => rootDormantBtn!.click());
+    expect(host!.querySelector('[data-testid="sidebar-dormant-roots-list"]')).toBeNull();
+  });
+
+  it("keeps a just-ended session visible and dimmed, and hides the history section when nothing is dormant", async () => {
+    const justEnded = makeProjectedRoot("just-ended", "idle", undefined, { title: "Just finished", status: "offline", ownStatus: "offline" });
+    justEnded.node.state = "completed";
+    justEnded.projection!.live = false;
+    justEnded.projection!.bucket = "history" as never;
+    justEnded.projection!.sort_at = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+    const recentChild = makeProjectedRoot("child-just-done", "idle", undefined, { title: "Child just done", status: "offline", ownStatus: "offline" });
+    recentChild.node.state = "completed";
+    recentChild.projection!.live = false;
+    recentChild.projection!.sort_at = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+    // An idle lead keeps the idle section (where recently ended roots are listed) unfolded by default.
+    const lead = makeProjectedRoot("lead-1", "idle", [recentChild], { title: "Lead session", status: "idle", ownStatus: "idle", autoExpand: true });
+
+    apiMock.mockImplementation((path: string) => {
+      if (path === "/sessions/tree?scope=live&limit=200") {
+        return Promise.resolve({
+          trees: [lead, justEnded],
+          counts: { total: 2, active: 1, running: 0, attention: 0, needs_you: 0, unread: 0, trees: 1, history: 1 },
+        });
+      }
+      return Promise.reject(new Error(`unexpected ${path}`));
+    });
+
+    await renderSidebar();
+    await act(async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); });
+
+    const ended = host!.querySelector('[data-live-tree-node="devbox/just-ended"]');
+    expect(ended).not.toBeNull();
+    expect(ended!.getAttribute("data-live-tree-ended")).toBe("true");
+    // A recently ended child stays under its lead instead of folding into the dormant toggle.
+    expect(host!.querySelector('[data-live-tree-node="devbox/child-just-done"]')).not.toBeNull();
+    expect(host!.querySelector('[data-live-tree-dormant-toggle="devbox/lead-1"]')).toBeNull();
+    expect(host!.querySelector('[data-live-tree-node="devbox/lead-1"]')!.getAttribute("data-live-tree-ended")).toBeNull();
+    // No dormant roots: no history section.
+    expect(host!.querySelector('[data-testid="sidebar-dormant-roots-toggle"]')).toBeNull();
   });
 });

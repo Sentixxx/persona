@@ -73,6 +73,7 @@ export interface SessionTreeNode {
   resume_handle?: string;
   hibernated?: boolean;
   hibernated_at?: string;
+  observed_activity_at?: string;
   handover_pending?: boolean;
   artifact_summary?: string;
   created_at?: string;
@@ -132,6 +133,8 @@ export interface SessionTreeProjection {
   has_error?: boolean;
   hibernated?: boolean;
   dormant_children?: number;
+  /** The live session was archived: dormant at once, with no grace window. */
+  archived?: boolean;
   retrying?: boolean;
   effective_directories?: SessionDirectory[];
   effective_default_pool?: string;
@@ -151,7 +154,7 @@ export interface SessionTreeListCounts {
 }
 
 export interface SessionTreeListQuery {
-  scope?: "trees" | "live" | "all";
+  scope?: "trees" | "live" | "all" | "dormant";
   view?: "active" | "attention" | "trees" | "all";
   machine?: string;
   q?: string;
@@ -162,6 +165,8 @@ export interface SessionTreeListQuery {
 export interface SessionTreeListResponse {
   trees: SessionTreeView[];
   counts?: SessionTreeListCounts;
+  /** Roots scope=live left out as dormant; read them on demand with scope=dormant. Absent on older hubs. */
+  dormant_roots?: number;
 }
 
 export interface SessionTreeRollup {
@@ -208,23 +213,28 @@ export interface SessionTreeTodoResponse {
   dormant_count?: number;
 }
 
-/** Reports whether a session/issue node is dormant (offline/completed/canceled/archived/hibernated without active live work). */
-export function isDormantSessionNode(
-  node: Pick<SessionTreeNode, "kind" | "state" | "hibernated">,
-  projection?: Pick<SessionTreeProjection, "own_status" | "hibernated">,
-): boolean {
+/**
+ * How long an ended or hibernated session stays in the default lists after its last activity, matching the hub's
+ * `sessiontree.DormantGrace`. A session that just finished must not vanish the moment it ends.
+ */
+export const DORMANT_GRACE_MS = 24 * 60 * 60 * 1000;
+
+type DormantNodeFields = Pick<SessionTreeNode, "kind" | "state" | "hibernated"> &
+  Partial<Pick<SessionTreeNode, "updated_at" | "created_at" | "observed_activity_at">>;
+type DormantProjectionFields = Pick<SessionTreeProjection, "own_status" | "hibernated"> &
+  Partial<Pick<SessionTreeProjection, "sort_at" | "archived">>;
+
+const ACTIVE_OWN_STATUSES: ReadonlySet<SessionProjectionStatus> = new Set(["working", "needs_you", "error", "unread"]);
+
+/**
+ * Reports whether a session/issue node has ended or is hibernated (offline, completed, canceled, archived or
+ * hibernated without active live work), however recently. Inactive nodes never count as active work.
+ */
+export function isInactiveSessionNode(node: DormantNodeFields, projection?: DormantProjectionFields): boolean {
   if (node.kind === "project") return false;
   if (projection) {
-    if (projection.own_status === "offline") return true;
-    if (
-      projection.hibernated &&
-      projection.own_status !== "working" &&
-      projection.own_status !== "needs_you" &&
-      projection.own_status !== "error" &&
-      projection.own_status !== "unread"
-    ) {
-      return true;
-    }
+    if (ACTIVE_OWN_STATUSES.has(projection.own_status)) return false;
+    if (projection.own_status === "offline" || projection.hibernated) return true;
   }
   if (node.state === "completed" || node.state === "canceled" || node.state === "archived") {
     return true;
@@ -232,7 +242,44 @@ export function isDormantSessionNode(
   return Boolean(node.hibernated);
 }
 
+function parseTime(raw: string | undefined): number {
+  if (!raw) return 0;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) && ms > 0 ? ms : 0;
+}
+
+/** The most recent activity known for a node, in epoch milliseconds (0 when unknown). */
+export function lastActivityMs(node: DormantNodeFields, projection?: DormantProjectionFields): number {
+  const last = Math.max(parseTime(node.updated_at), parseTime(node.observed_activity_at), parseTime(projection?.sort_at));
+  return last > 0 ? last : parseTime(node.created_at);
+}
+
+/**
+ * Reports whether a session/issue node is dormant at `now`: inactive, and archived or quiet for DORMANT_GRACE_MS.
+ * A recently ended node is inactive but not dormant, so it stays listed (dimmed, never counted as active).
+ */
+export function isDormantSessionNode(
+  node: DormantNodeFields,
+  projection?: DormantProjectionFields,
+  now: number = Date.now(),
+): boolean {
+  if (!isInactiveSessionNode(node, projection)) return false;
+  if (node.state === "archived" || projection?.archived) return true;
+  const last = lastActivityMs(node, projection);
+  return last === 0 || now - last >= DORMANT_GRACE_MS;
+}
+
 /** Reports whether a SessionTreeView's own node is dormant. */
-export function isDormantSessionView(tv: Pick<SessionTreeView, "node" | "projection">): boolean {
-  return isDormantSessionNode(tv.node, tv.projection);
+export function isDormantSessionView(tv: Pick<SessionTreeView, "node" | "projection">, now: number = Date.now()): boolean {
+  return isDormantSessionNode(tv.node, tv.projection, now);
+}
+
+/** Reports whether a SessionTreeView's own node has ended or is hibernated, however recently. */
+export function isInactiveSessionView(tv: Pick<SessionTreeView, "node" | "projection">): boolean {
+  return isInactiveSessionNode(tv.node, tv.projection);
+}
+
+/** Orders views most recently active first. */
+export function byLastActivityDesc(a: Pick<SessionTreeView, "node" | "projection">, b: Pick<SessionTreeView, "node" | "projection">): number {
+  return lastActivityMs(b.node, b.projection) - lastActivityMs(a.node, a.projection);
 }

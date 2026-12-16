@@ -504,6 +504,7 @@ func TestEffectiveTreeStateAndArchivedKanbanColumn(t *testing.T) {
 
 func TestProjectForestLivePrunesDormantChildrenAndCountsActiveOnly(t *testing.T) {
 	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	t.Cleanup(sessiontree.SetProjectionClockForTest(now))
 	persisted := []proto.SessionTreeNode{
 		{
 			MachineID: "devbox", SessionID: "root-1",
@@ -523,14 +524,14 @@ func TestProjectForestLivePrunesDormantChildrenAndCountsActiveOnly(t *testing.T)
 			ParentMachineID: "devbox", ParentSessionID: "root-1",
 			RootMachineID: "devbox", RootSessionID: "root-1",
 			Depth: 1, Kind: proto.SessionTreeKindSession, State: proto.SessionTreeStateCompleted,
-			Title: "Completed worker", Policy: sessiontree.DefaultRootPolicy(), UpdatedAt: now.Add(-time.Hour),
+			Title: "Completed worker", Policy: sessiontree.DefaultRootPolicy(), UpdatedAt: now.Add(-25 * time.Hour),
 		},
 		{
 			MachineID: "devbox", SessionID: "child-hibernated",
 			ParentMachineID: "devbox", ParentSessionID: "root-1",
 			RootMachineID: "devbox", RootSessionID: "root-1",
 			Depth: 1, Kind: proto.SessionTreeKindSession, State: proto.SessionTreeStateWaiting,
-			Hibernated: true, Title: "Hibernated worker", Policy: sessiontree.DefaultRootPolicy(), UpdatedAt: now.Add(-2 * time.Hour),
+			Hibernated: true, Title: "Hibernated worker", Policy: sessiontree.DefaultRootPolicy(), UpdatedAt: now.Add(-48 * time.Hour),
 		},
 		{
 			MachineID: "devbox", SessionID: "child-archived",
@@ -574,6 +575,7 @@ func TestProjectForestLivePrunesDormantChildrenAndCountsActiveOnly(t *testing.T)
 
 func TestProjectSubtreeAndTodoMatchesIncludeDormant(t *testing.T) {
 	now := time.Date(2026, 12, 15, 11, 0, 0, 0, time.UTC)
+	t.Cleanup(sessiontree.SetProjectionClockForTest(now))
 	persisted := []proto.SessionTreeNode{
 		{
 			MachineID: "devbox", SessionID: "root-1",
@@ -593,14 +595,14 @@ func TestProjectSubtreeAndTodoMatchesIncludeDormant(t *testing.T) {
 			ParentMachineID: "devbox", ParentSessionID: "root-1",
 			RootMachineID: "devbox", RootSessionID: "root-1",
 			Depth: 1, Kind: proto.SessionTreeKindIssue, State: proto.SessionTreeStateCompleted,
-			TodoID: "todo_100", Title: "Done issue", Policy: sessiontree.DefaultRootPolicy(), UpdatedAt: now.Add(-time.Hour),
+			TodoID: "todo_100", Title: "Done issue", Policy: sessiontree.DefaultRootPolicy(), UpdatedAt: now.Add(-30 * time.Hour),
 		},
 		{
 			MachineID: "devbox", SessionID: "issue-canceled",
 			ParentMachineID: "devbox", ParentSessionID: "root-1",
 			RootMachineID: "devbox", RootSessionID: "root-1",
 			Depth: 1, Kind: proto.SessionTreeKindIssue, State: proto.SessionTreeStateCanceled,
-			TodoID: "todo_100", Title: "Canceled issue", Policy: sessiontree.DefaultRootPolicy(), UpdatedAt: now.Add(-2 * time.Hour),
+			TodoID: "todo_100", Title: "Canceled issue", Policy: sessiontree.DefaultRootPolicy(), UpdatedAt: now.Add(-72 * time.Hour),
 		},
 	}
 	live := []proto.Session{

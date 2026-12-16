@@ -16,6 +16,9 @@ const (
 	ScopeTrees = "trees" // persisted tree roots + live multi-node trees (default, backward compatible)
 	ScopeLive  = "live"  // all live (non-history) root trees, for sidebar & mobile live views
 	ScopeAll   = "all"   // all persisted and live roots including offline history
+	// ScopeDormant lists the roots scope=live leaves out as dormant, most recently active first, for the
+	// sidebar's on-demand history section.
+	ScopeDormant = "dormant"
 )
 
 var (
@@ -676,22 +679,37 @@ func compareProjectedViews(a, b proto.SessionTreeView) int {
 	return cmp.Compare(a.Node.SessionID, b.Node.SessionID)
 }
 
-// IsDormantNode reports whether a projected session or issue node is dormant
-// (offline, completed, canceled, archived, or hibernated without active live work).
-// Project folder nodes are containers and are never treated as dormant leaves.
-func IsDormantNode(n proto.SessionTreeNode, proj *proto.SessionTreeProjection) bool {
+// DormantGrace is how long an ended or hibernated session stays in the default (live) lists after its last
+// activity. A session that just finished its turn must not vanish from the sidebar or an issue the moment it
+// ends; only once it has been quiet for this long does it fold into the on-demand dormant section.
+const DormantGrace = 24 * time.Hour
+
+// projectionNow is the clock the projection uses for the dormant grace window; tests replace it.
+var projectionNow = time.Now
+
+// isActiveProjectedStatus reports the own statuses that always keep a node visible: work in progress, a question
+// for the user, an unread reply or an error.
+func isActiveProjectedStatus(st proto.SessionProjectionStatus) bool {
+	switch st {
+	case proto.SessionStatusWorking, proto.SessionStatusNeedsYou, proto.SessionStatusError, proto.SessionStatusUnread:
+		return true
+	}
+	return false
+}
+
+// IsInactiveNode reports whether a projected session or issue node has ended or is hibernated (offline,
+// completed, canceled, archived or hibernated without active live work), however recently. Inactive nodes are
+// never counted as active work; whether they are still shown depends on IsDormantNodeAt.
+// Project folder nodes are containers and are never inactive.
+func IsInactiveNode(n proto.SessionTreeNode, proj *proto.SessionTreeProjection) bool {
 	if n.Kind == proto.SessionTreeKindProject || IsProjectSessionID(n.SessionID) {
 		return false
 	}
 	if proj != nil {
-		if proj.OwnStatus == proto.SessionStatusOffline {
-			return true
+		if isActiveProjectedStatus(proj.OwnStatus) {
+			return false
 		}
-		if proj.Hibernated &&
-			proj.OwnStatus != proto.SessionStatusWorking &&
-			proj.OwnStatus != proto.SessionStatusNeedsYou &&
-			proj.OwnStatus != proto.SessionStatusError &&
-			proj.OwnStatus != proto.SessionStatusUnread {
+		if proj.OwnStatus == proto.SessionStatusOffline || proj.Hibernated {
 			return true
 		}
 	}
@@ -700,6 +718,41 @@ func IsDormantNode(n proto.SessionTreeNode, proj *proto.SessionTreeProjection) b
 		return true
 	}
 	return n.Hibernated
+}
+
+// LastActivityAt is the most recent activity known for a projected node: the projection's sort time (which
+// already folds in live activity and descendants), the node's own update time and its observed activity.
+func LastActivityAt(n proto.SessionTreeNode, proj *proto.SessionTreeProjection) time.Time {
+	last := n.UpdatedAt
+	if n.ObservedActivityAt.After(last) {
+		last = n.ObservedActivityAt
+	}
+	if proj != nil && proj.SortAt.After(last) {
+		last = proj.SortAt
+	}
+	if last.IsZero() {
+		last = n.CreatedAt
+	}
+	return last
+}
+
+// IsDormantNodeAt reports whether a projected node is dormant at now: inactive, and either archived explicitly
+// or without activity for DormantGrace. A recently ended session is inactive but not dormant, so it stays in
+// the default lists (without counting as active) until the grace window passes.
+func IsDormantNodeAt(n proto.SessionTreeNode, proj *proto.SessionTreeProjection, now time.Time) bool {
+	if !IsInactiveNode(n, proj) {
+		return false
+	}
+	if n.State == proto.SessionTreeStateArchived || (proj != nil && proj.Archived) {
+		return true
+	}
+	last := LastActivityAt(n, proj)
+	return last.IsZero() || now.Sub(last) >= DormantGrace
+}
+
+// IsDormantNode is IsDormantNodeAt with the current time.
+func IsDormantNode(n proto.SessionTreeNode, proj *proto.SessionTreeProjection) bool {
+	return IsDormantNodeAt(n, proj, projectionNow())
 }
 
 func ownProjectedRollup(n proto.SessionTreeNode, ownStatus proto.SessionProjectionStatus) proto.SessionTreeRollup {
@@ -732,12 +785,12 @@ func countSubtreeNodes(v proto.SessionTreeView) int {
 
 // pruneDormantSubtree removes entirely dormant subtrees from v.Children, records the count of
 // dormant descendants on v.Projection.DormantChildren, and recomputes v.Rollup from kept nodes only.
-// The boolean return reports whether v itself has active work (self or any descendant).
-func pruneDormantSubtree(v proto.SessionTreeView) (proto.SessionTreeView, bool) {
+// The boolean return reports whether v itself stays visible (self or any descendant is not dormant at now).
+func pruneDormantSubtree(v proto.SessionTreeView, now time.Time) (proto.SessionTreeView, bool) {
 	kept := make([]proto.SessionTreeView, 0, len(v.Children))
 	dormantDescendants := 0
 	for _, ch := range v.Children {
-		prunedChild, keepChild := pruneDormantSubtree(ch)
+		prunedChild, keepChild := pruneDormantSubtree(ch, now)
 		if keepChild {
 			kept = append(kept, prunedChild)
 			if prunedChild.Projection != nil {
@@ -763,8 +816,33 @@ func pruneDormantSubtree(v proto.SessionTreeView) (proto.SessionTreeView, bool) 
 		}
 		out.Rollup = rollup
 	}
-	keepSelf := !IsDormantNode(out.Node, out.Projection) || len(kept) > 0
+	keepSelf := !IsDormantNodeAt(out.Node, out.Projection, now) || len(kept) > 0
 	return out, keepSelf
+}
+
+// rootHiddenAsDormant reports whether scope=live leaves the root tree v out as dormant at now.
+func rootHiddenAsDormant(v proto.SessionTreeView, now time.Time) bool {
+	p := v.Projection
+	if p == nil {
+		return false
+	}
+	if !p.Live {
+		return IsDormantNodeAt(v.Node, p, now)
+	}
+	_, keep := pruneDormantSubtree(v, now)
+	return !keep
+}
+
+// compareByLastActivity orders views most recently active first, falling back to the projection order.
+func compareByLastActivity(a, b proto.SessionTreeView) int {
+	at, bt := LastActivityAt(a.Node, a.Projection), LastActivityAt(b.Node, b.Projection)
+	if !at.Equal(bt) {
+		if at.After(bt) {
+			return -1
+		}
+		return 1
+	}
+	return compareProjectedViews(a, b)
 }
 
 func buildProjectedSubtree(mf mergedForest, target NodeKey) (proto.SessionTreeView, bool) {
@@ -902,37 +980,39 @@ func buildProjectedSubtree(mf mergedForest, target NodeKey) (proto.SessionTreeVi
 		}
 
 		proj := &proto.SessionTreeProjection{
-			OwnStatus:            ownStatus,
-			Status:               effStatus,
-			Bucket:               effBucket,
-			KanbanColumn:         KanbanColumnForState(n.State),
-			SortRank:             sortRank,
-			SortAt:               sortAt,
-			AutoExpand:           autoExpand,
-			Live:                 isLive,
-			Persisted:            persisted,
-			Views:                views,
-			Title:                title,
-			Preview:              preview,
-			Activity:             activity,
-			WorkerName:           ExtractWorkerName(ls),
-			ProjectID:            mf.memberships[k].ID,
-			ProjectName:          mf.memberships[k].Name,
-			ProjectPath:          mf.memberships[k].Path,
-			ProjectNodeKey:       mf.memberships[k].NodeKey,
-			PlaceLabel:           derivePlaceLabel(n, ls),
-			FullPath:             fullPath,
-			Branch:               branch,
-			Agent:                agentLabel,
-			Model:                CompactModelName(rawModel),
-			RawModel:             rawModel,
-			ContextPct:           contextPct,
-			Host:                 hostName,
-			Unread:               unread,
-			NeedsYou:             needsYou,
-			HasError:             hasError,
-			Hibernated:           n.Hibernated,
-			Retrying:             n.State == proto.SessionTreeStateRetrying,
+			OwnStatus:      ownStatus,
+			Status:         effStatus,
+			Bucket:         effBucket,
+			KanbanColumn:   KanbanColumnForState(n.State),
+			SortRank:       sortRank,
+			SortAt:         sortAt,
+			AutoExpand:     autoExpand,
+			Live:           isLive,
+			Persisted:      persisted,
+			Views:          views,
+			Title:          title,
+			Preview:        preview,
+			Activity:       activity,
+			WorkerName:     ExtractWorkerName(ls),
+			ProjectID:      mf.memberships[k].ID,
+			ProjectName:    mf.memberships[k].Name,
+			ProjectPath:    mf.memberships[k].Path,
+			ProjectNodeKey: mf.memberships[k].NodeKey,
+			PlaceLabel:     derivePlaceLabel(n, ls),
+			FullPath:       fullPath,
+			Branch:         branch,
+			Agent:          agentLabel,
+			Model:          CompactModelName(rawModel),
+			RawModel:       rawModel,
+			ContextPct:     contextPct,
+			Host:           hostName,
+			Unread:         unread,
+			NeedsYou:       needsYou,
+			HasError:       hasError,
+			Hibernated:     n.Hibernated,
+			Retrying:       n.State == proto.SessionTreeStateRetrying,
+			// An archived live session was put away explicitly: it is dormant at once, with no grace window.
+			Archived:             mf.archivedKeys[k],
 			EffectiveDirectories: curCtx.dirs,
 			EffectiveDefaultPool: curCtx.pool,
 			DirectoryOwner:       curCtx.owner,
@@ -1005,7 +1085,7 @@ func ProjectSubtreeWithOptions(persisted []proto.SessionTreeNode, live []proto.S
 		return proto.SessionTreeView{}, ErrNodeNotFound
 	}
 	if !includeDormant {
-		v, _ = pruneDormantSubtree(v)
+		v, _ = pruneDormantSubtree(v, projectionNow())
 	}
 	v.Ancestors = ancestorChain(mf, target)
 	return v, nil
@@ -1018,8 +1098,9 @@ func ProjectTodoMatches(persisted []proto.SessionTreeNode, live []proto.Session,
 }
 
 // ProjectTodoMatchesWithOptions returns SessionTree nodes bound to todoID.
-// ActiveCount and DormantCount always reflect the full set of bound nodes; when includeDormant
-// is false, dormant nodes are omitted from Nodes and Matches so initial loads stay compact.
+// ActiveCount and DormantCount always reflect the full set of bound nodes. ActiveCount counts only nodes with
+// active work; a recently ended node (inactive, inside DormantGrace) is in neither count but stays in Nodes and
+// Matches. When includeDormant is false, dormant nodes are omitted so initial loads stay compact.
 func ProjectTodoMatchesWithOptions(persisted []proto.SessionTreeNode, live []proto.Session, todoID string, includeDormant bool, memberships ...map[NodeKey]proto.SessionTreeProject) proto.SessionTreeTodoResponse {
 	tid := strings.TrimSpace(todoID)
 	mf := assembleMergedForest(persisted, live)
@@ -1049,18 +1130,19 @@ func ProjectTodoMatchesWithOptions(persisted []proto.SessionTreeNode, live []pro
 	})
 	activeCount := 0
 	dormantCount := 0
+	now := projectionNow()
 	for _, k := range keys {
 		v, ok := buildProjectedSubtree(mf, k)
 		if !ok {
 			continue
 		}
-		dormant := IsDormantNode(v.Node, v.Projection)
-		if dormant {
+		switch {
+		case IsDormantNodeAt(v.Node, v.Projection, now):
 			dormantCount++
 			if !includeDormant {
 				continue
 			}
-		} else {
+		case !IsInactiveNode(v.Node, v.Projection):
 			activeCount++
 		}
 		anc := ancestorChain(mf, k)
@@ -1158,24 +1240,14 @@ func ProjectForestWithHiddenRoot(persisted []proto.SessionTreeNode, live []proto
 	if opts.IncludeDormant != nil {
 		includeDormant = *opts.IncludeDormant
 	}
+	now := projectionNow()
 
 	filtered := make([]proto.SessionTreeView, 0, len(allRoots))
+	dormantRoots := 0
 	for _, v := range allRoots {
 		p := v.Projection
 		if opts.HasDirectories && len(v.Node.Directories) == 0 {
 			continue
-		}
-		switch scope {
-		case ScopeTrees:
-			if p == nil || !slices.Contains(p.Views, "trees") {
-				continue
-			}
-		case ScopeLive:
-			if p == nil || !p.Live {
-				continue
-			}
-		case ScopeAll:
-			// keep all roots
 		}
 		if viewFilter != "" && viewFilter != "all" {
 			if p == nil || !slices.Contains(p.Views, viewFilter) {
@@ -1185,8 +1257,40 @@ func ProjectForestWithHiddenRoot(persisted []proto.SessionTreeNode, live []proto
 		if qLower != "" && !matchesQuery(v, qLower) {
 			continue
 		}
+		switch scope {
+		case ScopeTrees:
+			if p == nil || !slices.Contains(p.Views, "trees") {
+				continue
+			}
+		case ScopeLive:
+			if p == nil {
+				continue
+			}
+			// A history root stays in the live list while it ended recently, so a session that just finished
+			// does not vanish; once it is dormant it moves to scope=dormant and is only counted here.
+			if !p.Live && IsDormantNodeAt(v.Node, p, now) {
+				dormantRoots++
+				continue
+			}
+			if !includeDormant {
+				pruned, keep := pruneDormantSubtree(v, now)
+				if !keep {
+					dormantRoots++
+					continue
+				}
+				v = pruned
+			}
+			filtered = append(filtered, v)
+			continue
+		case ScopeDormant:
+			if !rootHiddenAsDormant(v, now) {
+				continue
+			}
+		case ScopeAll:
+			// keep all roots
+		}
 		if !includeDormant {
-			pruned, keep := pruneDormantSubtree(v)
+			pruned, keep := pruneDormantSubtree(v, now)
 			if !keep {
 				continue
 			}
@@ -1194,14 +1298,18 @@ func ProjectForestWithHiddenRoot(persisted []proto.SessionTreeNode, live []proto
 		}
 		filtered = append(filtered, v)
 	}
+	if scope == ScopeDormant {
+		slices.SortStableFunc(filtered, compareByLastActivity)
+	}
 
 	if opts.Limit > 0 && len(filtered) > opts.Limit {
 		filtered = filtered[:opts.Limit]
 	}
 
 	return proto.SessionTreeListResponse{
-		Trees:  filtered,
-		Counts: counts,
+		Trees:        filtered,
+		Counts:       counts,
+		DormantRoots: dormantRoots,
 	}
 }
 

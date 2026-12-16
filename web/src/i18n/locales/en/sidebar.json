@@ -255,5 +255,7 @@
   "style_list": "Compact List",
   "live_show_dormant": "Show dormant sessions ({count})",
   "live_hide_dormant": "Hide dormant sessions",
-  "live_loading_dormant": "Loading dormant sessions…"
+  "live_loading_dormant": "Loading dormant sessions…",
+  "live_dormant_history": "Dormant / history",
+  "live_dormant_history_empty": "No dormant sessions"
 }

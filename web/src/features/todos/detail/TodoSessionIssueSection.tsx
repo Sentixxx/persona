@@ -11,6 +11,7 @@ import {
 } from "../../../lib/session-tree-labels";
 import {
   isDormantSessionNode,
+  isInactiveSessionNode,
   type SessionTreeNode,
   type SessionTreeTodoResponse,
   type SessionTreeView,
@@ -28,6 +29,8 @@ interface BoundMatch {
   root: SessionTreeNode;
   routePath: string;
   dormant: boolean;
+  /** Ended or hibernated, however recently: listed until it turns dormant, never counted as active. */
+  inactive: boolean;
 }
 
 const STATE_TEXT: Record<string, string> = {
@@ -77,6 +80,7 @@ export function TodoSessionIssueSection({ todo, open }: { todo: Todo; open: bool
           root: m.root,
           routePath: `/session-tree/${chain.map(encodeSeg).join("/")}`,
           dormant: isDormantSessionNode(m.node, m.projection),
+          inactive: isInactiveSessionNode(m.node, m.projection),
         };
       });
     }
@@ -86,6 +90,7 @@ export function TodoSessionIssueSection({ todo, open }: { todo: Todo; open: bool
         root: n,
         routePath: `/session-tree/${encodeSeg(n)}`,
         dormant: isDormantSessionNode(n),
+        inactive: isInactiveSessionNode(n),
       }));
     }
     return [];
@@ -259,6 +264,9 @@ export function TodoSessionIssueSection({ todo, open }: { todo: Todo; open: bool
     }
   };
 
+  // The heading counts active work only; a recently ended session is listed but not counted.
+  const activeBoundCount = bound.filter((m) => !m.inactive).length;
+
   if (!loaded || (bound.length === 0 && dormantCount === 0 && !open)) {
     return null;
   }
@@ -268,7 +276,7 @@ export function TodoSessionIssueSection({ todo, open }: { todo: Todo; open: bool
       key={`${m.node.machine_id}/${m.node.session_id}`}
       className={cx(
         "flex flex-wrap items-center justify-between gap-2 rounded-control border border-line bg-surface px-3 py-2.5 text-[12.5px]",
-        m.dormant && "opacity-75",
+        (m.dormant || m.inactive) && "opacity-75",
       )}
     >
       <div className="min-w-0 flex-1">
@@ -308,7 +316,7 @@ export function TodoSessionIssueSection({ todo, open }: { todo: Todo; open: bool
     <div className="mt-5" data-testid="todo-session-issue-section">
       <div className="mb-2 flex items-center justify-between gap-2">
         <span className="text-[11.5px] font-medium tracking-[0.04em] text-ink-3">
-          {t("todos.linked_issue_sessions")}{bound.length > 0 ? ` (${bound.length})` : ""}
+          {t("todos.linked_issue_sessions")}{activeBoundCount > 0 ? ` (${activeBoundCount})` : ""}
         </span>
         {open && !pickerOpen && (
           <button

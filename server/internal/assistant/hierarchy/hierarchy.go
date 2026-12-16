@@ -1592,12 +1592,12 @@ func (c *Component) registerRoutes(k seam.Kernel) {
 			return
 		}
 		scope := strings.ToLower(strings.TrimSpace(q.Get("scope")))
-		if scope != "" && scope != sessiontree.ScopeTrees && scope != sessiontree.ScopeLive && scope != sessiontree.ScopeAll {
-			apierr.Write(w, http.StatusBadRequest, errors.New("scope must be trees, live, or all"))
+		if scope != "" && scope != sessiontree.ScopeTrees && scope != sessiontree.ScopeLive && scope != sessiontree.ScopeAll && scope != sessiontree.ScopeDormant {
+			apierr.Write(w, http.StatusBadRequest, errors.New("scope must be trees, live, all, or dormant"))
 			return
 		}
 		limit := 50
-		if scope == sessiontree.ScopeLive || scope == sessiontree.ScopeAll {
+		if scope == sessiontree.ScopeLive || scope == sessiontree.ScopeAll || scope == sessiontree.ScopeDormant {
 			limit = 500
 		}
 		if raw := strings.TrimSpace(q.Get("limit")); raw != "" {

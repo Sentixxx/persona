@@ -9,7 +9,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type { ProjectManager, ProjectManagerOpenResponse, ProjectRecord } from "./projects";
 import type { Route } from "./router";
-import type { SessionTreeView } from "./session-tree-wire";
+import { isDormantSessionView, isInactiveSessionView, type SessionTreeView } from "./session-tree-wire";
 import type { AssistantInfo } from "./types";
 import { chosenManager, onManagerChoice } from "./manager-choice";
 import { onHubEvent } from "./store";
@@ -100,7 +100,8 @@ function compareRoots(a: SessionTreeView, b: SessionTreeView): number {
 }
 
 /** Splits the live forest into work sessions: assistant conversations never become rows, and their children are not
- *  lost but take their place at the top level (only the live ones, as the live scope lists only live roots). */
+ *  lost but take their place at the top level (the live ones and those that ended recently, as the live scope lists
+ *  live roots plus roots still inside the dormant grace window). */
 export function workSessionForest(trees: readonly SessionTreeView[], assistantIds: ReadonlySet<string>): WorkSessionForest {
   const liftedFrom = new Map<SessionTreeView, string>();
   const projectNodes = new Map<string, SessionTreeView>();
@@ -118,7 +119,8 @@ export function workSessionForest(trees: readonly SessionTreeView[], assistantId
     const projectId = projectManagerProjectId(tv);
     if (projectId && !projectNodes.has(projectId)) projectNodes.set(projectId, tv);
     for (const ch of tv.children ?? []) {
-      if (ch.projection?.live === false) continue;
+      const recentlyEnded = isInactiveSessionView(ch) && !isDormantSessionView(ch);
+      if (ch.projection?.live === false && !recentlyEnded) continue;
       lift(ch, projectId ?? from);
     }
   };

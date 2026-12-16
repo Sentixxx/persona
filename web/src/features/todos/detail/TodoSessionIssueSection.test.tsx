@@ -264,4 +264,52 @@ describe("TodoSessionIssueSection picker rendering", () => {
     expect(apiMock.mock.calls.map((c) => c[0])).toContain("/sessions/tree?todo_id=td-lazy&include_dormant=1");
     expect(host.querySelector('[data-testid="todo-dormant-sessions-list"]')?.textContent).toContain("Finished issue session");
   });
+
+  it("keeps a just-finished linked session listed but out of the active count", async () => {
+    const activeNode = makeView(
+      { session_id: "issue-active", state: "active", title: "Active issue session" },
+      { own_status: "working", status: "working", bucket: "running", sort_rank: 2, title: "Active issue session" },
+    );
+    const justDone = makeView(
+      { session_id: "issue-just-done", state: "completed", title: "Just finished session" },
+      {
+        own_status: "offline",
+        status: "offline",
+        bucket: "history",
+        sort_rank: 5,
+        title: "Just finished session",
+        sort_at: new Date(Date.now() - 15 * 60 * 1000).toISOString(),
+      },
+    );
+    apiMock.mockImplementation((path: string) => {
+      if (path === "/sessions/tree?todo_id=td-recent&include_dormant=0") {
+        return Promise.resolve({
+          matches: [
+            { node: activeNode.node, root: activeNode.node, projection: activeNode.projection },
+            { node: justDone.node, root: justDone.node, projection: justDone.projection },
+          ],
+          active_count: 1,
+          dormant_count: 0,
+        });
+      }
+      return Promise.resolve({ matches: [] });
+    });
+    const todo: Todo = {
+      id: "td-recent",
+      title: "Recently finished test",
+      created_at: "2026-12-10T00:00:00Z",
+      updated_at: "2026-12-10T00:00:00Z",
+    } as Todo;
+
+    await act(async () => {
+      root.render(<TodoSessionIssueSection todo={todo} open={true} />);
+    });
+    await flush();
+
+    expect(host.textContent).toContain("Just finished session");
+    expect(host.textContent).toContain("Active issue session");
+    expect(host.textContent).toContain("(1)");
+    expect(host.textContent).not.toContain("(2)");
+    expect(host.querySelector('[data-testid="todo-dormant-sessions-toggle"]')).toBeNull();
+  });
 });

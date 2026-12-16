@@ -355,6 +355,7 @@ type SessionTreeProjection struct {
 	HasError             bool                    `json:"has_error,omitempty"`
 	Hibernated           bool                    `json:"hibernated,omitempty"`
 	DormantChildren      int                     `json:"dormant_children,omitempty"`
+	Archived             bool                    `json:"archived,omitempty"`
 	Retrying             bool                    `json:"retrying,omitempty"`
 	EffectiveDirectories []SessionDirectory      `json:"effective_directories,omitempty"`
 	EffectiveDefaultPool string                  `json:"effective_default_pool,omitempty"`
@@ -389,6 +390,9 @@ type SessionTreeQuery struct {
 type SessionTreeListResponse struct {
 	Trees  []SessionTreeView     `json:"trees"`
 	Counts SessionTreeListCounts `json:"counts"`
+	// DormantRoots counts the root trees scope=live left out as dormant (ended or hibernated and quiet for the
+	// grace window, or archived). Clients offer them on demand through scope=dormant.
+	DormantRoots int `json:"dormant_roots,omitempty"`
 }
 
 // SessionTreeRollup aggregates counts across a node and all of its descendants.

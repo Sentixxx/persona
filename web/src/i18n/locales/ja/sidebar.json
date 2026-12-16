@@ -246,5 +246,7 @@
   "style_list": "コンパクトリスト",
   "live_show_dormant": "休止セッションを表示 ({count})",
   "live_hide_dormant": "休止セッションを非表示",
-  "live_loading_dormant": "休止セッションを読み込み中…"
+  "live_loading_dormant": "休止セッションを読み込み中…",
+  "live_dormant_history": "休止中 / 履歴",
+  "live_dormant_history_empty": "休止中のセッションはありません"
 }
