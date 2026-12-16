@@ -25,6 +25,7 @@ func TestPresetMatrix(t *testing.T) {
 		{"verifier", rolecap.PresetVerifier(), [len(tools)]rolecap.Effect{allow, deny, deny, deny, deny, deny, allow}, read},
 		{"worker", rolecap.PresetWorker(), [len(tools)]rolecap.Effect{allow, deny, deny, deny, deny, deny, allow}, write},
 		{"operator", rolecap.PresetOperator(), [len(tools)]rolecap.Effect{allow, allow, ask, ask, deny, ask, allow}, write},
+		{"deployer", rolecap.PresetDeployer(), [len(tools)]rolecap.Effect{allow, deny, deny, deny, deny, ask, allow}, write},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			global := rolecap.ScopeGlobal()
@@ -115,6 +116,7 @@ func TestDelegate(t *testing.T) {
 	for _, preset := range []rolecap.Preset{
 		rolecap.PresetFrontline(), rolecap.PresetGlobalAssistant(), rolecap.PresetProjectMaster(),
 		rolecap.PresetDispatcher(), rolecap.PresetVerifier(), rolecap.PresetWorker(), rolecap.PresetOperator(),
+		rolecap.PresetDeployer(),
 	} {
 		for _, scope := range []rolecap.Scope{global, first} {
 			child := rolecap.PolicyIn(preset, scope)
@@ -174,6 +176,87 @@ func TestPolicyMeet(t *testing.T) {
 	assertDecision(t, verifier, second, "project_list", rolecap.EffectAllow())
 }
 
+// The deployer integrates accepted work, runs the deployment scripts, checks health and rolls back, on the hub's own
+// machine only: it reads work, reports, and leaves outward actions to the owner; it manages no records, projects,
+// Agents or personal data.
+func TestDeployerPreset(t *testing.T) {
+	deployer := rolecap.PresetDeployer()
+	if !deployer.IsDeployer() || deployer.IsOperator() || rolecap.PresetOperator().IsDeployer() {
+		t.Fatal("deployer predicates are wrong")
+	}
+	policy := rolecap.PolicyIn(deployer, rolecap.ScopeGlobal())
+	for name, want := range map[string]rolecap.Effect{
+		"resource_status": rolecap.EffectAllow(), "todo_get": rolecap.EffectAllow(), "project_list": rolecap.EffectAllow(),
+		"task_get": rolecap.EffectAllow(), "report_to_supervisor": rolecap.EffectAllow(), "ask_user": rolecap.EffectAllow(),
+		"todo_delete": rolecap.EffectDeny(), "task_update": rolecap.EffectDeny(), "project_update": rolecap.EffectDeny(),
+		"agent_start": rolecap.EffectDeny(), "task_plan": rolecap.EffectDeny(), "phone_contacts_search": rolecap.EffectDeny(),
+		"mail_read": rolecap.EffectDeny(), "schedule_create": rolecap.EffectDeny(), "persona_settings": rolecap.EffectDeny(),
+		"machine_redeploy": rolecap.EffectAskOwner(), "message_send": rolecap.EffectAskOwner(),
+		"mail_send": rolecap.EffectAskOwner(), "unknown_ext_tool": rolecap.EffectAskOwner(),
+	} {
+		assertDecision(t, policy, rolecap.ScopeGlobal(), name, want)
+	}
+	if !policy.AllowsWrite() {
+		t.Error("the deployer runs build and deployment scripts: it needs the isolated write level")
+	}
+}
+
+func TestMachineBound(t *testing.T) {
+	local := rolecap.MachineIDLocal()
+	if got := domaintest.Ok(t, rolecap.ParseMachineID("local")); got != local {
+		t.Fatal("the parsed word local must be the hub's own machine")
+	}
+	others := []rolecap.MachineID{
+		domaintest.Ok(t, rolecap.ParseMachineID("devbox")), domaintest.Ok(t, rolecap.ParseMachineID("mac")),
+		domaintest.Ok(t, rolecap.ParseMachineID("Local")),
+	}
+	for _, value := range []string{"", " ", "two words", "tab\t"} {
+		if got := domaintest.Fails(t, rolecap.ParseMachineID(value)); got != "invalid rolecap.machine.invalid machine" {
+			t.Errorf("machine %q returned %q", value, got)
+		}
+	}
+	deployer := rolecap.PolicyIn(rolecap.PresetDeployer(), rolecap.ScopeGlobal())
+	if !rolecap.PresetDeployer().AllowsMachine(local) || !deployer.AllowsMachine(local) || deployer.AnyMachine() {
+		t.Fatal("the deployer must run on the hub's own machine and only there")
+	}
+	for _, machine := range others {
+		if rolecap.PresetDeployer().AllowsMachine(machine) || deployer.AllowsMachine(machine) {
+			t.Errorf("the deployer allowed machine %v", machine)
+		}
+	}
+	for _, preset := range []rolecap.Preset{
+		rolecap.PresetFrontline(), rolecap.PresetGlobalAssistant(), rolecap.PresetProjectMaster(),
+		rolecap.PresetDispatcher(), rolecap.PresetVerifier(), rolecap.PresetWorker(), rolecap.PresetOperator(),
+	} {
+		policy := rolecap.PolicyIn(preset, rolecap.ScopeGlobal())
+		if !policy.AnyMachine() || !preset.AllowsMachine(local) || !policy.AllowsMachine(others[0]) {
+			t.Errorf("preset %v gained a machine bound", preset)
+		}
+		// Meeting a deployer ceiling carries the bound down, in both orders and across disjoint projects.
+		for _, met := range []rolecap.Policy{policy.Meet(deployer), deployer.Meet(policy)} {
+			if met.AnyMachine() || met.AllowsMachine(others[0]) || !met.AllowsMachine(local) {
+				t.Errorf("meeting %v with the deployer lost the machine bound", preset)
+			}
+		}
+	}
+	first, second := projectScope(t, "p"), projectScope(t, "q")
+	disjoint := rolecap.PolicyIn(rolecap.PresetDeployer(), first).Meet(rolecap.PolicyIn(rolecap.PresetWorker(), second))
+	if disjoint.AnyMachine() {
+		t.Error("a disjoint meet dropped the machine bound")
+	}
+	// The bound is inherited, not compared: a frontline child stays valid under a deployer parent.
+	frontline := rolecap.PolicyIn(rolecap.PresetFrontline(), rolecap.ScopeGlobal())
+	domaintest.Ok(t, rolecap.Delegate(deployer, frontline))
+	bounds := []rolecap.MachineBound{rolecap.MachineBoundLocal(), rolecap.MachineBoundAny()}
+	for index, bound := range bounds {
+		for otherIndex, other := range bounds {
+			if bound.AtMost(other) != (index <= otherIndex) || bound.Meet(other) != bounds[min(index, otherIndex)] {
+				t.Errorf("incorrect machine bound order for %d and %d", index, otherIndex)
+			}
+		}
+	}
+}
+
 func TestParsers(t *testing.T) {
 	for _, value := range []string{"", " ", "one two", "leading\t", "two\u00a0words"} {
 		if got := domaintest.Fails(t, rolecap.ParseProjectID(value)); got != "invalid rolecap.project.invalid project" {
@@ -200,6 +283,8 @@ func TestZeroValuesAreDefects(t *testing.T) {
 	var scope rolecap.Scope
 	var policy rolecap.Policy
 	var tool rolecap.Tool
+	var machine rolecap.MachineID
+	var bound rolecap.MachineBound
 	for _, row := range []struct {
 		name string
 		call func()
@@ -212,6 +297,8 @@ func TestZeroValuesAreDefects(t *testing.T) {
 		{"scope", func() { rolecap.ScopeGlobal().Covers(scope) }},
 		{"policy", func() { policy.AllowsRead() }},
 		{"tool", func() { rolecap.ClassifyTool(tool) }},
+		{"machine", func() { rolecap.PresetDeployer().AllowsMachine(machine) }},
+		{"machine bound", func() { bound.AtMost(rolecap.MachineBoundAny()) }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			defer func() {

@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -137,11 +138,14 @@ func (s *Service) rolePolicyNow(ctx context.Context, machine, session string) (c
 	return s.rolePolicyIn(ctx, stored, machine, session)
 }
 
-// callerRolePolicy is a caller's resolved role policy: its preset word for messages, and whether one is assigned.
+// callerRolePolicy is a caller's resolved role policy: its preset word for messages, whether one is assigned, and
+// whether the caller runs off the policy's machine bound (roleAllowsMachine), when every Persona tool is refused and
+// the local execution level is none.
 type callerRolePolicy struct {
 	policy     rolecap.Policy
 	preset     string
 	configured bool
+	offMachine bool
 }
 
 // rolePolicyOf resolves the role policy of the conversation session on machine. configured is false when no preset is
@@ -202,7 +206,8 @@ func (s *Service) rolePolicyIn(ctx context.Context, policy *assistantwire.ToolVi
 		}
 		resolved = resolved.Meet(ceiling) // never more than the main chat's, whatever was stored
 	}
-	return callerRolePolicy{policy: resolved, preset: assignment.Preset, configured: true}, nil
+	off := !s.roleAllowsMachine(ctx, resolved, machine) // the deployer runs on the hub's own machine only
+	return callerRolePolicy{policy: resolved, preset: assignment.Preset, configured: true, offMachine: off}, nil
 }
 
 // roleTargetProjects are the projects a call names in its arguments: project_id, project or parent_id, and id for the
@@ -283,6 +288,12 @@ func (s *Service) rolePresetRefusal(ctx context.Context, machine, session, name 
 	if !caller.configured {
 		return proto.ToolResult{}, false
 	}
+	if caller.offMachine {
+		return refusal(roleMachineRefusal(caller, name, machine))
+	}
+	if err := s.roleMachineTargetRefusal(ctx, caller, name, args); err != nil {
+		return refusal(err)
+	}
 	effect, project := roleDecision(caller, name, args)
 	domain := roleToolDomain(name)
 	if effect == "ask_owner" {
@@ -298,6 +309,12 @@ func (s *Service) rolePresetRefusal(ctx context.Context, machine, session, name 
 		}
 		if !caller.configured {
 			return proto.ToolResult{}, false
+		}
+		if caller.offMachine {
+			return refusal(roleMachineRefusal(caller, name, machine))
+		}
+		if err := s.roleMachineTargetRefusal(ctx, caller, name, args); err != nil {
+			return refusal(err)
 		}
 		if effect, project = roleDecision(caller, name, args); effect != "deny" {
 			return proto.ToolResult{}, false // still allowed, or still the owner's call, which they just made
@@ -320,6 +337,9 @@ func (s *Service) roleDenial(ctx context.Context, machine, session, name string)
 	if err != nil {
 		return errors.New(i18n.Localize(err, s.lang(ctx)))
 	}
+	if caller.configured && caller.offMachine {
+		return errors.New(i18n.Localize(roleMachineRefusal(caller, name, machine), s.lang(ctx)))
+	}
 	if !caller.configured || rolecapadapt.ToolEffect(caller.policy, name, "").Effect != "deny" {
 		return nil
 	}
@@ -335,6 +355,9 @@ func (s *Service) roleVisibleTools(ctx context.Context, machine, session string,
 	}
 	if !caller.configured {
 		return tools
+	}
+	if caller.offMachine {
+		return []proto.Tool{} // off its machine bound the role may call nothing
 	}
 	return slices.DeleteFunc(tools, func(t proto.Tool) bool {
 		return rolecapadapt.ToolEffect(caller.policy, compat.MCPToolIdentity(t.Name), "").Effect == "deny"
@@ -384,6 +407,8 @@ func (s *Service) putWorkspaceExec(ctx context.Context, machine, session string,
 		caller, err := s.rolePolicyIn(ctx, policy, machine, session)
 		switch {
 		case err != nil:
+		case caller.configured && caller.offMachine:
+			p["workspace_exec"] = "none" // off its machine bound it runs no local tools
 		case caller.configured:
 			p["workspace_exec"] = rolecapadapt.ExecWord(caller.policy).Exec
 		default:
@@ -397,17 +422,17 @@ func (s *Service) putWorkspaceExec(ctx context.Context, machine, session string,
 	if main, _ := p["is_main"].(bool); main {
 		role = assistantwire.ToolRoleMain
 	}
-	a, assigned := policy.RolePresets[role]
-	if !assigned {
+	if _, assigned := policy.RolePresets[role]; !assigned {
 		p["workspace_exec"] = ""
 		return
 	}
-	resolved, err := rolecapadapt.RestorePolicy(roleAssignmentRecord(a, ""))
-	if err != nil {
-		return
-	}
-	if ceiling, err := roleCeiling(policy); err == nil {
-		p["workspace_exec"] = rolecapadapt.ExecWord(resolved.Meet(ceiling)).Exec
+	_, resolved, ok := newConversationRolePolicy(policy, p)
+	switch {
+	case !ok:
+	case !s.roleAllowsMachine(ctx, resolved, machine):
+		p["workspace_exec"] = "none" // roleStartRefusal refuses the send before it leaves
+	default:
+		p["workspace_exec"] = rolecapadapt.ExecWord(resolved).Exec
 	}
 }
 
@@ -418,5 +443,188 @@ func (s *Service) roleAllowsWithoutAsking(ctx context.Context, machine, session,
 	if err != nil {
 		return false
 	}
-	return !caller.configured || rolecapadapt.ToolEffect(caller.policy, name, "").Effect == "allow"
+	return !caller.configured || !caller.offMachine && rolecapadapt.ToolEffect(caller.policy, name, "").Effect == "allow"
+}
+
+// Machine bounds of role presets (docs/assistant/role-presets.md, "Machine bound"). A preset may be bound to the hub's
+// own machine (the deployer is): a conversation under it runs only there. The bound is decided on the machine's kind
+// as the hub lists it, never on its configured id, so a remote machine named "local" is not the hub's own. It holds
+// at four points: saving the settings (roleMachineBindingRefusal), starting or sending to a conversation
+// (roleStartRefusal), every Persona tool call and discovery (rolePresetRefusal, roleVisibleTools and the rest, through
+// callerRolePolicy.offMachine), and the local execution level, which is none off the bound (putWorkspaceExec).
+
+// roleLocalMachine is the machine word for the hub's own machine (rolecap.MachineIDLocal), the kind the hub lists it as.
+const roleLocalMachine = "local"
+
+// roleMachineWord is the machine word a role's machine bound is decided on: roleLocalMachine for the hub's
+// own machine, else its id. machine is an id, or a machine's name when no id matches it (a tool's argument may name
+// one): an exact id always wins, so a machine named after another's id never stands in for it. ok is false for a
+// machine the hub does not list, a name several machines share, or a remote one whose id is the reserved word, so an
+// unknown machine never passes a bound.
+func (s *Service) roleMachineWord(ctx context.Context, machine string) (word string, ok bool) {
+	if machine == "" {
+		return "", false
+	}
+	devices := s.devices(ctx)
+	match := slices.IndexFunc(devices, func(d Device) bool { return d.ID == machine })
+	if match < 0 {
+		for i, d := range devices {
+			if d.Name == "" || !strings.EqualFold(d.Name, machine) {
+				continue
+			}
+			if match >= 0 {
+				return "", false
+			}
+			match = i
+		}
+	}
+	if match < 0 {
+		return "", false
+	}
+	switch d := devices[match]; {
+	case d.Kind == roleLocalMachine:
+		return roleLocalMachine, true
+	case d.ID == roleLocalMachine:
+		return "", false
+	default:
+		return d.ID, true
+	}
+}
+
+// roleAllowsMachine reports whether a conversation under policy may run on machine (an id or a machine's name). A
+// policy with no bound allows every machine without looking it up.
+func (s *Service) roleAllowsMachine(ctx context.Context, policy rolecap.Policy, machine string) bool {
+	if rolecapadapt.MachineWords(policy).Machines == nil {
+		return true
+	}
+	word, ok := s.roleMachineWord(ctx, machine)
+	return ok && rolecapadapt.MachineEffect(policy, word).Effect == "allow"
+}
+
+// roleMachineRefusal is the refusal of a tool call made by a conversation running off its role's machine bound.
+func roleMachineRefusal(caller callerRolePolicy, tool, machine string) error {
+	return i18n.Err("assistant-role_policy.refused_machine", i18n.Args{"tool": tool, "preset": caller.preset, "machine": machine})
+}
+
+// roleTargetMachines are the machines a call names in its arguments (machine, machine_id or target_machine): starting
+// an Agent, spawning a child, sending a file or a request to another computer.
+func roleTargetMachines(args json.RawMessage) []string {
+	var target struct {
+		Machine       any `json:"machine"`
+		MachineID     any `json:"machine_id"`
+		TargetMachine any `json:"target_machine"`
+	}
+	if len(args) == 0 || json.Unmarshal(args, &target) != nil {
+		return nil
+	}
+	var out []string
+	for _, v := range []any{target.Machine, target.MachineID, target.TargetMachine} {
+		if id, ok := v.(string); ok && strings.TrimSpace(id) != "" {
+			out = append(out, strings.TrimSpace(id))
+		}
+	}
+	return out
+}
+
+// roleMachineTargetRefusal refuses a call that names a machine outside the caller's machine bound, whatever its
+// domain allows: a role bound to the hub's own machine neither runs nor starts work elsewhere. Its own reports and
+// questions stay open, as they do outside its project scope.
+func (s *Service) roleMachineTargetRefusal(ctx context.Context, caller callerRolePolicy, tool string, args json.RawMessage) error {
+	if rolecapadapt.MachineWords(caller.policy).Machines == nil || roleToolDomain(tool) == "report" {
+		return nil
+	}
+	for _, machine := range roleTargetMachines(args) {
+		if !s.roleAllowsMachine(ctx, caller.policy, machine) {
+			return i18n.Err("assistant-role_policy.refused_machine_target", i18n.Args{"tool": tool, "preset": caller.preset, "machine": machine})
+		}
+	}
+	return nil
+}
+
+// roleStartRefusal refuses a send that would run a conversation off its role's machine bound: an existing
+// conversation by its resolved role, a new one by the role it starts as (the main chat's when it starts as one, else
+// the ordinary role's). A caller whose role cannot be told right now is not refused here; its tools are (rolePolicyNow)
+// and its level is none or unsent (putWorkspaceExec).
+func (s *Service) roleStartRefusal(ctx context.Context, machine, session string, p map[string]any) error {
+	if session != "" {
+		caller, err := s.rolePolicyNow(ctx, machine, session)
+		if err != nil || !caller.configured || !caller.offMachine {
+			return nil
+		}
+		return errors.New(i18n.T(s.lang(ctx), "assistant-role_policy.machine_start_refused", i18n.Args{"preset": caller.preset, "machine": machine}))
+	}
+	policy, ok := s.toolVisibilityPolicies(ctx)
+	if !ok || policy == nil {
+		stored, err := s.readToolVisibility(ctx)
+		if err != nil {
+			return nil
+		}
+		policy = stored
+	}
+	assignment, resolved, assigned := newConversationRolePolicy(policy, p)
+	if !assigned || s.roleAllowsMachine(ctx, resolved, machine) {
+		return nil
+	}
+	return errors.New(i18n.T(s.lang(ctx), "assistant-role_policy.machine_start_refused", i18n.Args{"preset": assignment.Preset, "machine": machine}))
+}
+
+// newConversationRolePolicy is the role policy a new conversation starts under: the main chat's when it starts as
+// one, else the ordinary role's, met with the main chat's ceiling. assigned is false with no assignment, or one that
+// cannot be restored.
+func newConversationRolePolicy(policy *assistantwire.ToolVisibilityPolicies, p map[string]any) (assistantwire.RolePresetAssignment, rolecap.Policy, bool) {
+	var zero rolecap.Policy
+	role := assistantwire.ToolRoleOrdinary
+	if main, _ := p["is_main"].(bool); main {
+		role = assistantwire.ToolRoleMain
+	}
+	a, assigned := policy.RolePresets[role]
+	if !assigned {
+		return a, zero, false
+	}
+	resolved, err := rolecapadapt.RestorePolicy(roleAssignmentRecord(a, ""))
+	if err != nil {
+		return a, zero, false
+	}
+	ceiling, err := roleCeiling(policy)
+	if err != nil {
+		return a, zero, false
+	}
+	return a, resolved.Meet(ceiling), true
+}
+
+// roleMachineBindingRefusal refuses a settings save that binds a role to a preset its conversation's machine cannot
+// run: the main chat and the background supervisor, whose machines the settings name. Leaders and ordinary
+// conversations are held when they run (roleStartRefusal and the tool gate).
+func (s *Service) roleMachineBindingRefusal(ctx context.Context, policy *assistantwire.ToolVisibilityPolicies) error {
+	if len(policy.RolePresets) == 0 {
+		return nil
+	}
+	cfg := s.settings(ctx)
+	ceiling, err := roleCeiling(policy)
+	if err != nil {
+		return err
+	}
+	for _, bound := range []struct {
+		role             assistantwire.ToolVisibilityRole
+		session, machine string
+	}{
+		{assistantwire.ToolRoleMain, cfg.Main, cfg.mainRouteMachine()},
+		{assistantwire.ToolRoleBackground, cfg.BackgroundSupervisor, cmp.Or(cfg.BackgroundSupervisorMachineID, cfg.MachineID)},
+	} {
+		a, assigned := policy.RolePresets[bound.role]
+		if !assigned || bound.session == "" || bound.machine == "" {
+			continue
+		}
+		resolved, err := rolecapadapt.RestorePolicy(roleAssignmentRecord(a, ""))
+		if err != nil {
+			return err
+		}
+		if bound.role != assistantwire.ToolRoleMain {
+			resolved = resolved.Meet(ceiling)
+		}
+		if !s.roleAllowsMachine(ctx, resolved, bound.machine) {
+			return i18n.Err("assistant-role_policy.machine_binding", i18n.Args{"role": string(bound.role), "preset": a.Preset, "machine": bound.machine})
+		}
+	}
+	return nil
 }

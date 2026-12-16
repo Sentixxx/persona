@@ -20,6 +20,8 @@ type Record struct {
 	Project string
 	Domain  string
 	Effect  string
+	// Machines are the machine words a policy may run on (MachineWords); nil means any machine.
+	Machines []string
 }
 
 // RestorePolicy restores a preset with optional domain and execution overrides.
@@ -113,6 +115,40 @@ func ToolEffect(policy rolecap.Policy, tool, project string) Record {
 	return EffectWord(rolecap.Decide(policy, name, target))
 }
 
+// MachineEffect renders in Record.Effect whether a conversation under policy may run on machine: allow or deny.
+// machine is a machine word: "local" for the hub's own machine (the application resolves it from the machine's kind,
+// never from its configured id), else the machine's id. An empty or malformed word is denied.
+func MachineEffect(policy rolecap.Policy, machine string) Record {
+	id, failure := outcome.Unpack(rolecap.ParseMachineID(machine))
+	return machineEffect(failure == nil && policy.AllowsMachine(id))
+}
+
+// PresetMachineEffect is MachineEffect for the preset named by word, before any assignment narrows it. An unknown
+// preset is an error.
+func PresetMachineEffect(word, machine string) (Record, error) {
+	preset, err := parsePreset(word)
+	if err != nil {
+		return Record{}, err
+	}
+	id, failure := outcome.Unpack(rolecap.ParseMachineID(machine))
+	return machineEffect(failure == nil && preset.AllowsMachine(id)), nil
+}
+
+func machineEffect(allowed bool) Record {
+	if allowed {
+		return EffectWord(rolecap.EffectAllow())
+	}
+	return EffectWord(rolecap.EffectDeny())
+}
+
+// MachineWords renders the machines policy may run on in Record.Machines: nil for any machine.
+func MachineWords(policy rolecap.Policy) Record {
+	if policy.AnyMachine() {
+		return Record{}
+	}
+	return Record{Machines: []string{"local"}} // the only bound: rolecap.MachineIDLocal
+}
+
 // Delegate reports an error when the child exceeds the parent's authority.
 func Delegate(parent, child rolecap.Policy) error {
 	return outcome.Fold(rolecap.Delegate(parent, child), delegationError, func(rolecap.Policy) error { return nil })
@@ -165,6 +201,8 @@ func parsePreset(word string) (rolecap.Preset, error) {
 		return rolecap.PresetWorker(), nil
 	case "operator":
 		return rolecap.PresetOperator(), nil
+	case "deployer":
+		return rolecap.PresetDeployer(), nil
 	}
 	var zero rolecap.Preset
 	return zero, fmt.Errorf("unknown role preset %q", word)

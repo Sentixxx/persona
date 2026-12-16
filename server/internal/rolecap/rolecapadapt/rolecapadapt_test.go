@@ -34,6 +34,62 @@ func TestToolClassificationCoverage(t *testing.T) {
 	}
 }
 
+// Every built-in tool gets exactly the deployer's effect for its domain, so a new tool cannot widen the deployer.
+func TestDeployerCoversEveryTool(t *testing.T) {
+	deployer := restore(t, rolecapadapt.Record{Preset: "deployer"})
+	want := map[string]string{"observe": "allow", "issue_manage": "deny", "project_admin": "deny", "dispatch": "deny",
+		"personal_io": "deny", "outward": "ask_owner", "report": "allow"}
+	for _, name := range prompts.ToolNames() {
+		domain := rolecapadapt.DomainWord(domaintest.Ok(t, rolecapadapt.Tool(name))).Domain
+		if got := rolecapadapt.ToolEffect(deployer, name, "").Effect; got != want[domain] {
+			t.Errorf("deployer %s (%s) = %q, want %q", name, domain, got, want[domain])
+		}
+	}
+	if exec := rolecapadapt.ExecWord(deployer).Exec; exec != "isolated_write" {
+		t.Errorf("deployer execution level = %q, want isolated_write", exec)
+	}
+}
+
+func TestMachineEffect(t *testing.T) {
+	for _, row := range []struct{ preset, machine, want string }{
+		{"deployer", "local", "allow"},
+		{"deployer", "devbox", "deny"},
+		{"deployer", "mac", "deny"},
+		{"deployer", "", "deny"},
+		{"deployer", "Local", "deny"},
+		{"deployer", "two words", "deny"},
+		{"worker", "devbox", "allow"},
+		{"global_assistant", "mac", "allow"},
+		{"frontline", "local", "allow"},
+		{"worker", "", "deny"},
+	} {
+		policy := restore(t, rolecapadapt.Record{Preset: row.preset})
+		if got := rolecapadapt.MachineEffect(policy, row.machine).Effect; got != row.want {
+			t.Errorf("MachineEffect(%s, %q) = %q, want %q", row.preset, row.machine, got, row.want)
+		}
+		got, err := rolecapadapt.PresetMachineEffect(row.preset, row.machine)
+		if err != nil || got.Effect != row.want {
+			t.Errorf("PresetMachineEffect(%s, %q) = %q, %v; want %q", row.preset, row.machine, got.Effect, err, row.want)
+		}
+	}
+	if _, err := rolecapadapt.PresetMachineEffect("lead", "local"); err == nil {
+		t.Error("an unknown preset must be an error")
+	}
+	if got := rolecapadapt.MachineWords(restore(t, rolecapadapt.Record{Preset: "deployer"})).Machines; !slices.Equal(got, []string{"local"}) {
+		t.Errorf("deployer machines = %v, want [local]", got)
+	}
+	// A domain or level override never lifts the bound.
+	widened := restore(t, rolecapadapt.Record{Preset: "deployer", Domains: map[string]string{"dispatch": "allow"}, Exec: "readonly"})
+	if got := rolecapadapt.MachineEffect(widened, "devbox").Effect; got != "deny" {
+		t.Errorf("an overridden deployer allowed devbox: %s", got)
+	}
+	for _, preset := range []string{"frontline", "global_assistant", "project_master", "dispatcher", "verifier", "worker", "operator"} {
+		if got := rolecapadapt.MachineWords(restore(t, rolecapadapt.Record{Preset: preset})).Machines; got != nil {
+			t.Errorf("%s machines = %v, want any (nil)", preset, got)
+		}
+	}
+}
+
 func TestDomainWords(t *testing.T) {
 	for _, row := range []struct {
 		name, word string
@@ -81,6 +137,7 @@ func TestRestorePresets(t *testing.T) {
 		{"verifier", rolecap.PresetVerifier()},
 		{"worker", rolecap.PresetWorker()},
 		{"operator", rolecap.PresetOperator()},
+		{"deployer", rolecap.PresetDeployer()},
 	} {
 		t.Run(row.word, func(t *testing.T) {
 			global := restore(t, rolecapadapt.Record{Preset: row.word})

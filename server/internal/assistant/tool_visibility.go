@@ -368,6 +368,10 @@ func (s *Service) toolVisibilityRoutes() {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
 		}
+		if err := s.roleMachineBindingRefusal(r.Context(), in.ToolVisibility); err != nil {
+			apierr.Write(w, http.StatusBadRequest, err) // role_policy.go: a preset its role's machine cannot run
+			return
+		}
 		if err := s.saveToolVisibility(r.Context(), in.ToolVisibility); err != nil {
 			s.logf("mcp visibility: save: %v", err)
 			apierr.Write(w, http.StatusServiceUnavailable, i18n.Err("assistant-tool_visibility.unavailable"))

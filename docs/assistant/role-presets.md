@@ -40,8 +40,49 @@ per exact proposal) or `deny`. The local execution level `workspace_exec` is `no
 | `verifier` | allow | deny | deny | deny | deny | deny | allow | readonly |
 | `worker` | allow | deny | deny | deny | deny | deny | allow | isolated_write |
 | `operator` | allow | allow | ask_owner | ask_owner | deny | ask_owner | allow | isolated_write |
+| `deployer` | allow | deny | deny | deny | deny | ask_owner | allow | isolated_write |
 
 Every preset is at most `global_assistant`; `frontline` is at most every preset.
+
+### The deployer
+
+`deployer` deploys Persona and nothing else: it integrates a branch that was already accepted, runs the standard build
+and deployment scripts, checks the service's health and logs, and rolls back when something is wrong. It does no
+ordinary development and no everyday work across projects.
+
+- It reads work and its state (`observe`) and reports what it did (`report`): the to-do, the task, the project, the
+  machines and resource status it needs to check before and after a deployment.
+- It manages no records (`issue_manage`), projects (`project_admin`) or Agents (`dispatch`), and never touches the
+  owner's personal data, messages, calendar, mail or phone (`personal_io`).
+- Outward or irreversible actions (`outward`: `machine_redeploy`, sending a message, an extension's tool) wait for the
+  owner's approval card.
+- Its execution level is `isolated_write`: building and deploying run scripts through the shell, which `readonly`
+  takes away.
+- It runs only on the hub's own machine (see [Machine bound](#machine-bound)).
+
+## Machine bound
+
+A preset may be bound to machines. Every preset runs anywhere except `deployer`, which runs only on `local`: the hub's
+own machine. The core holds the bound (`rolecap.Preset.AllowsMachine`, `rolecap.Policy.AllowsMachine`,
+`rolecap.MachineIDLocal`); the adapter renders it (`rolecapadapt.MachineEffect`, `rolecapadapt.MachineWords`: no words
+means any machine). The manager resolves a machine to `local` from the kind the hub lists it with, never from its
+configured id, so a remote computer whose id is `local` is not the hub's own, and a machine the hub does not list
+passes no bound. Domain and level overrides never lift a bound, and it is inherited rather than compared: every role
+is met with the main chat's policy, so under a `deployer` main chat every other role runs only on `local` too.
+
+The bound holds at four points (`server/internal/assistant/role_policy.go`):
+
+- **Saving the settings**: a preset the main chat's or the background supervisor's machine cannot run is refused (400).
+  Leaders and ordinary conversations are held when they run.
+- **Starting or sending**: a send to a node (a new conversation by the role it starts as, an existing one by its
+  resolved role) is refused before it leaves when the machine is outside the bound.
+- **Every Persona tool call**: a conversation running off its bound has every Persona tool refused, even the ones its
+  matrix allows, and discovers none. A call that names another machine (`machine`, `machine_id`, `target_machine`,
+  such as `agent_start` or `tree_spawn`) outside the bound is refused whatever its domain allows; its own reports
+  (`report`) stay open.
+- **The local execution level**: off its bound the conversation starts at `none`.
+
+Each refusal says the role may run only on the hub's own machine and names the machine it was asked to use.
 
 ## Scope
 
@@ -117,5 +158,7 @@ These gaps only matter once the owner assigns a preset; with none, every role ke
 - **A settings save that cannot read the store.** While the owner saves the settings, a send takes its level from the
   stored settings; if the store cannot be read at that moment either, the process starts with its usual built-ins (its
   Persona tool calls are still refused).
+- **Machines named inside nested arguments.** The machine bound reads a call's top-level `machine`, `machine_id` and
+  `target_machine`; a machine named deeper in a call's arguments (inside a plan's steps) is not resolved.
 - **A leader whose project cannot be told.** Its Persona tool calls are refused, but no execution level is sent, so its
   process starts with its usual built-ins.

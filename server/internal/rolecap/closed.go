@@ -266,6 +266,10 @@ func PresetWorker() Preset { return Preset{preset: 6} }
 // PresetOperator is the operator preset.
 func PresetOperator() Preset { return Preset{preset: 7} }
 
+// PresetDeployer is the deployer preset: it integrates accepted work, runs the build and deployment scripts, checks
+// the service's health and rolls back, on the hub's own machine only.
+func PresetDeployer() Preset { return Preset{preset: 8} }
+
 // PresetVisitor is told which preset it is.
 type PresetVisitor interface {
 	VisitFrontline()
@@ -275,6 +279,7 @@ type PresetVisitor interface {
 	VisitVerifier()
 	VisitWorker()
 	VisitOperator()
+	VisitDeployer()
 }
 
 // Accept tells v which preset it is.
@@ -294,6 +299,8 @@ func (p Preset) Accept(v PresetVisitor) {
 		v.VisitWorker()
 	case PresetOperator():
 		v.VisitOperator()
+	case PresetDeployer():
+		v.VisitDeployer()
 	default:
 		defect.Raise("rolecap.Preset.Accept", "the zero Preset")
 	}
@@ -320,9 +327,84 @@ func (p Preset) IsWorker() bool { return p.is(PresetWorker()) }
 // IsOperator reports whether p is the operator preset.
 func (p Preset) IsOperator() bool { return p.is(PresetOperator()) }
 
+// IsDeployer reports whether p is the deployer preset.
+func (p Preset) IsDeployer() bool { return p.is(PresetDeployer()) }
+
+// AllowsMachine reports whether a conversation under p may run on machine: every preset runs anywhere except the
+// deployer, which runs only on the hub's own machine (MachineIDLocal).
+func (p Preset) AllowsMachine(machine MachineID) bool {
+	return p.machineBound().allows(machine)
+}
+
+func (p Preset) machineBound() MachineBound {
+	if p.IsDeployer() {
+		return MachineBoundLocal()
+	}
+	return MachineBoundAny()
+}
+
 func (p Preset) is(preset Preset) bool {
 	if p.preset == 0 {
 		defect.Raise("rolecap.Preset", "the zero Preset")
 	}
 	return p == preset
+}
+
+// MachineBound is the set of machines a policy may run on: any machine, or only the hub's own.
+// The zero MachineBound is a defect.
+type MachineBound struct{ machineBound uint8 }
+
+// MachineBoundAny lets a policy run on any machine.
+func MachineBoundAny() MachineBound { return MachineBound{machineBound: 2} }
+
+// MachineBoundLocal lets a policy run only on the hub's own machine (MachineIDLocal).
+func MachineBoundLocal() MachineBound { return MachineBound{machineBound: 1} }
+
+// MachineBoundVisitor is told which machine bound it is.
+type MachineBoundVisitor interface {
+	VisitAnyMachine()
+	VisitLocalMachine()
+}
+
+// Accept tells v which machine bound it is.
+func (b MachineBound) Accept(v MachineBoundVisitor) {
+	switch b {
+	case MachineBoundAny():
+		v.VisitAnyMachine()
+	case MachineBoundLocal():
+		v.VisitLocalMachine()
+	default:
+		defect.Raise("rolecap.MachineBound.Accept", "the zero MachineBound")
+	}
+}
+
+// AtMost reports whether b admits at most the machines that other admits.
+func (b MachineBound) AtMost(other MachineBound) bool {
+	const op = "rolecap.MachineBound.AtMost"
+	b.known(op)
+	other.known(op)
+	return b.machineBound <= other.machineBound
+}
+
+// Meet returns the narrower of two machine bounds.
+func (b MachineBound) Meet(other MachineBound) MachineBound {
+	if b.AtMost(other) {
+		return b
+	}
+	return other
+}
+
+func (b MachineBound) allows(machine MachineID) bool {
+	const op = "rolecap.MachineBound.allows"
+	b.known(op)
+	if machine == (MachineID{}) {
+		defect.Raise(op, "the zero MachineID")
+	}
+	return b == MachineBoundAny() || machine == MachineIDLocal()
+}
+
+func (b MachineBound) known(op string) {
+	if b.machineBound == 0 {
+		defect.Raise(op, "the zero MachineBound")
+	}
 }

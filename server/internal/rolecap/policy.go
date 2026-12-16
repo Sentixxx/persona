@@ -10,6 +10,7 @@ type Policy struct {
 	effects   [domainCount]Effect
 	execLevel ExecLevel
 	scope     Scope
+	machines  MachineBound
 }
 
 // PolicyIn applies a preset to the given scope.
@@ -36,10 +37,14 @@ func PolicyIn(preset Preset, scope Scope) Policy {
 		effects, exec = [domainCount]Effect{allow, deny, deny, deny, deny, deny, allow}, write
 	case PresetOperator():
 		effects, exec = [domainCount]Effect{allow, allow, ask, ask, deny, ask, allow}, write
+	case PresetDeployer():
+		// Deploying runs build and deployment scripts through the shell, so it needs the local write level; it records
+		// what it did through report and leaves outward actions (redeploying a machine, sending) to the owner.
+		effects, exec = [domainCount]Effect{allow, deny, deny, deny, deny, ask, allow}, write
 	default:
 		defect.Raise(op, "the zero Preset")
 	}
-	return Policy{effects: effects, execLevel: exec, scope: scope}
+	return Policy{effects: effects, execLevel: exec, scope: scope, machines: preset.machineBound()}
 }
 
 // WithDomain overrides a capability pool effect. Use Delegate to validate the resulting child policy.
@@ -70,12 +75,15 @@ func (p Policy) Meet(other Policy) Policy {
 	case p.scope.Covers(other.scope):
 		p.scope = other.scope
 	case !other.scope.Covers(p.scope):
-		return PolicyIn(PresetFrontline(), p.scope)
+		denied := PolicyIn(PresetFrontline(), p.scope)
+		denied.machines = p.machines.Meet(other.machines)
+		return denied
 	}
 	for index := range p.effects {
 		p.effects[index] = p.effects[index].Meet(other.effects[index])
 	}
 	p.execLevel = p.execLevel.Meet(other.execLevel)
+	p.machines = p.machines.Meet(other.machines)
 	return p
 }
 
@@ -112,13 +120,27 @@ func (p Policy) AllowsWrite() bool {
 	return p.execLevel.AllowsWrite()
 }
 
+// AllowsMachine reports whether a conversation under the policy may run on machine, or name it as a target.
+func (p Policy) AllowsMachine(machine MachineID) bool {
+	p.known("rolecap.Policy.AllowsMachine")
+	return p.machines.allows(machine)
+}
+
+// AnyMachine reports whether the policy runs on every machine, with no machine bound.
+func (p Policy) AnyMachine() bool {
+	p.known("rolecap.Policy.AnyMachine")
+	return p.machines == MachineBoundAny()
+}
+
 func (p Policy) known(op string) {
 	if p.execLevel == (ExecLevel{}) {
 		defect.Raise(op, "the zero Policy")
 	}
 }
 
-// Delegate authorizes child only when all its capabilities and its scope fit inside parent.
+// Delegate authorizes child only when all its capabilities and its scope fit inside parent. The machine bound is not
+// compared: it is inherited instead, since every child is met with its parent at runtime (Meet keeps the narrower
+// bound), so a frontline child stays valid under a deployer parent and still runs only where the parent may.
 func Delegate(parent, child Policy) (out outcome.Of[Policy, Fail]) {
 	const op = "rolecap.Delegate"
 	parent.known(op)

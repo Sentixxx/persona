@@ -2,7 +2,11 @@
   "ask_declined": "主人没有批准 {tool}，因此未执行。除非主人要求，否则不要重试。",
   "ask_failed": "无法向主人请求批准 {tool}，因此未执行。请稍后再试。",
   "ask_summary": "此会话的角色（{preset}）执行 {tool}（{domain}）前需要你的批准。",
+  "machine_binding": "{role} 角色不能使用 {preset} 预设：它运行在 {machine} 上，而该预设只能在 hub 所在的本机（local）上运行。请换一个预设，或先把会话移到 hub 所在的本机。",
+  "machine_start_refused": "此会话的角色（{preset}）只能在 hub 所在的本机（local）上运行，不能在 {machine} 上运行。请在 hub 所在的本机上启动，或为它分配其他角色。",
   "refused": "{tool} 属于 {domain} 能力域，当前会话的角色（{preset}）不允许使用。不要重试：请交给有权限的角色处理，或询问主人。",
+  "refused_machine": "此会话的角色（{preset}）只能在 hub 所在的本机（local）上运行，当前在 {machine} 上，因此未执行 {tool}。不要在这里重试：请到 hub 所在的本机上继续，或询问主人。",
+  "refused_machine_target": "{tool} 指向机器 {machine}，但此会话的角色（{preset}）只能在 hub 所在的本机（local）上操作。请在 hub 所在的本机上完成，或交给其他角色处理。",
   "refused_scope": "{tool} 作用于项目 {project}，超出了当前会话角色（{preset}）的作用域。请只在自己的项目内操作，或交给该项目的主管。",
   "unresolved": "无法确定此会话的角色，因此未执行该工具。请稍后再试。"
 }

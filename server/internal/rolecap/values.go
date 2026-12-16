@@ -19,6 +19,21 @@ func ParseProjectID(raw string) (out outcome.Of[ProjectID, Fail]) {
 	return out.Ok(ProjectID{project: raw})
 }
 
+// MachineID identifies the machine a conversation runs on. MachineIDLocal is the reserved word for the hub's own
+// machine, whatever its configured id; the application resolves a machine to it. The zero MachineID is a defect.
+type MachineID struct{ machine string }
+
+// ParseMachineID parses a machine identifier without whitespace.
+func ParseMachineID(raw string) (out outcome.Of[MachineID, Fail]) {
+	if raw == "" || strings.ContainsFunc(raw, unicode.IsSpace) {
+		return out.Err(invalidInput("rolecap.machine.invalid", "machine"))
+	}
+	return out.Ok(MachineID{machine: raw})
+}
+
+// MachineIDLocal is the hub's own machine.
+func MachineIDLocal() MachineID { return MachineID{machine: "local"} }
+
 // Scope limits a policy to one project or covers all projects. The zero Scope is a defect.
 type Scope struct{ scope scopeBoundary }
 

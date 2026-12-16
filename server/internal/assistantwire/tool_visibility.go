@@ -76,9 +76,9 @@ type ToolVisibilityPolicies struct {
 }
 
 // RolePresetAssignment is a preset and its per-domain overrides, in the stored words: preset frontline,
-// global_assistant, project_master, dispatcher, verifier, worker or operator; domain observe, issue_manage,
-// project_admin, dispatch, personal_io, outward or report; effect allow, ask_owner or deny; workspace_exec none,
-// readonly or isolated_write. An empty WorkspaceExec keeps the preset's own level.
+// global_assistant, project_master, dispatcher, verifier, worker, operator or deployer (bound to the hub's own
+// machine); domain observe, issue_manage, project_admin, dispatch, personal_io, outward or report; effect allow,
+// ask_owner or deny; workspace_exec none, readonly or isolated_write. An empty WorkspaceExec keeps the preset's own level.
 type RolePresetAssignment struct {
 	Preset        string            `json:"preset"`
 	Domains       map[string]string `json:"domains,omitempty"`
