@@ -1,0 +1,8 @@
+{
+  "ask_declined": "主人没有批准 {tool}，因此未执行。除非主人要求，否则不要重试。",
+  "ask_failed": "无法向主人请求批准 {tool}，因此未执行。请稍后再试。",
+  "ask_summary": "此会话的角色（{preset}）执行 {tool}（{domain}）前需要你的批准。",
+  "refused": "{tool} 属于 {domain} 能力域，当前会话的角色（{preset}）不允许使用。不要重试：请交给有权限的角色处理，或询问主人。",
+  "refused_scope": "{tool} 作用于项目 {project}，超出了当前会话角色（{preset}）的作用域。请只在自己的项目内操作，或交给该项目的主管。",
+  "unresolved": "无法确定此会话的角色，因此未执行该工具。请稍后再试。"
+}

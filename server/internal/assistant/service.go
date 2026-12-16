@@ -932,6 +932,7 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 			if err := s.putInboxPermissionMode(ctx, device, id, p, origin, originKnown); err != nil {
 				return beforeNodeWrite(method, err)
 			}
+			s.putWorkspaceExec(ctx, device, id, p) // role_policy.go: the role preset's local tools (node/role_exec.go)
 			if !originKnown || (origin != "" && origin != OriginTask) || p["is_main"] == true {
 				delete(p, devicewire.LegacyTaskExecution)
 			}

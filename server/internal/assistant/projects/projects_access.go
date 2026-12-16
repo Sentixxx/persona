@@ -12,11 +12,19 @@ import (
 )
 
 func (c *Component) isActiveProjectLeader(ctx context.Context, caller sessiontree.NodeKey) bool {
+	_, ok := c.activeLeaderProject(ctx, caller)
+	return ok
+}
+
+// activeLeaderProject is the id of the active project caller manages, and whether it manages one. The id is "" when
+// the manages edge names a project session no stored project anchors.
+func (c *Component) activeLeaderProject(ctx context.Context, caller sessiontree.NodeKey) (string, bool) {
 	if caller.SessionID == "" {
-		return false
+		return "", false
 	}
 	leaderDir := strings.TrimSpace(c.host.LeaderDirectionID(ctx, caller.SessionID))
 	retiredNodes := map[string]bool{}
+	projectOfNode := map[string]string{}
 	projects, err := c.projectStore().ListProjects(ctx)
 	if err == nil {
 		for _, p := range projects {
@@ -27,26 +35,29 @@ func (c *Component) isActiveProjectLeader(ctx context.Context, caller sessiontre
 				}
 				continue
 			}
+			if pn.SessionID != "" {
+				projectOfNode[pn.SessionID] = string(p.ID)
+			}
 			dirID := strings.TrimSpace(p.MasterDirectionID.String())
 			if dirID == "" || dirID == pn.SessionID {
 				continue
 			}
 			if caller.SessionID == dirID || (leaderDir != "" && leaderDir == dirID) {
-				return true
+				return string(p.ID), true
 			}
 			if d, exists, derr := c.host.DirectionSnapshot(ctx, dirID); derr == nil && exists && !d.outside &&
 				d.sessionID != "" && d.sessionID == caller.SessionID {
-				return true
+				return string(p.ID), true
 			}
 		}
 	}
 	g := c.host.Graph()
 	if g == nil {
-		return false
+		return "", false
 	}
 	conns, err := g.ListConnections(ctx, nodegraphwire.ConnFilter{Kind: nodegraphwire.ConnManages})
 	if err != nil {
-		return false
+		return "", false
 	}
 	for _, conn := range conns {
 		if conn.Dst.Kind != nodegraphwire.KindSession {
@@ -57,14 +68,14 @@ func (c *Component) isActiveProjectLeader(ctx context.Context, caller sessiontre
 			continue
 		}
 		if conn.Src.Kind == nodegraphwire.KindSession && string(conn.Src.Entity) == caller.SessionID && caller.SessionID != dstSession {
-			return true
+			return projectOfNode[dstSession], true
 		}
 		if _, dirID, ok := nodegraph.UnmarshalManagesMeta(conn.Meta); ok && dirID != "" && dirID != dstSession &&
 			(dirID == caller.SessionID || (leaderDir != "" && leaderDir == dirID)) {
-			return true
+			return projectOfNode[dstSession], true
 		}
 	}
-	return false
+	return "", false
 }
 
 func (c *Component) leadsProjectNode(ctx context.Context, caller sessiontree.NodeKey, node proto.SessionTreeNode) bool {

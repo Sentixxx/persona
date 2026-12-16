@@ -68,6 +68,21 @@ type SessionToolVisibility struct {
 type ToolVisibilityPolicies struct {
 	Roles    map[ToolVisibilityRole]ToolVisibilityRule `json:"roles,omitempty"`
 	Sessions []SessionToolVisibility                   `json:"sessions,omitempty"`
+	// RolePresets assigns a built-in role preset (docs/assistant/role-presets.md) to a conversation role. A role
+	// without an entry keeps the behavior it had before presets existed. ProjectRolePresets overrides the leader's
+	// assignment for one project by id; it may only narrow what the leader assignment and the main assignment allow.
+	RolePresets        map[ToolVisibilityRole]RolePresetAssignment `json:"role_presets,omitempty"`
+	ProjectRolePresets map[string]RolePresetAssignment             `json:"project_role_presets,omitempty"`
+}
+
+// RolePresetAssignment is a preset and its per-domain overrides, in the stored words: preset frontline,
+// global_assistant, project_master, dispatcher, verifier, worker or operator; domain observe, issue_manage,
+// project_admin, dispatch, personal_io, outward or report; effect allow, ask_owner or deny; workspace_exec none,
+// readonly or isolated_write. An empty WorkspaceExec keeps the preset's own level.
+type RolePresetAssignment struct {
+	Preset        string            `json:"preset"`
+	Domains       map[string]string `json:"domains,omitempty"`
+	WorkspaceExec string            `json:"workspace_exec,omitempty"`
 }
 
 type ToolVisibilityMode string

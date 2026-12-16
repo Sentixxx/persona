@@ -123,7 +123,7 @@ func normalizeToolVisibility(p *assistantwire.ToolVisibilityPolicies) error {
 		}
 		entry.ToolVisibilityRule = rule
 	}
-	return nil
+	return normalizeRolePresets(p) // role_policy.go
 }
 
 var (

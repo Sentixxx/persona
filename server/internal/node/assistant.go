@@ -2541,7 +2541,7 @@ func (n *Node) persistAssistantSendMetadata(id, launcher, cwd string, execution 
 		awaitingInput := !resume && !hasInput && !st.AwaitingFirstMessage
 		if !launcherChanged && !modelChanged && !awaitingInput && st.Cwd == cwd &&
 			st.Origin == execution.Origin && st.OriginKnown == execution.OriginKnown && st.ModelSource == execution.Source &&
-			st.IsMain == execution.IsMain && st.MainCompactWindow == execution.MainCompactWindow &&
+			st.IsMain == execution.IsMain && st.MainCompactWindow == execution.MainCompactWindow && st.WorkspaceExec == execution.WorkspaceExec &&
 			st.ConfigDir == execution.ConfigDir && st.FollowsSetting == execution.FollowsSetting &&
 			st.SupervisionInstructions == execution.SupervisionInstructions && st.SupervisionRole == execution.SupervisionRole && (!hasInput || st.TaskExecution == execution.Strict) {
 			return false
@@ -2559,6 +2559,7 @@ func (n *Node) persistAssistantSendMetadata(id, launcher, cwd string, execution 
 		st.Origin, st.OriginKnown = execution.Origin, execution.OriginKnown
 		st.ModelSource = execution.Source
 		st.IsMain, st.MainCompactWindow = execution.IsMain, execution.MainCompactWindow
+		st.WorkspaceExec = execution.WorkspaceExec
 		st.SupervisionInstructions = execution.SupervisionInstructions
 		st.SupervisionRole = execution.SupervisionRole
 		st.FollowsSetting = execution.FollowsSetting

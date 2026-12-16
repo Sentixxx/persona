@@ -98,8 +98,8 @@ func (s *Service) tool(ctx context.Context, call ToolCall) proto.ToolResult {
 		checks = append(checks, "task_review")
 	}
 	for _, name := range checks {
-		if err := s.projectToolRefusal(ctx, call.MachineID, call.SessionID, name); err != nil {
-			return proto.TextResult(i18n.Localize(err, s.lang(ctx)), true)
+		if res, refused := s.roleToolRefusal(ctx, call.MachineID, call.SessionID, name, args); refused {
+			return res // role_policy.go: the caller's role preset, then the project rules
 		}
 		if err := s.toolVisibilityRefusal(ctx, call.MachineID, call.SessionID, name); err != nil {
 			return proto.TextResult(i18n.Localize(err, s.lang(ctx)), true)

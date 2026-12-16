@@ -150,7 +150,8 @@ func (s *Service) wakeReadAllowed(ctx context.Context, machine, session string, 
 	if known, readOnly := s.ext.ToolAccess(name); !known || !readOnly {
 		return false
 	}
-	if s.toolVisibilityRefusal(ctx, machine, session, name) != nil || s.projectToolRefusal(ctx, machine, session, name) != nil {
+	if s.toolVisibilityRefusal(ctx, machine, session, name) != nil || s.projectToolRefusal(ctx, machine, session, name) != nil ||
+		!s.roleAllowsWithoutAsking(ctx, machine, session, name) {
 		return false
 	}
 	if _, refused := s.meetingRefuses(ctx, machine, session, name, true); refused {
@@ -179,6 +180,9 @@ func (s *Service) sessionMCPToolsVisible(ctx context.Context, machine, session s
 	}
 	defer func() {
 		result = localizedMCPTools(visibility.Filter(result, compat.MCPToolIdentity), language)
+		if resultErr == nil {
+			result = s.roleVisibleTools(ctx, machine, session, result) // role_policy.go
+		}
 	}()
 	if assistant && !s.assistantDiscovery(ctx, machine, session) {
 		s.logf("mcp tools: assistant discovery denied for machine %s session %s (tool_set=%q); falling back to agent tools", machine, short(session), toolSetOf(ctx))
@@ -314,9 +318,10 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 	if res, refused := s.inboxModelRefusal(ctx, machine, session, origin, name); refused {
 		return res
 	}
-	if err := s.projectToolRefusal(ctx, machine, session, name); err != nil {
-		return proto.TextResult(i18n.Localize(err, s.lang(ctx)), true)
+	if res, refused := s.roleToolRefusal(ctx, machine, session, name, args); refused {
+		return res // role_policy.go: the caller's role preset, then the project rules
 	}
+	ctx = withRoleChecked(ctx, name) // Service.tool below must not decide, or ask the owner, again
 	if res, refused := s.inboxVisibilityToolRefusal(ctx, machine, session, origin, name, args); refused {
 		return res
 	}

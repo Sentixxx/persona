@@ -185,6 +185,15 @@ func (c *Component) ProjectSubject(kind, id string) (db.ProjectSubject, error) {
 	return c.projectSubject(kind, id)
 }
 
+// LeaderProjectID is the id of the active project the session manages, and whether it manages one. The id is ""
+// when the session manages a project node that no stored project anchors.
+func (c *Component) LeaderProjectID(ctx context.Context, machine, session string) (string, bool) {
+	return c.activeLeaderProject(ctx, sessiontree.NodeKey{
+		MachineID: c.host.Canonical(strings.TrimSpace(machine)),
+		SessionID: strings.TrimSpace(session),
+	})
+}
+
 // ProjectToolRefusal checks whether a session inside a project may invoke tool directly.
 func (c *Component) ProjectToolRefusal(ctx context.Context, machine, session, tool string) error {
 	return c.projectToolRefusal(ctx, machine, session, tool)

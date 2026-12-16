@@ -1608,6 +1608,8 @@ func (s *Service) sendParamsOwn(ctx context.Context, p SendParams) (map[string]a
 	if err := s.putInboxPermissionMode(ctx, p.MachineID, p.SessionID, params, origin, originKnown); err != nil {
 		return nil, false, err
 	}
+	// The role preset's local execution level (role_policy.go), also on assistant.model.
+	s.putWorkspaceExec(ctx, p.MachineID, p.SessionID, params)
 	delete(params, "categories") // only the manager may attest conversation categories, including on early returns
 	delete(params, "categories_unknown")
 	text, _ := params["text"].(string)

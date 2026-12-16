@@ -1,0 +1,8 @@
+{
+  "ask_declined": "The owner did not approve {tool}, so it was not run. Do not retry it unless the owner asks.",
+  "ask_failed": "Could not ask the owner to approve {tool}; it was not run. Try again later.",
+  "ask_summary": "This conversation's role ({preset}) needs your approval for {tool} ({domain}).",
+  "refused": "{tool} is in the {domain} capability domain, which this conversation's role ({preset}) does not allow. Do not retry it: hand the work to a role that may do it, or ask the owner.",
+  "refused_scope": "{tool} acts on project {project}, outside this conversation's role scope ({preset}). Act only within your own project, or hand the work to its manager.",
+  "unresolved": "This conversation's role could not be determined, so the tool was not run. Try again shortly."
+}

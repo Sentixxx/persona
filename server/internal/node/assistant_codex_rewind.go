@@ -97,6 +97,7 @@ func (n *Node) rewindCodexAssistant(ctx context.Context, id string, o rewindOpts
 			UseEffort:               st.ModelFingerprint != "",
 			Fingerprint:             st.ModelFingerprint,
 			IsMain:                  st.IsMain,
+			WorkspaceExec:           st.WorkspaceExec,
 			MainCompactWindow:       st.MainCompactWindow,
 			ConfigDir:               st.ConfigDir,
 			SupervisionInstructions: st.SupervisionInstructions,
