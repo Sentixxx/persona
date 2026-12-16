@@ -87,3 +87,16 @@ func TestWorkspaceExecNarrower(t *testing.T) {
 		}
 	}
 }
+
+// A held fallback picks the model, never the message's authorization: a level narrowed after the hold still applies.
+func TestWorkspaceExecSurvivesAFallbackHold(t *testing.T) {
+	const id = "11111111-2222-3333-4444-555555555555"
+	n := assistantNode(t)
+	n.mu.Lock()
+	n.holdFallback(id, "claude", modelExecution{Model: "primary-model", Fingerprint: "fp"}, modelExecution{Model: "fallback-model", Fingerprint: "fp"})
+	n.mu.Unlock()
+	got := n.heldFallback(id, "claude", modelExecution{Model: "primary-model", Fingerprint: "fp", WorkspaceExec: workspaceExecReadonly})
+	if got.Model != "fallback-model" || got.WorkspaceExec != workspaceExecReadonly {
+		t.Fatalf("held execution = %+v, want the fallback model at readonly", got)
+	}
+}

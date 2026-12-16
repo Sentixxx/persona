@@ -1450,7 +1450,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		// compaction, as the existing keep-and-wait path for busy turns does. Killing the compacting process instead
 		// leaves session.compaction=running on the replacement, which carries no compaction flags (#21579).
 		active := p.busy || len(p.tasks) > 0 || p.compacting || p.manual || p.releaseCompaction
-		if originChanged {
+		if originChanged || execNarrowed {
 			// The old built-in policy must also survive compactions and accepted or queued input that has not started a turn.
 			active = p.workingLocked()
 		}

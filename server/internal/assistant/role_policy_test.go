@@ -250,13 +250,43 @@ func TestRolePresetsHoldVisibilityAttributedCalls(t *testing.T) {
 	if err != nil || !handled {
 		t.Fatalf("mcp.call handled=%t: %v", handled, err)
 	}
-	if r := out.(proto.ToolResult); !r.IsError || !strings.Contains(resultText(r), "persona_settings") {
-		t.Fatalf("visibility-attributed persona_settings = %+v", r)
+	want := i18n.T(s.lang(ctx), "assistant-role_policy.refused", i18n.Args{"tool": "persona_settings", "domain": "personal_io", "preset": "verifier"})
+	if r := out.(proto.ToolResult); !r.IsError || resultText(r) != want {
+		t.Fatalf("visibility-attributed persona_settings = %+v, want the role refusal %q", r, want)
 	}
 	if err := s.roleDenial(ctx, "mac", "ordinary-chat", "mail_save_attachment"); err == nil {
 		t.Fatal("a verifier fetched a mail attachment (personal_io)")
 	}
 	if err := s.roleDenial(ctx, "mac", "ordinary-chat", "kb_search"); err != nil {
 		t.Fatalf("a verifier's observe tool: %v", err)
+	}
+}
+
+func TestRolePresetsNewMainConversationStartsAtMainLevel(t *testing.T) {
+	s, ctx := roleFleet(t)
+	putVisibility(t, s, `{"tool_visibility":{"role_presets":{"main":{"preset":"frontline"}}}}`, http.StatusOK)
+	p := map[string]any{"is_main": true}
+	s.putWorkspaceExec(ctx, "mac", "", p)
+	if p["workspace_exec"] != "none" {
+		t.Fatalf("a new main chat under main=frontline = %v, want none", p)
+	}
+	p = map[string]any{"is_main": false}
+	s.putWorkspaceExec(ctx, "mac", "", p)
+	if _, set := p["workspace_exec"]; set {
+		t.Fatalf("a new ordinary conversation took the main assignment: %v", p)
+	}
+}
+
+// While the settings are rewritten the role cannot be told: refused, not treated as unconfigured. A decision taken
+// again after an owner's approval reads the same state.
+func TestRolePresetsFailClosedWhileSettingsChange(t *testing.T) {
+	s, ctx := roleFleet(t)
+	putVisibility(t, s, rolePresetsBody, http.StatusOK)
+	s.toolVisibility.current.Store(transitioningToolVisibility)
+	if _, err := s.rolePolicyOf(ctx, "mac", "main-chat"); err == nil {
+		t.Fatal("a role was resolved while the settings were being rewritten")
+	}
+	if res, refused := s.rolePresetRefusal(ctx, "mac", "main-chat", "resource_status", nil); !refused || !res.IsError {
+		t.Fatalf("a call went through while the settings were being rewritten: %+v", res)
 	}
 }

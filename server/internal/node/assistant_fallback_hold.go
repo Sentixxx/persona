@@ -86,6 +86,8 @@ func (n *Node) heldFallbackWithExpiry(id, launcher string, asked modelExecution)
 		out.IsMain, out.Public, out.Interject, out.Ultracode = asked.IsMain, asked.Public, asked.Interject, asked.Ultracode // the message's own
 		out.SupervisionInstructions = asked.SupervisionInstructions
 		out.SupervisionRole = asked.SupervisionRole
+		// The role's local tools are the message's authorization, not the hold's.
+		out.WorkspaceExec = asked.WorkspaceExec
 		out.NewModelChoice = false // the old hold selected this execution, not a new pick
 		out.PersistedModel = false
 		out.FromRecovery = true

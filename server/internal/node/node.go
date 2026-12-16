@@ -987,6 +987,7 @@ func (n *Node) recoverAssistantSend(ctx context.Context, id, text string) error 
 			return errors.New("manager origin attestation unavailable; lost tasks kept for retry")
 		}
 		execution.Origin, execution.OriginKnown = st.Origin, true
+		execution.WorkspaceExec = st.WorkspaceExec // and the local tools it last ran with (role_exec.go)
 	}
 	execution.OriginDecisionRequired = true
 	_, err := n.assistantSend(ctx, id, "", launcher, text, nil, "", "", execution)

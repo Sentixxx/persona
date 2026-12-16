@@ -130,8 +130,12 @@ type callerRolePolicy struct {
 // cannot be told) fails closed at the caller.
 func (s *Service) rolePolicyOf(ctx context.Context, machine, session string) (callerRolePolicy, error) {
 	policy, ok := s.toolVisibilityPolicies(ctx)
-	if !ok || policy == nil || len(policy.RolePresets) == 0 && len(policy.ProjectRolePresets) == 0 {
-		// A store being rewritten fails closed in toolVisibilityRefusal, before this check.
+	if !ok || policy == nil {
+		// The settings are being rewritten or cannot be read. toolVisibilityRefusal refuses the same way; this also
+		// holds for a decision taken again after an owner's approval, which comes after that first check.
+		return callerRolePolicy{}, i18n.Err("assistant-role_policy.unresolved")
+	}
+	if len(policy.RolePresets) == 0 && len(policy.ProjectRolePresets) == 0 {
 		return callerRolePolicy{}, nil
 	}
 	if machine == "" || session == "" {
@@ -344,9 +348,14 @@ func (s *Service) confirmRoleAction(ctx context.Context, machine, session, tool,
 func (s *Service) putWorkspaceExec(ctx context.Context, machine, session string, p map[string]any) {
 	delete(p, "workspace_exec")
 	if session == "" {
-		// A new conversation: an ordinary one until the manager makes it something else.
+		// A new conversation: the main chat when it starts as one, else an ordinary one until the manager makes it
+		// something else.
+		role := assistantwire.ToolRoleOrdinary
+		if main, _ := p["is_main"].(bool); main {
+			role = assistantwire.ToolRoleMain
+		}
 		if policy, ok := s.toolVisibilityPolicies(ctx); ok && policy != nil {
-			if a, assigned := policy.RolePresets[assistantwire.ToolRoleOrdinary]; assigned {
+			if a, assigned := policy.RolePresets[role]; assigned {
 				if resolved, err := rolecapadapt.RestorePolicy(roleAssignmentRecord(a, "")); err == nil {
 					if ceiling, err := roleCeiling(policy); err == nil {
 						p["workspace_exec"] = rolecapadapt.ExecWord(resolved.Meet(ceiling)).Exec

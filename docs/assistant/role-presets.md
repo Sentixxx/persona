@@ -99,3 +99,19 @@ once the owner answers, so a policy narrowed while the card waited still holds.
   domains: only the execution level limits them.
 
 A brand-new conversation is an ordinary one: it starts at the `ordinary` assignment's level.
+
+## Not covered yet
+
+These gaps only matter once the owner assigns a preset; with none, every role keeps its earlier checks.
+
+- **Project scope by resource.** A call is held to the projects its arguments name. A tool that addresses a record by
+  its own id (`todo_update` with a to-do id) or lists across projects when no project is named (`todo_list`,
+  `project_list`) is not resolved to the record's project first, so a project-scoped role can reach another project's
+  records that way.
+- **Direct attachment fetches.** The attachment fetch behind `mail_save_attachment` holds `deny`, but a node that
+  fetches it directly (not through a hub tool call) is not asked for `ask_owner`, and an Agent's fetch without a
+  conversation identity is not held.
+- **Guest, room and proxy-reply calls.** A meeting room's, a group guest's and a proxy reply's tools are answered
+  before the role gate; their own guest allow-lists hold them.
+- **A leader whose project cannot be told.** Its Persona tool calls are refused, but no execution level is sent, so its
+  process starts with its usual built-ins.
