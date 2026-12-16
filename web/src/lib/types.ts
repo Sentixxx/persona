@@ -1379,6 +1379,11 @@ export interface AssistantInfo extends TodoReadMetadata {
   dictation_transcription_ready?: boolean;
   machine_id: string;
   main_machine_id?: string;
+  /** "team": the Persona tab opens `main_front`, a front with no tools that hands work to `main`, which keeps running as
+   *  the execution layer (docs/assistant/team-mode.md). Absent or "single_agent": the Persona tab opens `main`. */
+  main_mode?: "single_agent" | "team" | (string & {});
+  main_front?: string;
+  main_front_machine_id?: string;
   launcher?: string;
   cwd?: string;
   main?: string;

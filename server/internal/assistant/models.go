@@ -146,6 +146,9 @@ func agentsOverride(id string) bool { return id == purposeAgent || id == purpose
 
 const purposeMain = "assistant.main"
 
+// purposeTeam is the team-mode front's model use (team_mode.go).
+const purposeTeam = "assistant.team"
+
 // modelPurposes are the uses; Name, Group and Uses hold catalog names (assistant-models), read in a language by
 // localized.
 var modelPurposes = []ModelPurpose{
@@ -176,6 +179,9 @@ var modelPurposes = []ModelPurpose{
 	{ID: "kb.topics", Group: "group_processing", Kind: "api", Parent: "kb"}, // knowledge points by topic (kb/topics.go)
 	{ID: "assistant.title", Group: "group_processing", Kind: "api", Parent: "kb"},
 	{ID: "assistant.route", Group: "group_processing", Kind: "api", Parent: "kb"}, // Suggest a supervisor for a new agent (agent_route.go).
+	// The main conversation's team-mode front (team_mode.go): a pure-API conversation with no tools. It may name an API
+	// pool of its own (apiPoolPurpose); without one it runs on Information processing's model.
+	{ID: purposeTeam, Group: "group_processing", Kind: "api", Parent: "kb"},
 	{ID: "agent.title", Group: "group_processing", Kind: "api", Parent: "kb"},
 	{ID: "todo.title", Group: "group_processing", Kind: "api", Parent: "kb"}, // a task's todo (assistant/todo_titles.go)
 	// A meeting or note named while it records (kb/recording_title.go, #8873): a few short calls a recording.

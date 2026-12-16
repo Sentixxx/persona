@@ -263,5 +263,9 @@
   "page_security": "权限与安全",
   "page_security_hint": "默认权限模式、对外消息规则、常驻授权与口令审批。",
   "page_runtime": "工作区与运行",
-  "page_runtime_hint": "工作区与可信目录、Agent 生命周期、运行环境与缓存保活。"
+  "page_runtime_hint": "工作区与可信目录、Agent 生命周期、运行环境与缓存保活。",
+  "team_mode_title": "主对话",
+  "team_mode": "团队模式",
+  "team_mode_hint": "Persona 直接回答你，把要做的事交给主对话；主对话作为执行层在背后照常运行。关掉后重新直接和主对话交流，两种方式都不会丢失任何内容。",
+  "team_mode_unconfirmed": "主对话模式没有得到确认。"
 }

@@ -1,0 +1,6 @@
+<persona-context kind="context" title="来自 Persona 前台" url="">
+这条消息来自 Persona 前台：用户在团队模式下跟前台对话，前台把下面这件事交给你办。用你平时的工具和流程去做（需要时照常用 task_plan 派任务、建待办、问用户）。这一回合最后一条回复会被自动压缩回传给前台，由前台转告用户：把结论、需要用户做的事和相关链接写在最后一条回复里。不要用 conversation_send 回复前台。
+意图：readonly
+相关待办：todo-example
+</persona-context>
+Compare the two API pools.

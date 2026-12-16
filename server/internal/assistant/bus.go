@@ -934,6 +934,10 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 				defer cancel()
 			}
 			machine := d.Canonical(p.MachineID)
+			// A team-mode front is the manager's own conversation (team_call.go): nothing of it reaches a node.
+			if out, handled, err := s.teamCall(pre, machine, p.Method, p.Params); handled {
+				return out, entryDeadline(pre, err)
+			}
 			check := func() error {
 				if p.Method == "session.unwatch" {
 					return nil

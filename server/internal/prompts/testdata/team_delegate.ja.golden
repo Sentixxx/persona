@@ -1,0 +1,6 @@
+<persona-context kind="context" title="Persona 窓口から" url="">
+このメッセージは Persona 窓口からです。ユーザーはチームモードで窓口と話していて、窓口が次の仕事をあなたに任せました。いつものツールと手順で進めてください（必要なら通常どおり task_plan での依頼、ToDo の作成、ユーザーへの質問を行います）。このターンの最後の返答は自動的に要約されて窓口に届き、窓口がユーザーに伝えます。結論、ユーザーがすべきこと、関連リンクを最後の返答に書いてください。conversation_send で窓口に返信しないでください。
+意図：readonly
+関連する ToDo：todo-example
+</persona-context>
+Compare the two API pools.

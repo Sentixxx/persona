@@ -139,7 +139,35 @@ function injectedIcon(n: Injected): { name: IconName; tone: string } {
     if (n.state === "warning") return { name: "warning", tone: "text-accent" };
     return { name: "extension", tone: "text-ink-3" };
   }
+  if (n.kind === "system" && n.state === "team_notice") {
+    // team mode's own notices (docs/assistant/team-mode.md): their title is what happened
+    if (n.title === "delegated") return { name: "check", tone: "text-green" };
+    if (n.title === "stopped") return { name: "info", tone: "text-ink-3" };
+    return { name: "warning", tone: "text-accent" };
+  }
   return { name: "info", tone: "text-ink-3" };
+}
+
+/** An execution report in the team-mode front (docs/assistant/team-mode.md "Reports"): what the execution layer's
+ *  turn came to, shown whole as a card, not folded into a line. */
+function TeamDigestCard({ msg }: { msg: UserMessage }) {
+  const n = msg.injected!;
+  return (
+    <div className="flex justify-center" data-injected="team_digest">
+      <div className="w-full max-w-[560px] rounded-card bg-inset px-3 py-2 shadow-hairline">
+        <div className="flex min-w-0 items-center gap-1.5 text-[12px] text-ink-2">
+          <Icon name="terminal" size={12} className="shrink-0 text-ink-3" />
+          <span className="min-w-0 flex-1 truncate font-medium">{n.line}</span>
+          {msg.ts && <span className="shrink-0 text-ink-3 tabular-nums">{clock(msg.ts)}</span>}
+        </div>
+        {n.detail && (
+          <div className="mt-1.5 text-[12.5px] leading-relaxed text-ink-2">
+            <Markdown text={keepLineBreaks(n.detail)} small />
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }
 
 /** A message Persona typed in for the model (a task's notice, a scheduled run…): one centered line, never its words.
@@ -149,6 +177,7 @@ export function InjectedHint({ msg, sid }: { msg: UserMessage; sid: string }) {
   const todos = useStore((s) => s.todos);
   const [open, setOpen] = useState(false);
   const todo = n.kind === "task_notice" ? taskOfInjected(n, todos, sid) : undefined;
+  if (n.kind === "system" && n.state === "team_digest") return <TeamDigestCard msg={msg} />;
   const icon = injectedIcon(n);
   const body = (
     <>

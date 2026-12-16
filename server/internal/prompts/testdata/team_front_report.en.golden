@@ -1,0 +1,5 @@
+[execution report route=main status=done truncated]
+<persona-context kind="execution_report">
+Both pools stream.
+https://example.com/pr/1
+</persona-context>

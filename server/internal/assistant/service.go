@@ -341,6 +341,7 @@ type Service struct {
 	origins               originBook                             // origins.go
 	guests                guestBook                              // guest.go
 	relays                relayBook                              // conversations.go
+	team                  teamBook                               // team_mode.go: the team-mode front's runtime state
 	chatReplies           chatReplyBook                          // chat_reply.go: what conversations that wrote as the user were told of the chats
 	undelivered           undeliveredBook                        // undelivered.go: the owner's messages that could not go in
 	quotes                quoteBook                              // relay_quote.go: the owner's messages relays carried, verified
@@ -650,6 +651,7 @@ func New(o Options) *Service {
 	s.directionNotesRoutes()
 	s.originRoutes()
 	s.profileRoutes()
+	s.teamRoutes()
 	s.entriesRoutes()
 	s.skillImportRoutes()
 	s.readinessRoutes()
@@ -1583,6 +1585,8 @@ func (s *Service) turnEnded(ctx context.Context, r SessionRef, meeting bool) {
 		// Session tree turn completion checks errors before marking done and records worktree diffs (session_tree_runtime.go).
 		s.afterSettle(context.WithoutCancel(ctx), s.sessionTreeTurnSettled, r.MachineID, r.SessionID)
 		s.afterSettle(context.WithoutCancel(ctx), s.conversationTopicsTurnSettled, r.MachineID, r.SessionID)
+		// An execution conversation of the team-mode front reports its turn back (team_digest.go).
+		s.afterSettle(context.WithoutCancel(ctx), s.teamTurnSettled, r.MachineID, r.SessionID)
 		s.turnSettledHooks(context.WithoutCancel(ctx), r) // the modules' (the Inbox's Agents; seam_slots.go)
 		// What the turn said is tagged with its information categories (info_tag.go).
 		s.afterSettle(context.WithoutCancel(ctx), s.infoTagTurnSettled, r.MachineID, r.SessionID)

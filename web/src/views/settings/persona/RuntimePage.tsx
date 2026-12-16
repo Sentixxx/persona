@@ -12,6 +12,7 @@ import { CacheKeepaliveSettings, type CacheKeepaliveState } from "../CacheKeepal
 import { Group, Row, settingsInputClass, Switch } from "../SettingsParts";
 import { TaskTrust } from "../TaskTrust";
 import { resolveWorkspaceCleanupRetention, WorkspaceCleanupRetentionRow } from "../WorkspaceCleanupRetention";
+import { TeamModeGroup } from "./TeamModeGroup";
 import { MAX_ARCHIVE_DAYS, MAX_IDLE_HOURS, supervisionModeOf, type AgentsPatch, type AssistantState, type ScopedApi } from "./types";
 
 const WorkspaceNaming = lazyPage(() => import("../../../ui/WorkspaceNaming").then((m) => m.WorkspaceNamingSettingsGroup));
@@ -120,6 +121,7 @@ export function RuntimePage({ manager, owner, info, scopedApi, setInfo, agentsBu
 
   return (
     <>
+      <TeamModeGroup manager={manager} info={info} scopedApi={scopedApi} setInfo={setInfo} />
       <Group title={t("settings-assistantsettings.trust_title")}>
         <Row label={t("settings-assistantsettings.workspace_preference")} hint={t("settings-assistantsettings.workspace_hint")} wrapHint stackOnNarrow anchor="workspace-preference">
           <select

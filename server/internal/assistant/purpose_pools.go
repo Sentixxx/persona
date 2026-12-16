@@ -31,7 +31,7 @@ func nodePoolPurpose(id string) bool {
 
 // apiPoolPurpose: a purpose whose own model record may name an API execution pool.
 func apiPoolPurpose(id string) bool {
-	return id == "kb" || id == "translate"
+	return id == "kb" || id == "translate" || id == purposeTeam
 }
 
 // poolPurpose: a purpose whose own model record may name an execution pool.

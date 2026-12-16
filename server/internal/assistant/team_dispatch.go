@@ -1,0 +1,364 @@
+package assistant
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/projects"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
+)
+
+// Carrying out the front's directives (docs/assistant/team-mode.md "Directives and restarts"). Each one is recorded in
+// team_directives before anything happens (its once id is the conversation, the turn and its id), then moves
+// proposed → dispatching → dispatched. A delegation goes into its execution conversation through the relay queue,
+// durably and under the once id, so a restart neither loses it nor delivers it twice (team_recover.go).
+
+// teamDirect carries out the directives of front turn seq, in order.
+func (s *Service) teamDirect(ctx context.Context, front *db.TeamConversation, seq int, list []teamDirective) {
+	for _, d := range list {
+		s.teamDirectOne(ctx, front, seq, d)
+	}
+}
+
+func (s *Service) teamDirectOne(ctx context.Context, front *db.TeamConversation, seq int, d teamDirective) {
+	st := s.teamDB()
+	lang := s.lang(ctx)
+	rec, fresh, err := st.ProposeTeamDirective(ctx, db.TeamDirective{Conversation: front.ID, TurnSeq: seq, DirectiveID: d.ID, Op: d.Op,
+		Payload: d.raw, OnceID: teamOnceID(front.ID, seq, d.ID)})
+	if err != nil {
+		s.logf("team %s: record directive %s: %v", front.ID, d.ID, err)
+		s.teamNotice(ctx, front, "rejected", i18n.T(lang, "assistant-team.rejected", i18n.Args{"reason": err.Error()}))
+		return
+	}
+	if !fresh && rec.State != "proposed" {
+		return // carried out already (a retried turn end)
+	}
+	switch d.Op {
+	case "ask_user":
+		s.teamAsk(ctx, front, rec, d)
+	case "delegate":
+		s.teamDelegate(ctx, front, rec, d)
+	}
+}
+
+// teamTarget is where a delegation goes now.
+type teamTarget struct {
+	route            db.TeamRoute
+	machine, session string
+	label            string // the route as the owner reads it
+}
+
+// teamDelegate decides where delegation d goes (the reuse policy over the front's routes) and relays it there.
+func (s *Service) teamDelegate(ctx context.Context, front *db.TeamConversation, rec db.TeamDirective, d teamDirective) {
+	st := s.teamDB()
+	cfg := s.settings(ctx)
+	lang := s.lang(ctx)
+	policies := cfg.teamPolicies()
+	reg := s.teamRegistry()
+	reject := func(reason string) {
+		_ = st.MoveTeamDirective(ctx, rec.OnceID, db.TeamDirectiveUpdate{From: []string{"proposed", "awaiting_approval"}, To: "rejected", Error: reason})
+		s.teamNotice(ctx, front, "rejected", i18n.T(lang, "assistant-team.rejected", i18n.Args{"reason": reason}))
+	}
+	routes, err := st.TeamRoutes(ctx, front.ID)
+	if err != nil {
+		reject(err.Error())
+		return
+	}
+	hasLeader, projectID := false, ""
+	if id, ok := strings.CutPrefix(d.Route, teamProjectRoutePrefix); ok {
+		projectID = id
+		_, _, hasLeader = s.teamProjectLeader(ctx, id)
+	}
+	allowNew := reg.allowsNew(policies.HarnessPolicy)
+	decision := reg.decide(policies.ReusePolicy, d, routes, hasLeader, allowNew)
+	var route db.TeamRoute
+	switch decision.kind {
+	case "reuse", "queue":
+		for _, r := range routes {
+			if r.ID == decision.routeID {
+				route = r
+			}
+		}
+		if route.ID == "" {
+			reject(decision.reason)
+			return
+		}
+	case "new":
+		switch {
+		case projectID != "":
+			// A project's leader exists already: the route only names it (it follows the project's current leader).
+			route, err = st.EnsureTeamRoute(ctx, db.TeamRoute{ID: "route-" + randomHex(8), Conversation: front.ID, RouteKey: d.Route,
+				Kind: "symbolic_project", ExecSession: "@" + d.Route, ProjectID: projectID})
+		default:
+			route, err = s.teamNewLayer(ctx, front, rec, d, policies)
+		}
+		if err != nil {
+			reject(err.Error())
+			return
+		}
+		if route.ID == "" {
+			return // waiting for the owner's approval
+		}
+	default:
+		reject(s.teamReason(lang, decision.reason, d))
+		return
+	}
+	target, why := s.teamResolve(ctx, cfg, route)
+	if why != "" {
+		reject(i18n.T(lang, why, i18n.Args{"project": route.ProjectID}))
+		return
+	}
+	decisionJSON, _ := json.Marshal(map[string]any{"policy": cmp.Or(policies.ReusePolicy, teamDefaultReuse), "kind": decision.kind,
+		"route_id": route.ID, "reason": decision.reason, "fallback": decision.fallback})
+	if err := st.MoveTeamDirective(ctx, rec.OnceID, db.TeamDirectiveUpdate{From: []string{"proposed", "awaiting_approval"}, To: "dispatching",
+		Decision: decisionJSON, RouteID: route.ID, ResolvedMachine: target.machine, ResolvedSession: target.session}); err != nil {
+		s.logf("team %s: directive %s: %v", front.ID, rec.DirectiveID, err)
+		return
+	}
+	s.teamDispatch(ctx, front, rec.OnceID, target, d)
+}
+
+// teamDispatch puts a dispatching delegation into its target's relay queue and marks it dispatched; a refused queue
+// marks it failed.
+func (s *Service) teamDispatch(ctx context.Context, front *db.TeamConversation, onceID string, target teamTarget, d teamDirective) {
+	st := s.teamDB()
+	lang := s.lang(ctx)
+	if !s.teamRelayQueued(target.session, onceID) {
+		msg := relayMsg{OnceID: onceID, From: front.ID, FromMachine: front.MachineID, FromTitle: i18n.T(lang, "assistant-team.front_title"),
+			Tool: teamDelegateTool, Text: prompts.RenderTeamDelegate(prompts.TeamDelegate{Language: string(lang), Brief: d.Brief,
+				Intent: d.Intent, TodoID: d.TodoID}), At: time.Now().UTC()}
+		if _, err := s.admitRelay(target.session, msg, true); err != nil {
+			_ = st.MoveTeamDirective(ctx, onceID, db.TeamDirectiveUpdate{From: []string{"dispatching"}, To: "failed", Error: err.Error()})
+			s.teamNotice(ctx, front, "rejected", i18n.T(lang, "assistant-team.rejected", i18n.Args{"reason": err.Error()}))
+			return
+		}
+		s.teamKick(ctx, target.machine, target.session)
+	}
+	if err := st.MoveTeamDirective(ctx, onceID, db.TeamDirectiveUpdate{From: []string{"dispatching"}, To: "dispatched", Dispatched: true}); err != nil {
+		s.logf("team %s: directive %s dispatched: %v", front.ID, onceID, err)
+	}
+	s.teamNotice(ctx, front, "delegated", i18n.T(lang, "assistant-team.delegated", i18n.Args{"route": target.label, "brief": clipRunes(d.Brief, 120)}))
+}
+
+// teamKick delivers what waits for conversation to now when it is idle, as other relays into a conversation do
+// (ask_todo.go); a busy one takes it when its turn ends.
+func (s *Service) teamKick(ctx context.Context, machine, to string) {
+	s.publish(context.WithoutCancel(ctx)) // shown waiting above its composer
+	c, ok := s.session(ctx, machine, to)
+	if !ok {
+		return
+	}
+	if c.Status != proto.StatusWorking && !c.Starting {
+		s.drainRelays(machine, []proto.Session{c})
+		return
+	}
+	s.drainIfIdle(context.WithoutCancel(ctx), machine, to)
+}
+
+// teamRelayQueued: the relay queue holds the message with once id for conversation to.
+func (s *Service) teamRelayQueued(to, onceID string) bool {
+	b := &s.relays
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !s.relayLocked(context.Background()) {
+		return false
+	}
+	for _, m := range b.st.Queue[to] {
+		if relayMsgID(to, m) == onceID {
+			return true
+		}
+	}
+	return false
+}
+
+// teamResolve is route's execution conversation now; why is the i18n key of the reason when there is none.
+func (s *Service) teamResolve(ctx context.Context, cfg Settings, route db.TeamRoute) (teamTarget, string) {
+	lang := s.lang(ctx)
+	switch route.Kind {
+	case "symbolic_main":
+		if cfg.Main == "" {
+			return teamTarget{}, "assistant-team.main_missing"
+		}
+		return teamTarget{route: route, machine: s.canonical(cfg.mainRouteMachine()), session: cfg.Main,
+			label: i18n.T(lang, "assistant-team.route_main")}, ""
+	case "symbolic_project":
+		machine, session, ok := s.teamProjectLeader(ctx, route.ProjectID)
+		if !ok {
+			return teamTarget{}, "assistant-team.project_missing"
+		}
+		return teamTarget{route: route, machine: machine, session: session,
+			label: i18n.T(lang, "assistant-team.route_project", i18n.Args{"name": s.teamProjectName(ctx, route.ProjectID)})}, ""
+	}
+	if route.ExecSession == "" {
+		return teamTarget{}, "assistant-team.new_routes_off"
+	}
+	return teamTarget{route: route, machine: route.ExecMachine, session: route.ExecSession, label: route.RouteKey}, ""
+}
+
+// teamProjectLeader is project id's current leader conversation.
+func (s *Service) teamProjectLeader(ctx context.Context, id string) (string, string, bool) {
+	list, err := s.teamProjectList(ctx)
+	if err != nil {
+		return "", "", false
+	}
+	for _, p := range list {
+		if string(p.ID) == id {
+			if ref, ok := teamLeaderOf(p); ok {
+				return s.canonical(ref.MachineID), ref.SessionID, true
+			}
+		}
+	}
+	return "", "", false
+}
+
+func (s *Service) teamProjectName(ctx context.Context, id string) string {
+	list, _ := s.teamProjectList(ctx)
+	for _, p := range list {
+		if string(p.ID) == id {
+			return cmp.Or(p.Name, id)
+		}
+	}
+	return id
+}
+
+// teamLeaderOf is project p's leader conversation, when it has a live one.
+func teamLeaderOf(p assistantwire.ProjectRecord) (SessionRef, bool) {
+	if projects.RetiredProject(p) || p.Manager == nil || p.Manager.SessionID == "" || p.Manager.MachineID == "" {
+		return SessionRef{}, false
+	}
+	return SessionRef{MachineID: string(p.Manager.MachineID), SessionID: string(p.Manager.SessionID)}, true
+}
+
+// teamReason is a policy's refusal as the owner reads it.
+func (s *Service) teamReason(lang i18n.Lang, reason string, d teamDirective) string {
+	switch reason {
+	case teamReasonMainMissing:
+		return i18n.T(lang, "assistant-team.main_missing")
+	case teamReasonLeaderMissing:
+		return i18n.T(lang, "assistant-team.project_missing", i18n.Args{"project": strings.TrimPrefix(d.Route, teamProjectRoutePrefix)})
+	case teamReasonNewDisabled:
+		return i18n.T(lang, "assistant-team.new_routes_off")
+	}
+	return reason
+}
+
+// teamNewLayer opens a new execution conversation for d as the harness policy says. One that needs the owner's
+// approval asks first and answers no route: the approval carries on (teamApproved).
+func (s *Service) teamNewLayer(ctx context.Context, front *db.TeamConversation, rec db.TeamDirective, d teamDirective,
+	policies teamSettings) (db.TeamRoute, error) {
+	lang := s.lang(ctx)
+	h, ok := s.teamRegistry().harness(policies.HarnessPolicy, d)
+	if !ok {
+		return db.TeamRoute{}, errors.New(i18n.T(lang, "assistant-team.new_routes_off"))
+	}
+	if h.approval == "confirm" && rec.State == "proposed" {
+		if err := s.teamDB().MoveTeamDirective(ctx, rec.OnceID, db.TeamDirectiveUpdate{From: []string{"proposed"}, To: "awaiting_approval"}); err != nil {
+			return db.TeamRoute{}, err
+		}
+		s.teamAskApproval(ctx, front, rec, d)
+		return db.TeamRoute{}, nil
+	}
+	cfg := s.settings(ctx)
+	c, err := s.start(ctx, StartParams{Text: prompts.RenderTeamDelegate(prompts.TeamDelegate{Language: string(lang), Brief: d.Brief,
+		Intent: d.Intent, TodoID: d.TodoID, Workspace: h.workspace, Readonly: h.readonly}),
+		MachineID: cfg.MachineID, Origin: OriginSpawned, OriginRef: front.ID, Untitled: true})
+	if err != nil {
+		return db.TeamRoute{}, err
+	}
+	harness, _ := json.Marshal(map[string]any{"purpose": h.purpose, "workspace": h.workspace, "readonly": h.readonly, "approval": h.approval})
+	return s.teamDB().EnsureTeamRoute(ctx, db.TeamRoute{ID: "route-" + randomHex(8), Conversation: front.ID, RouteKey: d.Route, Kind: "pinned",
+		ExecMachine: s.canonical(c.MachineID), ExecSession: c.SessionID, TodoID: d.TodoID, Harness: harness, State: "busy"})
+}
+
+// ---- questions ----
+
+// teamAskPrefix starts the id of every card the front raises.
+const teamAskPrefix = "ix_team_"
+
+// teamAsk shows the owner the front's question as a card; the answer comes back as a message to the front.
+func (s *Service) teamAsk(ctx context.Context, front *db.TeamConversation, rec db.TeamDirective, d teamDirective) {
+	st := s.teamDB()
+	if err := st.MoveTeamDirective(ctx, rec.OnceID, db.TeamDirectiveUpdate{From: []string{"proposed"}, To: "dispatching"}); err != nil {
+		return
+	}
+	args, _ := json.Marshal(map[string]any{"questions": []map[string]any{{"question": d.Question, "options": d.Options}}})
+	q := proto.Question{Question: d.Question}
+	for _, o := range d.Options {
+		q.Options = append(q.Options, proto.QuestionOption{Label: o})
+	}
+	ix := proto.Interaction{ID: teamAskPrefix + randomHex(6), MachineID: front.MachineID, SessionID: front.ID, SessionTitle: "Persona",
+		Kind: proto.IxQuestion, CanCancel: true, ToolName: "ask_user", ToolInput: args, Questions: []proto.Question{q},
+		CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(askUserWait).UTC()}
+	if err := st.MoveTeamDirective(ctx, rec.OnceID, db.TeamDirectiveUpdate{From: []string{"dispatching"}, To: "dispatched", Dispatched: true,
+		ResolvedMachine: front.MachineID, ResolvedSession: ix.ID}); err != nil {
+		return
+	}
+	s.team.work.Go(func() {
+		actx, cancel := context.WithTimeout(context.Background(), askUserWait+time.Minute)
+		defer cancel()
+		r, err := s.ask(actx, ix)
+		s.teamAnswered(context.Background(), front, rec.OnceID, d.Question, r, err)
+	})
+}
+
+// teamAnswered takes the owner's answer to a front question into the front and wakes it.
+func (s *Service) teamAnswered(ctx context.Context, front *db.TeamConversation, onceID, question string, r proto.Resolution, err error) {
+	st := s.teamDB()
+	lang := s.lang(ctx)
+	answer := ""
+	for _, a := range r.Answers {
+		answer = cmp.Or(answer, a)
+	}
+	if err != nil || r.Cancel || r.Dismiss || answer == "" {
+		_ = st.MoveTeamDirective(ctx, onceID, db.TeamDirectiveUpdate{From: []string{"dispatched"}, To: "failed", Error: teamErrText(err)})
+		return
+	}
+	_ = st.MoveTeamDirective(ctx, onceID, db.TeamDirectiveUpdate{From: []string{"dispatched"}, To: "settled"})
+	line := i18n.T(lang, "assistant-team.answered", i18n.Args{"answer": answer})
+	if _, err := s.teamAppend(ctx, front, proto.Item{Role: "user", Kind: proto.KindText,
+		Text:     prompts.RenderTeamFrontAnswer(prompts.TeamFrontAnswer{Language: string(lang), Question: question, Answer: answer}),
+		Injected: &proto.Injected{Kind: proto.InjectedSystem, State: "team_answer", Title: question, Line: line}}); err != nil {
+		s.logf("team %s: keep the answer: %v", front.ID, err)
+		return
+	}
+	s.teamStartTurn(front.ID, teamTriggerAnswer)
+}
+
+// teamAskApproval asks the owner before a new execution conversation that needs approval starts.
+func (s *Service) teamAskApproval(ctx context.Context, front *db.TeamConversation, rec db.TeamDirective, d teamDirective) {
+	lang := s.lang(ctx)
+	yes, no := i18n.T(lang, "assistant-team.approve"), i18n.T(lang, "assistant-team.decline")
+	question := i18n.T(lang, "assistant-team.approve_question", i18n.Args{"brief": clipRunes(d.Brief, 200)})
+	ix := proto.Interaction{ID: teamAskPrefix + randomHex(6), MachineID: front.MachineID, SessionID: front.ID, SessionTitle: "Persona",
+		Kind: proto.IxQuestion, CanCancel: true, ToolName: "ask_user",
+		Questions: []proto.Question{{Question: question, Options: []proto.QuestionOption{{Label: yes}, {Label: no}}}},
+		CreatedAt: time.Now().UTC(), ExpiresAt: time.Now().Add(askUserWait).UTC()}
+	s.team.work.Go(func() {
+		actx, cancel := context.WithTimeout(context.Background(), askUserWait+time.Minute)
+		defer cancel()
+		r, err := s.ask(actx, ix)
+		bctx := context.Background()
+		if err != nil || r.Answers[question] != yes {
+			_ = s.teamDB().MoveTeamDirective(bctx, rec.OnceID, db.TeamDirectiveUpdate{From: []string{"awaiting_approval"}, To: "rejected",
+				Error: "declined"})
+			return
+		}
+		rec.State = "awaiting_approval"
+		s.teamDelegate(bctx, front, rec, d)
+	})
+}
+
+func teamErrText(err error) string {
+	if err == nil {
+		return "dismissed"
+	}
+	return err.Error()
+}

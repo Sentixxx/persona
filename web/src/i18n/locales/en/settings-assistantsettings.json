@@ -266,5 +266,9 @@
   "page_security": "Permissions & Security",
   "page_security_hint": "Default permission mode, outbound message rules, standing authorizations, and owner approval.",
   "page_runtime": "Workspace & Runtime",
-  "page_runtime_hint": "Workspace preferences, trusted folders, agent lifecycle, runtime host, and cache keepalive."
+  "page_runtime_hint": "Workspace preferences, trusted folders, agent lifecycle, runtime host, and cache keepalive.",
+  "team_mode_title": "Main conversation",
+  "team_mode": "Team mode",
+  "team_mode_hint": "Persona answers you directly and hands the work to the main conversation, which keeps running behind it as the execution layer. Turn it off to talk with the main conversation itself again; nothing is lost either way.",
+  "team_mode_unconfirmed": "The main conversation mode was not confirmed."
 }

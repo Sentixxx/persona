@@ -9,6 +9,9 @@ export interface AssistantState extends AgentAutoNamingState, CacheKeepaliveStat
   machine_id?: string;
   main?: string;
   main_machine_id?: string;
+  main_mode?: string;
+  main_front?: string;
+  main_front_machine_id?: string;
   launcher?: string;
   cwd?: string;
   timezone?: string;

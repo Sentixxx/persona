@@ -76,7 +76,7 @@ export interface ConversationHome {
  * names (`?machine=`, `?manager=`): what this tab noted is gone after a reload or in a new tab, the address is not.
  */
 export function conversationHome(sid: string, shown: string, assistant: AssistantInfo | null, sessions: Record<string, Session[]>, routed: RoutedConversation = {}): ConversationHome | null {
-  if (assistant && (assistant.main === sid || assistant.conversations.some((c) => c.session_id === sid))) return null;
+  if (assistant && (assistant.main === sid || assistant.main_front === sid || assistant.conversations.some((c) => c.session_id === sid))) return null;
   for (const list of Object.values(sessions)) {
     const s = list.find((x) => x.session_id === sid);
     if (s) return { machine: s.machine_id, other: !sameManager(s.manager, shown) };
@@ -156,11 +156,16 @@ export function PersonaAssistant({ sid, fresh, routed, at, onToggleSidebar }: { 
     return page && (page.manager ?? "") === manager ? page : null;
   }, [scope, manager, sid, fresh, assistant]);
   const main = assistant?.main ?? cached?.sessionID;
+  // team mode (docs/assistant/team-mode.md): the Persona tab opens the front, and `main` keeps running behind it
+  const front = assistant?.main_mode === "team" && assistant.main_front ? assistant.main_front : undefined;
+  const frontMachine = front ? assistant?.main_front_machine_id || assistant?.machine_id : undefined;
   // this tab cleared the main conversation's context (/clear, lib/main-clear.ts): until the next one starts, its page
   // keeps the conversation's layout
   const cleared = useMainCleared(manager);
-  const machine = home ? homeMachine || read.machine : ((sid && sid !== main ? assistant?.machine_id : mainConversationMachine(assistant)) ?? cached?.machineID);
-  const id = sid ?? main;
+  const id = sid ?? front ?? main;
+  const machine = home ? homeMachine || read.machine
+    : front && id === front ? frontMachine
+    : ((sid && sid !== main ? assistant?.machine_id : mainConversationMachine(assistant)) ?? cached?.machineID);
   const mainPage = !fresh && !sid;
   const waitingForAssistant = !loaded && !assistant && !assistantError;
   useEffect(() => {
@@ -178,7 +183,7 @@ export function PersonaAssistant({ sid, fresh, routed, at, onToggleSidebar }: { 
       return <Centered><Loading /></Centered>;
     }
     // the main conversation is the phone's assistant page: "Assistant | Agents" in its top bar (ChatView's `topCenter`, narrow only)
-    const topCenter = id === main ? <ShellSwitch page="assistant" /> : undefined;
+    const topCenter = id === main || id === front ? <ShellSwitch page="assistant" /> : undefined;
     // keyed by the conversation, not its computer: the cached first view's computer giving way to the hub's answer is the
     // same chat, and a new key would take the typing person's words, pictures and focus with the old page (#11237)
     return (
@@ -193,8 +198,8 @@ export function PersonaAssistant({ sid, fresh, routed, at, onToggleSidebar }: { 
         topCenter={topCenter}
         mainCache={id === main && scope ? { scope, manager } : undefined}
         onFirstItemsRead={mainPage ? openFirstScreenGate : undefined}
-        refreshError={id === main ? assistantError ?? undefined : undefined}
-        onRefresh={id === main ? () => void refreshAssistant().catch(() => {}) : undefined}
+        refreshError={id === main || id === front ? assistantError ?? undefined : undefined}
+        onRefresh={id === main || id === front ? () => void refreshAssistant().catch(() => {}) : undefined}
         offline={offline?.composer}
         landAt={at}
       />

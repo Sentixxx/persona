@@ -1,0 +1,5 @@
+[実行層からの報告 route=main status=done 一部省略]
+<persona-context kind="execution_report">
+Both pools stream.
+https://example.com/pr/1
+</persona-context>

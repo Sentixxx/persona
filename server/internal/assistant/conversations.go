@@ -1229,7 +1229,7 @@ func (s *Service) sendRelay(ctx context.Context, machine, to string, msg relayMs
 // A message from another conversation says where it comes from.
 func relayDeliveryText(msg relayMsg) string {
 	if msg.CardRetried || msg.standalonePermission() || msg.Tool == noticeTool || msg.Tool == superviseTool || msg.Tool == askAnswerTool || msg.Tool == spawnNoticeTool || msg.Tool == taskEndTool || msg.Tool == prFollowupTool ||
-		msg.Tool == chatReplyTool || msg.Tool == relayRefusedTool || msg.Tool == extensionEventTool {
+		msg.Tool == chatReplyTool || msg.Tool == relayRefusedTool || msg.Tool == extensionEventTool || msg.Tool == teamDelegateTool {
 		return msg.Text
 	}
 	return relayText(msg)

@@ -1,0 +1,3 @@
+直前の回答の末尾にある <persona-control> 指令ブロックが無効だったため、指令は実行していません。問題：
+- directive 0 (d1): brief is required
+修正した指令ブロック <persona-control>{"v":1,"directives":[...]}</persona-control> だけを出力し、本文は書かないでください。指令が不要なら <persona-control>{"v":1,"directives":[]}</persona-control> を出力してください。

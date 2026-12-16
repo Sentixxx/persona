@@ -88,8 +88,8 @@ func (c *Client) chatCompletionsWithBreakdown(ctx context.Context, hc *http.Clie
 			}
 			return Reply{}, outputBreakdown{}, false, c.newHTTPError(resp, raw, key)
 		}
-		reply, bd, err := readCompletionsWithBreakdown(resp.Body)
-		resp.Body.Close()
+		defer resp.Body.Close()
+		reply, bd, err := readCompletionsWithBreakdown(resp.Body, r.OnDelta)
 		var limit *streamLimit
 		return reply, bd, !errors.As(err, &limit), err
 	}
@@ -386,14 +386,25 @@ func ChatRejectsStreamOptions(raw []byte) bool {
 
 // readCompletions consumes SSE events, including usage-only events after the finish reason.
 func readCompletions(body io.Reader) (Reply, error) {
-	reply, _, err := readCompletionsWithBreakdown(body)
+	reply, _, err := readCompletionsWithBreakdown(body, nil)
 	return reply, err
 }
 
-func readCompletionsWithBreakdown(body io.Reader) (Reply, outputBreakdown, error) {
+type completionPart struct {
+	Content          string `json:"content"`
+	ReasoningContent string `json:"reasoning_content"`
+	Reasoning        string `json:"reasoning"`
+	Refusal          string `json:"refusal"`
+}
+
+func readCompletionsWithBreakdown(body io.Reader, onDelta func(string)) (Reply, outputBreakdown, error) {
 	var reply Reply
 	var bd outputBreakdown
-	var text strings.Builder
+	reader, whole := replyReader(body, onDelta)
+	text := replyText{onDelta: onDelta}
+	if whole {
+		text.onDelta = nil
+	}
 	finished, done := false, false
 	refusal := "" // the RefusalError reason once the model declines: refusal, or content_filter
 	consume := func(payload string) error {
@@ -406,14 +417,10 @@ func readCompletionsWithBreakdown(body io.Reader) (Reply, outputBreakdown, error
 			Model   string          `json:"model"`
 			Error   json.RawMessage `json:"error"`
 			Choices []struct {
-				Index int `json:"index"`
-				Delta struct {
-					Content          string `json:"content"`
-					ReasoningContent string `json:"reasoning_content"`
-					Reasoning        string `json:"reasoning"`
-					Refusal          string `json:"refusal"`
-				} `json:"delta"`
-				FinishReason string `json:"finish_reason"`
+				Index        int             `json:"index"`
+				Delta        completionPart  `json:"delta"`
+				Message      json.RawMessage `json:"message"`
+				FinishReason string          `json:"finish_reason"`
 			} `json:"choices"`
 			Usage *struct {
 				PromptTokens     int `json:"prompt_tokens"`
@@ -452,12 +459,20 @@ func readCompletionsWithBreakdown(body io.Reader) (Reply, outputBreakdown, error
 			if choice.Index != 0 {
 				continue
 			}
-			text.WriteString(choice.Delta.Content)
-			bd.answerRunes += utf8.RuneCountInString(choice.Delta.Content)
-			bd.thinkingRunes += utf8.RuneCountInString(choice.Delta.ReasoningContent) + utf8.RuneCountInString(choice.Delta.Reasoning)
+			part := choice.Delta
+			if whole {
+				part = completionPart{}
+				if err := json.Unmarshal(choice.Message, &part); err != nil {
+					return fmt.Errorf("ai: decode message: %w", err)
+				}
+				finished = true
+			}
+			text.append(part.Content)
+			bd.answerRunes += utf8.RuneCountInString(part.Content)
+			bd.thinkingRunes += utf8.RuneCountInString(part.ReasoningContent) + utf8.RuneCountInString(part.Reasoning)
 			if choice.FinishReason == "content_filter" {
 				refusal = "content_filter"
-			} else if choice.Delta.Refusal != "" && refusal == "" {
+			} else if part.Refusal != "" && refusal == "" {
 				refusal = "refusal"
 			}
 			if choice.FinishReason != "" {
@@ -468,7 +483,13 @@ func readCompletionsWithBreakdown(body io.Reader) (Reply, outputBreakdown, error
 		return nil
 	}
 	var eventErr error
-	if err := SSEEvents(body, func(payload string) bool {
+	if whole {
+		raw, err := io.ReadAll(io.LimitReader(reader, 4<<20))
+		if err != nil {
+			return reply, bd, fmt.Errorf("ai: read response: %w", err)
+		}
+		eventErr = consume(string(raw))
+	} else if err := SSEEvents(reader, func(payload string) bool {
 		if err := consume(payload); err != nil {
 			eventErr = err
 			return true
@@ -491,6 +512,9 @@ func readCompletionsWithBreakdown(body io.Reader) (Reply, outputBreakdown, error
 	reply.Text = text.String()
 	if strings.TrimSpace(reply.Text) == "" && !reply.Truncated {
 		return Reply{}, bd, errors.New("ai: stream ended without a reply")
+	}
+	if whole && reply.Text != "" {
+		onDelta(reply.Text)
 	}
 	return reply, bd, nil
 }

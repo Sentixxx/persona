@@ -75,6 +75,14 @@ type Settings struct {
 	// Main is the main conversation (the Persona tab opens it): one long-running conversation, the others are side ones.
 	Main          string `json:"main,omitempty"`
 	MainMachineID string `json:"main_machine_id,omitempty"` // confirmed routing device of Main
+	// MainMode is what the Persona tab opens: "" or "single_agent", Main itself; "team", MainFront, a pure-API front
+	// conversation that answers the owner and routes work to Main (team_mode.go). Main keeps running either way.
+	MainMode string `json:"main_mode,omitempty"`
+	// MainFront is the team-mode front conversation on MainFrontMachineID, kept when the mode goes back to single_agent.
+	MainFront          string `json:"main_front,omitempty"`
+	MainFrontMachineID string `json:"main_front_machine_id,omitempty"`
+	// Team is team mode's policies; nil is every default (team_mode.go).
+	Team *teamSettings `json:"team,omitempty"`
 	// Former are the main conversations replaced since (newest first, POST /api/v1/assistant/main/new): their machine
 	// keeps listing them, archived, however long they are quiet.
 	Former []FormerMain `json:"former_main,omitempty"`

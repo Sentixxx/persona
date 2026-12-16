@@ -213,6 +213,23 @@ type Request struct {
 	// as text can leak cut-off monologue fragments into the answer. It wins over Config.ReasoningEffort for this
 	// request only; protocols and models that cannot express "off" keep ApplyReasoningEffort's compatibility rules.
 	DisableThinking bool
+	// OnDelta, when set, receives the reply's visible text as it streams, in order, synchronously on the reading goroutine.
+	OnDelta func(text string) `json:"-"`
+}
+
+type replyText struct {
+	strings.Builder
+	onDelta func(string)
+}
+
+func (text *replyText) append(delta string) {
+	if delta == "" {
+		return
+	}
+	text.WriteString(delta)
+	if text.onDelta != nil {
+		text.onDelta(delta)
+	}
 }
 
 // effortForRequest is the reasoning effort to encode for one call. Request.DisableThinking forces the generic
@@ -449,9 +466,13 @@ func (c *Client) messagesWithBreakdown(ctx context.Context, hc *http.Client, key
 	}
 	in := bufio.NewReader(resp.Body)
 	if wholeMessage(in) {
-		return readMessageWithBreakdown(in)
+		reply, breakdown, answered, err = readMessageWithBreakdown(in)
+		if err == nil && reply.Text != "" && r.OnDelta != nil {
+			r.OnDelta(reply.Text)
+		}
+		return reply, breakdown, answered, err
 	}
-	return readMessageStreamWithBreakdown(in)
+	return readMessageStreamWithBreakdown(in, r.OnDelta)
 }
 
 // wholeMessage says the answer is one JSON message rather than an event stream: its first byte past any white space
@@ -470,6 +491,72 @@ func wholeMessage(in *bufio.Reader) bool {
 			return b[0] == '{'
 		}
 	}
+}
+
+// replyReader preserves the SSE-only path for existing Responses and Chat Completions callers.
+func replyReader(body io.Reader, onDelta func(string)) (io.Reader, bool) {
+	if onDelta == nil {
+		return body, false
+	}
+	in := bufio.NewReader(body)
+	return in, wholeMessage(in)
+}
+
+func readResponse(body io.Reader) (Reply, error) {
+	raw, err := io.ReadAll(io.LimitReader(body, 4<<20))
+	if err != nil {
+		return Reply{}, fmt.Errorf("ai: read response: %w", err)
+	}
+	var result struct {
+		Model      string          `json:"model"`
+		Status     string          `json:"status"`
+		Error      json.RawMessage `json:"error"`
+		Usage      *responsesUsage `json:"usage"`
+		OutputText string          `json:"output_text"`
+		Incomplete struct {
+			Reason string `json:"reason"`
+		} `json:"incomplete_details"`
+		Output []struct {
+			Type    string `json:"type"`
+			Role    string `json:"role"`
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"output"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return Reply{}, fmt.Errorf("ai: decode: %w", err)
+	}
+	reply := Reply{Model: result.Model, Usage: result.Usage.usage()}
+	if _, code, msg, failed := errorOf(result.Error); failed || result.Status == "failed" {
+		return reply, streamFailureError("response.failed", code, msg)
+	}
+	if result.Incomplete.Reason == "content_filter" {
+		return reply, &RefusalError{StopReason: "content_filter"}
+	}
+	if result.Status != "" && result.Status != "completed" {
+		return reply, streamFailureError("response."+result.Status, "", result.Incomplete.Reason)
+	}
+	var text strings.Builder
+	for _, item := range result.Output {
+		if item.Type != "message" || (item.Role != "" && item.Role != "assistant") {
+			continue
+		}
+		for _, part := range item.Content {
+			switch part.Type {
+			case "refusal":
+				return reply, &RefusalError{StopReason: "refusal"}
+			case "output_text":
+				text.WriteString(part.Text)
+			}
+		}
+	}
+	reply.Text = text.String()
+	if len(result.Output) == 0 {
+		reply.Text = result.OutputText
+	}
+	return reply, nil
 }
 
 // messageUsage is a Messages API usage object, whose fields come in parts across a stream.
@@ -657,13 +744,13 @@ func messageReply(text, stopReason, model string, usage Usage) (Reply, bool, err
 // stop reason was cut (streamCut). An error event, read leniently (errorOf: an object or a string, with or without
 // the event's own type), is the failure it reports (messageFailure). Data that isn't JSON is skipped.
 func readMessageStream(body io.Reader) (Reply, bool, error) {
-	reply, _, answered, err := readMessageStreamWithBreakdown(body)
+	reply, _, answered, err := readMessageStreamWithBreakdown(body, nil)
 	return reply, answered, err
 }
 
-func readMessageStreamWithBreakdown(body io.Reader) (Reply, outputBreakdown, bool, error) {
+func readMessageStreamWithBreakdown(body io.Reader, onDelta func(string)) (Reply, outputBreakdown, bool, error) {
+	text := replyText{onDelta: onDelta}
 	var (
-		b              strings.Builder
 		bd             outputBreakdown
 		model          string
 		stop           string
@@ -717,7 +804,7 @@ func readMessageStreamWithBreakdown(body io.Reader) (Reply, outputBreakdown, boo
 		case "content_block_start":
 			switch ev.ContentBlock.Type {
 			case "text":
-				b.WriteString(ev.ContentBlock.Text)
+				text.append(ev.ContentBlock.Text)
 				bd.answerRunes += utf8.RuneCountInString(ev.ContentBlock.Text)
 			case "thinking":
 				bd.thinkingRunes += utf8.RuneCountInString(ev.ContentBlock.Thinking) + utf8.RuneCountInString(ev.ContentBlock.Text)
@@ -725,7 +812,7 @@ func readMessageStreamWithBreakdown(body io.Reader) (Reply, outputBreakdown, boo
 		case "content_block_delta":
 			switch ev.Delta.Type {
 			case "text_delta":
-				b.WriteString(ev.Delta.Text)
+				text.append(ev.Delta.Text)
 				bd.answerRunes += utf8.RuneCountInString(ev.Delta.Text)
 			case "thinking_delta":
 				bd.thinkingRunes += utf8.RuneCountInString(ev.Delta.Thinking) + utf8.RuneCountInString(ev.Delta.Text)
@@ -757,9 +844,9 @@ func readMessageStreamWithBreakdown(body io.Reader) (Reply, outputBreakdown, boo
 		return Reply{}, bd, failedAnswered, failed
 	}
 	if !stopped && stop == "" {
-		return Reply{}, bd, true, streamCut(b.Len() > 0, "message")
+		return Reply{}, bd, true, streamCut(text.Len() > 0, "message")
 	}
-	reply, answered, err := messageReply(b.String(), stop, model, usage)
+	reply, answered, err := messageReply(text.String(), stop, model, usage)
 	return reply, bd, answered, err
 }
 
@@ -852,7 +939,7 @@ func (c *Client) respond(ctx context.Context, hc *http.Client, key string, r Req
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
 		return reply, false, c.newHTTPError(resp, raw, key)
 	}
-	var b strings.Builder
+	text := replyText{onDelta: r.OnDelta}
 	var bd outputBreakdown
 	refused := false // a refusal content part came: the model declined, whatever else the stream says
 	// partial keeps the model/usage any event has already reported, for the read-error return below.
@@ -862,6 +949,14 @@ func (c *Client) respond(ctx context.Context, hc *http.Client, key string, r Req
 	ended := func(got Reply, err error) (Reply, bool, error) {
 		var limit *streamLimit
 		return got, !errors.As(err, &limit), err
+	}
+	reader, whole := replyReader(resp.Body, r.OnDelta)
+	if whole {
+		got, err := readResponse(reader)
+		if err == nil && got.Text != "" {
+			r.OnDelta(got.Text)
+		}
+		return ended(got, err)
 	}
 	event := func(data string) (reply Reply, done bool, err error) {
 		var ev struct {
@@ -898,7 +993,7 @@ func (c *Client) respond(ctx context.Context, hc *http.Client, key string, r Req
 			}
 		}
 		finished := func() Reply {
-			return Reply{Text: b.String(), Model: ev.Response.Model, Usage: ev.Response.Usage.usage()}
+			return Reply{Text: text.String(), Model: ev.Response.Model, Usage: ev.Response.Usage.usage()}
 		}
 		failureDetails := func() (code, msg string) {
 			code, msg = decodeErrorCode(ev.Code), decodeErrorString(ev.Message)
@@ -913,7 +1008,7 @@ func (c *Client) respond(ctx context.Context, hc *http.Client, key string, r Req
 		eventType := decodeErrorString(ev.Type)
 		switch eventType {
 		case "response.output_text.delta":
-			b.WriteString(ev.Delta)
+			text.append(ev.Delta)
 			bd.answerRunes += utf8.RuneCountInString(ev.Delta)
 		case "response.reasoning_text.delta", "response.reasoning_summary_text.delta", "response.reasoning.delta":
 			bd.thinkingRunes += utf8.RuneCountInString(ev.Delta)
@@ -958,7 +1053,7 @@ func (c *Client) respond(ctx context.Context, hc *http.Client, key string, r Req
 		gotErr  error
 		stopped bool
 	)
-	if err := SSEEvents(resp.Body, func(data string) bool {
+	if err := SSEEvents(reader, func(data string) bool {
 		got, stopped, gotErr = event(data)
 		return stopped
 	}); err != nil {
@@ -967,7 +1062,7 @@ func (c *Client) respond(ctx context.Context, hc *http.Client, key string, r Req
 	if stopped {
 		return ended(got, gotErr)
 	}
-	return reply, true, streamCut(b.Len() > 0, "response") // no terminal event
+	return reply, true, streamCut(text.Len() > 0, "response") // no terminal event
 }
 
 // JSON asks for a JSON object and decodes the first one in the reply into out.

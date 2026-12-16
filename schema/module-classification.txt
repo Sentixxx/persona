@@ -159,6 +159,8 @@ go server/internal/assistant/task/supervision core
 go server/internal/assistant/task/supervision/supervisionadapt core
 go server/internal/assistant/task/supervision/supervisionshadow core
 go server/internal/assistant/task/supervision/supervisionwire core
+go server/internal/assistant/team core
+go server/internal/assistant/team/teamadapt core
 go server/internal/assistant/todo/conflict core
 go server/internal/assistant/todo/duegroups core
 go server/internal/assistant/todo/duegroups/duegroupsadapt core

@@ -1,0 +1,6 @@
+<persona-context kind="context" title="From the Persona front" url="">
+This message comes from the Persona front: the owner is talking with the front in team mode, and it hands you the work below. Do it with your usual tools and workflow (task_plan, to-dos and questions to the owner as you normally would). The last reply of this turn is summarized back to the front automatically, and the front tells the owner: put the outcome, anything the owner must do and the relevant links in that last reply. Do not answer the front with conversation_send.
+Intent: readonly
+Related to-do: todo-example
+</persona-context>
+Compare the two API pools.

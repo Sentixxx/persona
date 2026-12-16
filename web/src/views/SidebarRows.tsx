@@ -65,6 +65,27 @@ import { deliverySummary } from "../lib/undelivered";
 // The assistant's identity belongs to the sidebar head; a left draft keeps its existing second line.
 // Its menu (Copy session ID, End…: iOS's long press on the main row) opens on a right click, the menu key or its ⋯.
 // Memoized like SessionRow: a push that leaves the main conversation as it was does not render it again.
+/** Team mode (docs/assistant/team-mode.md): the main conversation, still at work as the execution layer behind the
+ *  Persona front, folded under the Persona row. Opening it is the conversation as it always was. */
+export const ExecutionLayerRow = memo(function ExecutionLayerRow({ go, sid, main, active }: { go: GoFn; sid: string; main?: Session; active: boolean }) {
+  const to: Route = { name: "persona", sid };
+  const st = main ? activityOf(main) : undefined;
+  return (
+    <a
+      href={href(to)}
+      onClick={go(to)}
+      data-execution-layer
+      aria-current={active ? "page" : undefined}
+      className={cx("flex w-full items-center gap-2 rounded-row py-1 pr-2 pl-6 text-[12.5px] text-ink-2 sidebar-row transition-colors duration-150 [@media(pointer:coarse)]:min-h-11",
+        active ? CURRENT_ROW : "hover:bg-hover focus-visible:bg-hover")}
+    >
+      <Icon name="terminal" size={12} className="shrink-0 text-ink-3" />
+      <span className="min-w-0 flex-1 truncate">{t("sidebar.execution_layer")}</span>
+      {st === "working" || st === "needs_you" || st === "unread" ? <StatusMark state={st} /> : null}
+    </a>
+  );
+});
+
 export const PersonaRow = memo(function PersonaRow({ reg, hover, active, go, main, chord, waiting, onMenu: menuOf }: { reg: RegFn; hover: (k: string | null) => void; active: boolean; go: GoFn; main?: Session; /** The "Open Persona" shortcut as bound now ("": none). */ chord?: string; /** The main conversation's exact direct-user waiting count. */ waiting?: number; /** The conversation rows' menu, opened on `main`: none without it. */ onMenu?: RowMenuFn }) {
   const to: Route = { name: "persona" };
   const st = main ? activityOf(main) : undefined;

@@ -248,5 +248,6 @@
   "live_hide_dormant": "休止セッションを非表示",
   "live_loading_dormant": "休止セッションを読み込み中…",
   "live_dormant_history": "休止中 / 履歴",
-  "live_dormant_history_empty": "休止中のセッションはありません"
+  "live_dormant_history_empty": "休止中のセッションはありません",
+  "execution_layer": "Persona 実行層"
 }

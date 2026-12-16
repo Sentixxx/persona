@@ -248,5 +248,6 @@
   "live_hide_dormant": "收起已休眠会话",
   "live_loading_dormant": "正在加载已休眠会话…",
   "live_dormant_history": "已休眠 / 历史",
-  "live_dormant_history_empty": "没有已休眠的会话"
+  "live_dormant_history_empty": "没有已休眠的会话",
+  "execution_layer": "Persona 执行层"
 }

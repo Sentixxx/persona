@@ -1,0 +1,5 @@
+[执行层回传 route=main status=done 已截断]
+<persona-context kind="execution_report">
+Both pools stream.
+https://example.com/pr/1
+</persona-context>

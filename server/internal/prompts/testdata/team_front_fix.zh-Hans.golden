@@ -1,0 +1,3 @@
+你上一条回答末尾的 <persona-control> 指令块无效，没有执行任何指令。问题：
+- directive 0 (d1): brief is required
+只输出一个修正后的指令块 <persona-control>{"v":1,"directives":[...]}</persona-control>，不要写正文。不需要指令时输出 <persona-control>{"v":1,"directives":[]}</persona-control>。
