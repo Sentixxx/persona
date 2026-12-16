@@ -20,10 +20,11 @@ Every Persona MCP tool belongs to exactly one domain (`rolecap.ClassifyTool`). A
 | `project_admin` | projects and project-level configuration | `project_create`, `project_update`, `repository_add` |
 | `dispatch` | starting, driving and supervising Agents | `task_plan`, `agent_start`, `task_review`, `interaction_answer`, `ask_escalate` |
 | `personal_io` | the owner's personal data and settings | `phone_*`, `mail_*` (reads), `health_*`, `persona_settings`, `schedule_*` |
-| `outward` | outward-facing or irreversible actions | `message_send`, `inbox_post`, `mail_send`, `computer_run`, `machine_redeploy` |
+| `outward` | outward-facing or irreversible actions | `message_send`, `inbox_post`, `mail_send`, `agent_communication`, `computer_run`, `machine_redeploy` |
 | `report` | the caller's own reports and questions | `report_to_supervisor`, `tree_report`, `ask_user` |
 
-A tool no rule names (an extension's or a connector's) is `outward`: the strictest domain.
+A tool no rule names (an extension's or a connector's) is `outward`: the strictest domain. A tool with several actions
+takes the domain of its widest one (`agent_communication` reads and sends, so it is `outward`).
 
 Each domain takes one effect: `allow`, `ask_owner` (the call waits for the owner's approval card on the phone, one card
 per exact proposal) or `deny`. The local execution level `workspace_exec` is `none`, `readonly` or `isolated_write`.
@@ -44,8 +45,10 @@ Every preset is at most `global_assistant`; `frontline` is at most every preset.
 
 ## Scope
 
-A policy is global or scoped to one project. A leader's assignment is scoped to the project it manages. A call that
-names another project (`project_id` in its arguments) is denied, except `report`.
+A policy is global or scoped to one project. A leader's assignment is scoped to the project it manages; a leader whose
+project cannot be told is refused rather than treated as global. A call is decided for every project it names
+(`project_id`, `project`, `parent_id`, and `id` for `project_update`), and the strictest effect wins: naming another
+project is denied, except `report`.
 
 ## Configuration
 
@@ -73,21 +76,26 @@ A role with no entry keeps the checks it had before presets existed.
 
 Every assignment other than the main chat's must fit inside the main chat's policy (or, without one, inside
 `global_assistant`): the save is refused (`rolecap.Delegate`) when any domain, the execution level or the scope is
-wider. At runtime the resolved policy is also met with that ceiling, so a stored value that got past the check still
-grants no more.
+wider. A project's override must also fit inside the leader assignment. At runtime the resolved policy is met with
+the same ceilings, so a stored value that got past the check still grants no more. An `ask_owner` call is decided again
+once the owner answers, so a policy narrowed while the card waited still holds.
 
 ## Enforcement
 
 - **Persona tools, every runtime**: the manager decides each call (`roleToolRefusal`, on both the assistant's and an
-  Agent's call path, before the project rules every conversation keeps) and drops denied tools from discovery. A
+  Agent's call path, before the project rules every conversation keeps; an Agent call the node attributes to a
+  conversation only for visibility, and the attachment fetch behind `mail_save_attachment`, are held too) and drops
+  denied tools from discovery. A
   refusal names the tool, its domain and the role so the model can correct course once instead of retrying.
 - **Local tools, Claude Code only**: the manager sends the level with each send (`workspace_exec`); for `readonly` and
-  `none` the node replaces Claude Code's built-in allow-list (`--tools`): `readonly` keeps reading and web tools without
-  the shell, `none` keeps only `ToolSearch`. The level is part of the execution fingerprint, so a restricted
-  conversation never adopts the warm spare or keeps a process started with more tools. Its MCP servers are unchanged.
+  `none` the node narrows Claude Code's built-in allow-list (`--tools`): `readonly` keeps reading and web tools without
+  the shell, `none` keeps only `ToolSearch`, and a list that already lacks a tool (a supervision round's) never gains
+  it. The level is part of the execution fingerprint, so a restricted conversation never adopts the warm spare or
+  keeps a process started with more tools; a busy process with more tools than a newly narrowed level refuses the send
+  until it is idle, and a cold compaction starts with the manager's current level when it is narrower. MCP servers are
+  unchanged.
 - Codex, the TRAE CLI and external adapters cannot take their shell away through a flag, so they start as before; the
   per-call Persona gate is their limit. Actions done through a shell (merging, deploying) are outside the Persona tool
   domains: only the execution level limits them.
 
-The assignment applies to an existing conversation's identity (the main chat, a leader); a brand-new conversation
-gets its level from the next send that names it.
+A brand-new conversation is an ordinary one: it starts at the `ordinary` assignment's level.

@@ -184,7 +184,12 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 		// (no built-in tools, strict MCP config, project setting sources, its own settings and profile), and
 		// spawnAssistant refuses one whose launcher runs another agent by now.
 		execution := modelExecution{Source: st.ModelSource, Model: st.Model, Effort: st.ModelEffort, UseEffort: st.ModelFingerprint != "", Fingerprint: st.ModelFingerprint, IsMain: st.IsMain, MainCompactWindow: st.MainCompactWindow, ConfigDir: st.ConfigDir, SupervisionInstructions: st.SupervisionInstructions, SupervisionRole: st.SupervisionRole, Origin: st.Origin, OriginKnown: st.OriginKnown, WorkspaceExec: st.WorkspaceExec, FollowsSetting: st.FollowsSetting, PersistedModel: st.Model != "" && !isGuest}
-		resolved, current, _ := n.assistantModelDecision(ctx, id)
+		resolved, current, decided := n.assistantModelDecision(ctx, id)
+		if decided && workspaceExecNarrower(current.WorkspaceExec, execution.WorkspaceExec) {
+			// A role narrowed since the last send starts narrowed. Widening waits for the next send, which attests it:
+			// an empty answer from the manager is no level.
+			execution.WorkspaceExec = current.WorkspaceExec
+		}
 		if current.OriginKnown {
 			execution.Origin, execution.OriginKnown = current.Origin, true
 		}
@@ -279,10 +284,11 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 		if p, err = n.spawnAssistant(id, cwd, launcher, agentKind == "codex" || n.transcriptPath(id) != "", false, execution); err != nil {
 			return err
 		}
-		if st.SupervisionInstructions != execution.SupervisionInstructions || st.SupervisionRole != execution.SupervisionRole {
+		if st.SupervisionInstructions != execution.SupervisionInstructions || st.SupervisionRole != execution.SupervisionRole || st.WorkspaceExec != execution.WorkspaceExec {
 			n.state.updateOrCreate(id, sessionState{Launcher: launcher, Cwd: cwd}, func(v *sessionState) bool {
 				v.SupervisionInstructions = execution.SupervisionInstructions
 				v.SupervisionRole = execution.SupervisionRole
+				v.WorkspaceExec = execution.WorkspaceExec
 				v.Cwd = cmp.Or(v.Cwd, cwd)
 				return true
 			})

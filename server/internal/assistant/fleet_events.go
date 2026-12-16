@@ -492,6 +492,13 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 		if err := s.toolVisibilityRefusal(ctx, visibilityMachine, visibilitySession, p.Name()); err != nil {
 			return proto.TextResult(i18n.Localize(err, s.lang(ctx)), true), true, nil
 		}
+		if p.SessionID() == "" && visibilitySession != "" {
+			// An Agent's call the node attributes to a conversation for visibility only: the conversation's role
+			// preset holds it too (role_policy.go); the call itself goes on without a session as before.
+			if res, refused := s.rolePresetRefusal(ctx, visibilityMachine, visibilitySession, p.Name(), p.Args()); refused {
+				return res, true, nil
+			}
+		}
 		callerMachine, callerSession := machine, p.SessionID()
 		if callerSession == "" {
 			callerMachine, callerSession = visibilityMachine, visibilitySession

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -196,19 +197,66 @@ func TestRolePresetsRefuseEscalation(t *testing.T) {
 	}
 }
 
-func TestRoleTargetProject(t *testing.T) {
-	for raw, want := range map[string]string{
-		``:                          "",
-		`{}`:                        "",
-		`not json`:                  "",
-		`{"project_id":"p1"}`:       "p1",
-		`{"project_id":"  p2  "}`:   "p2",
-		`{"project":"p3"}`:          "",
-		`{"project_id":7}`:          "",
-		`{"project_id":"p4","x":1}`: "p4",
+func TestRoleTargetProjects(t *testing.T) {
+	for _, row := range []struct {
+		tool, raw string
+		want      []string
+	}{
+		{"todo_list", ``, nil},
+		{"todo_list", `not json`, nil},
+		{"todo_list", `{"project":"p1"}`, []string{"p1"}},
+		{"todo_create", `{"project_id":"  p2  "}`, []string{"p2"}},
+		{"project_create", `{"parent_id":"p3"}`, []string{"p3"}},
+		{"project_update", `{"id":"p4"}`, []string{"p4"}},
+		{"todo_update", `{"id":"t1"}`, nil}, // a to-do's own id is no project
+		{"todo_list", `{"project_id":"p5","project":"p6"}`, []string{"p5", "p6"}},
+		{"todo_list", `{"project_id":7}`, nil},
 	} {
-		if got := roleTargetProject(json.RawMessage(raw)); got != want {
-			t.Errorf("roleTargetProject(%s) = %q, want %q", raw, got, want)
+		if got := roleTargetProjects(row.tool, json.RawMessage(row.raw)); !slices.Equal(got, row.want) {
+			t.Errorf("roleTargetProjects(%s, %s) = %q, want %q", row.tool, row.raw, got, row.want)
 		}
+	}
+}
+
+func TestRolePresetsProjectOverrideNarrowsTheLeader(t *testing.T) {
+	s, _ := roleFleet(t)
+	putVisibility(t, s, `{"tool_visibility":{"role_presets":{"leader":{"preset":"frontline"}},
+	  "project_role_presets":{"p1":{"preset":"project_master"}}}}`, http.StatusBadRequest)
+	putVisibility(t, s, `{"tool_visibility":{"role_presets":{"leader":{"preset":"project_master"}},
+	  "project_role_presets":{"p1":{"preset":"verifier"}}}}`, http.StatusOK)
+}
+
+func TestRolePresetsNewConversationIsOrdinary(t *testing.T) {
+	s, ctx := roleFleet(t)
+	p := map[string]any{"workspace_exec": "isolated_write"}
+	s.putWorkspaceExec(ctx, "mac", "", p)
+	if _, set := p["workspace_exec"]; set {
+		t.Fatalf("no ordinary preset, yet a new conversation got a level: %v", p)
+	}
+	putVisibility(t, s, `{"tool_visibility":{"role_presets":{"ordinary":{"preset":"frontline"}}}}`, http.StatusOK)
+	s.putWorkspaceExec(ctx, "mac", "", p)
+	if p["workspace_exec"] != "none" {
+		t.Fatalf("a new conversation under ordinary=frontline = %v, want none", p)
+	}
+}
+
+// An Agent's call the node attributes to a conversation only for visibility is held by that conversation's preset,
+// and so is the attachment fetch mail_save_attachment makes after its call was decided.
+func TestRolePresetsHoldVisibilityAttributedCalls(t *testing.T) {
+	s, ctx := roleFleet(t)
+	putVisibility(t, s, `{"tool_visibility":{"role_presets":{"ordinary":{"preset":"verifier"}}}}`, http.StatusOK)
+	params, _ := json.Marshal(map[string]string{"visibility_session_id": "ordinary-chat", "name": "persona_settings"})
+	out, handled, err := s.NodeRequest(ctx, "mac", "mcp.call", params)
+	if err != nil || !handled {
+		t.Fatalf("mcp.call handled=%t: %v", handled, err)
+	}
+	if r := out.(proto.ToolResult); !r.IsError || !strings.Contains(resultText(r), "persona_settings") {
+		t.Fatalf("visibility-attributed persona_settings = %+v", r)
+	}
+	if err := s.roleDenial(ctx, "mac", "ordinary-chat", "mail_save_attachment"); err == nil {
+		t.Fatal("a verifier fetched a mail attachment (personal_io)")
+	}
+	if err := s.roleDenial(ctx, "mac", "ordinary-chat", "kb_search"); err != nil {
+		t.Fatalf("a verifier's observe tool: %v", err)
 	}
 }

@@ -321,7 +321,7 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 	if res, refused := s.roleToolRefusal(ctx, machine, session, name, args); refused {
 		return res // role_policy.go: the caller's role preset, then the project rules
 	}
-	ctx = withRoleChecked(ctx, name) // Service.tool below must not decide, or ask the owner, again
+	ctx = withRoleChecked(ctx, machine, session, name) // Service.tool below must not decide, or ask the owner, again
 	if res, refused := s.inboxVisibilityToolRefusal(ctx, machine, session, origin, name, args); refused {
 		return res
 	}
@@ -543,6 +543,9 @@ func (s *Service) mailAttachment(ctx context.Context, machine string, req proto.
 	const saveAttachmentTool = "mail_save_attachment"
 	if err := s.toolVisibilityRefusal(ctx, machine, req.SessionID, saveAttachmentTool); err != nil {
 		return proto.MailAttachment{}, err
+	}
+	if err := s.roleDenial(ctx, machine, req.SessionID, saveAttachmentTool); err != nil {
+		return proto.MailAttachment{}, err // role_policy.go: the call itself was decided on its way in
 	}
 	if req.Assistant && !s.assistantCaller(ctx, machine, req.SessionID) {
 		return proto.MailAttachment{}, errors.New(i18n.T(s.lang(ctx), "assistant-privacy.assistant_denied"))

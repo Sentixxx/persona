@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -29,13 +30,13 @@ import (
 // does not decide, or ask the owner, a second time.
 type roleCheckedKey struct{}
 
-func withRoleChecked(ctx context.Context, tool string) context.Context {
-	return context.WithValue(ctx, roleCheckedKey{}, tool)
+func withRoleChecked(ctx context.Context, machine, session, tool string) context.Context {
+	return context.WithValue(ctx, roleCheckedKey{}, machine+"\x00"+session+"\x00"+tool)
 }
 
-func roleChecked(ctx context.Context, tool string) bool {
+func roleChecked(ctx context.Context, machine, session, tool string) bool {
 	checked, _ := ctx.Value(roleCheckedKey{}).(string)
-	return checked != "" && checked == tool
+	return checked != "" && checked == machine+"\x00"+session+"\x00"+tool
 }
 
 // roleAssignment is the stored assignment for one caller, and the project it is scoped to ("" for global).
@@ -103,6 +104,16 @@ func normalizeRolePresets(policy *assistantwire.ToolVisibilityPolicies) error {
 		if err := rolecapadapt.Delegate(ceiling, child); err != nil {
 			return fmt.Errorf("role preset for project %s exceeds the main chat's: %w", id, err)
 		}
+		if leader, ok := policy.RolePresets[assistantwire.ToolRoleLeader]; ok {
+			// A project's override narrows the leader assignment; it never widens it.
+			parent, err := rolecapadapt.RestorePolicy(roleAssignmentRecord(leader, id))
+			if err != nil {
+				return fmt.Errorf("role preset for leader: %w", err)
+			}
+			if err := rolecapadapt.Delegate(parent, child); err != nil {
+				return fmt.Errorf("role preset for project %s exceeds the leader's: %w", id, err)
+			}
+		}
 	}
 	return nil
 }
@@ -131,12 +142,16 @@ func (s *Service) rolePolicyOf(ctx context.Context, machine, session string) (ca
 		return callerRolePolicy{}, i18n.Err("assistant-role_policy.unresolved")
 	}
 	assignment, assigned := policy.RolePresets[role]
-	project := ""
+	project, override := "", false
 	if role == assistantwire.ToolRoleLeader && s.projects() != nil {
-		if id, leads := s.projects().LeaderProjectID(ctx, machine, session); leads && id != "" {
+		if id, leads := s.projects().LeaderProjectID(ctx, machine, session); leads {
+			if id == "" && (assigned || len(policy.ProjectRolePresets) > 0) {
+				// It manages a project node no stored project anchors: neither its scope nor an override can be told.
+				return callerRolePolicy{}, i18n.Err("assistant-role_policy.unresolved")
+			}
 			project = id
-			if override, ok := policy.ProjectRolePresets[id]; ok {
-				assignment, assigned = override, true
+			if a, ok := policy.ProjectRolePresets[id]; ok {
+				assignment, assigned, override = a, true, true
 			}
 		}
 	}
@@ -146,6 +161,13 @@ func (s *Service) rolePolicyOf(ctx context.Context, machine, session string) (ca
 	resolved, err := rolecapadapt.RestorePolicy(roleAssignmentRecord(assignment, project))
 	if err != nil {
 		return callerRolePolicy{}, i18n.Err("assistant-role_policy.unresolved")
+	}
+	if leader, ok := policy.RolePresets[assistantwire.ToolRoleLeader]; override && ok {
+		base, err := rolecapadapt.RestorePolicy(roleAssignmentRecord(leader, project))
+		if err != nil {
+			return callerRolePolicy{}, i18n.Err("assistant-role_policy.unresolved")
+		}
+		resolved = resolved.Meet(base) // a project's override never widens the leader assignment
 	}
 	if role != assistantwire.ToolRoleMain {
 		ceiling, err := roleCeiling(policy)
@@ -157,16 +179,42 @@ func (s *Service) rolePolicyOf(ctx context.Context, machine, session string) (ca
 	return callerRolePolicy{policy: resolved, preset: assignment.Preset, configured: true}, nil
 }
 
-// roleTargetProject is the project a call names in its arguments (project_id), "" when it names none: the call then
-// acts in the caller's own scope.
-func roleTargetProject(args json.RawMessage) string {
+// roleTargetProjects are the projects a call names in its arguments: project_id, project or parent_id, and id for the
+// project tools that take the project's own id. None: the call acts in the caller's own scope.
+func roleTargetProjects(tool string, args json.RawMessage) []string {
 	var target struct {
-		ProjectID string `json:"project_id"`
+		ProjectID any `json:"project_id"`
+		Project   any `json:"project"`
+		ParentID  any `json:"parent_id"`
+		ID        any `json:"id"`
 	}
 	if len(args) == 0 || json.Unmarshal(args, &target) != nil {
-		return ""
+		return nil
 	}
-	return strings.TrimSpace(target.ProjectID)
+	named := []any{target.ProjectID, target.Project, target.ParentID}
+	if tool == projectUpdateTool {
+		named = append(named, target.ID)
+	}
+	var out []string
+	for _, v := range named {
+		if id, ok := v.(string); ok && strings.TrimSpace(id) != "" && !slices.Contains(out, strings.TrimSpace(id)) {
+			out = append(out, strings.TrimSpace(id))
+		}
+	}
+	return out
+}
+
+// roleDecision is the strictest effect the caller's policy gives tool over every project the call names (its own
+// scope when it names none), and the project that set it.
+func roleDecision(caller callerRolePolicy, tool string, args json.RawMessage) (effect, project string) {
+	effect = rolecapadapt.ToolEffect(caller.policy, tool, "").Effect
+	rank := map[string]int{"deny": 0, "ask_owner": 1, "allow": 2}
+	for _, target := range roleTargetProjects(tool, args) {
+		if e := rolecapadapt.ToolEffect(caller.policy, tool, target).Effect; rank[e] < rank[effect] {
+			effect, project = e, target
+		}
+	}
+	return effect, project
 }
 
 // roleToolDomain is the word of the capability domain a tool belongs to, for messages.
@@ -183,39 +231,73 @@ func roleToolDomain(name string) string {
 // (projectToolRefusal) apply after it either way. The refusal tells the model which domain and role refused the call
 // and what it can do instead, so it can correct itself once instead of retrying.
 func (s *Service) roleToolRefusal(ctx context.Context, machine, session, name string, args json.RawMessage) (proto.ToolResult, bool) {
-	lang := s.lang(ctx)
-	if !roleChecked(ctx, name) {
-		caller, err := s.rolePolicyOf(ctx, machine, session)
-		if err != nil {
-			return proto.TextResult(i18n.Localize(err, lang), true), true
-		}
-		if caller.configured {
-			project := roleTargetProject(args)
-			effect := rolecapadapt.ToolEffect(caller.policy, name, project).Effect
-			domain := roleToolDomain(name)
-			switch effect {
-			case "allow":
-			case "ask_owner":
-				allowed, err := s.confirmRoleAction(ctx, machine, session, name, domain, caller.preset, args)
-				if err != nil {
-					return proto.TextResult(i18n.Localize(i18n.Err("assistant-role_policy.ask_failed", i18n.Args{"tool": name}), lang), true), true
-				}
-				if !allowed {
-					return proto.TextResult(i18n.Localize(i18n.Err("assistant-role_policy.ask_declined", i18n.Args{"tool": name}), lang), true), true
-				}
-			default:
-				key := "assistant-role_policy.refused"
-				if project != "" && rolecapadapt.ToolEffect(caller.policy, name, "").Effect != "deny" {
-					key = "assistant-role_policy.refused_scope"
-				}
-				return proto.TextResult(i18n.Localize(i18n.Err(key, i18n.Args{"tool": name, "domain": domain, "preset": caller.preset, "project": project}), lang), true), true
-			}
+	if !roleChecked(ctx, machine, session, name) {
+		if res, refused := s.rolePresetRefusal(ctx, machine, session, name, args); refused {
+			return res, true
 		}
 	}
 	if err := s.projectToolRefusal(ctx, machine, session, name); err != nil {
-		return proto.TextResult(i18n.Localize(err, lang), true), true
+		return proto.TextResult(i18n.Localize(err, s.lang(ctx)), true), true
 	}
 	return proto.ToolResult{}, false
+}
+
+// rolePresetRefusal is the preset part of roleToolRefusal alone, for a path that has a conversation's identity but
+// never ran the project rules for it (an Agent's call the node attributes to a conversation only for visibility).
+// An approval is decided again once the owner answers: a policy saved while the card waited still holds.
+func (s *Service) rolePresetRefusal(ctx context.Context, machine, session, name string, args json.RawMessage) (proto.ToolResult, bool) {
+	lang := s.lang(ctx)
+	refusal := func(err error) (proto.ToolResult, bool) {
+		return proto.TextResult(i18n.Localize(err, lang), true), true
+	}
+	caller, err := s.rolePolicyOf(ctx, machine, session)
+	if err != nil {
+		return refusal(err)
+	}
+	if !caller.configured {
+		return proto.ToolResult{}, false
+	}
+	effect, project := roleDecision(caller, name, args)
+	domain := roleToolDomain(name)
+	if effect == "ask_owner" {
+		allowed, err := s.confirmRoleAction(ctx, machine, session, name, domain, caller.preset, args)
+		if err != nil {
+			return refusal(i18n.Err("assistant-role_policy.ask_failed", i18n.Args{"tool": name}))
+		}
+		if !allowed {
+			return refusal(i18n.Err("assistant-role_policy.ask_declined", i18n.Args{"tool": name}))
+		}
+		if caller, err = s.rolePolicyOf(ctx, machine, session); err != nil {
+			return refusal(err)
+		}
+		if !caller.configured {
+			return proto.ToolResult{}, false
+		}
+		if effect, project = roleDecision(caller, name, args); effect != "deny" {
+			return proto.ToolResult{}, false // still allowed, or still the owner's call, which they just made
+		}
+	}
+	if effect != "deny" {
+		return proto.ToolResult{}, false
+	}
+	key := "assistant-role_policy.refused"
+	if project != "" {
+		key = "assistant-role_policy.refused_scope"
+	}
+	return refusal(i18n.Err(key, i18n.Args{"tool": name, "domain": domain, "preset": caller.preset, "project": project}))
+}
+
+// roleDenial is the refusal when the caller's preset denies tool outright, nil otherwise: for a path that carries out
+// a call already decided (and, for ask_owner, approved) on its way in, which must not ask again.
+func (s *Service) roleDenial(ctx context.Context, machine, session, name string) error {
+	caller, err := s.rolePolicyOf(ctx, machine, session)
+	if err != nil {
+		return errors.New(i18n.Localize(err, s.lang(ctx)))
+	}
+	if !caller.configured || rolecapadapt.ToolEffect(caller.policy, name, "").Effect != "deny" {
+		return nil
+	}
+	return errors.New(i18n.T(s.lang(ctx), "assistant-role_policy.refused", i18n.Args{"tool": name, "domain": roleToolDomain(name), "preset": caller.preset}))
 }
 
 // roleVisibleTools drops the tools the caller's preset denies in its own scope from a discovered list. ask_owner tools
@@ -262,6 +344,16 @@ func (s *Service) confirmRoleAction(ctx context.Context, machine, session, tool,
 func (s *Service) putWorkspaceExec(ctx context.Context, machine, session string, p map[string]any) {
 	delete(p, "workspace_exec")
 	if session == "" {
+		// A new conversation: an ordinary one until the manager makes it something else.
+		if policy, ok := s.toolVisibilityPolicies(ctx); ok && policy != nil {
+			if a, assigned := policy.RolePresets[assistantwire.ToolRoleOrdinary]; assigned {
+				if resolved, err := rolecapadapt.RestorePolicy(roleAssignmentRecord(a, "")); err == nil {
+					if ceiling, err := roleCeiling(policy); err == nil {
+						p["workspace_exec"] = rolecapadapt.ExecWord(resolved.Meet(ceiling)).Exec
+					}
+				}
+			}
+		}
 		return
 	}
 	if caller, err := s.rolePolicyOf(ctx, machine, session); err == nil && caller.configured {

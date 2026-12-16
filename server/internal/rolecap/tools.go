@@ -44,7 +44,7 @@ func classifyTool(tool Tool) opt.Option[Domain] {
 	case "external_sources_write", "launcher_import", "project_create", "project_update", "repository_add",
 		"skill_import", "subscription_dry_run", "subscription_run", "subscription_save":
 		return opt.Some(DomainProjectAdmin())
-	case "a2a_cancel", "a2a_send", "agent_archive", "agent_autoname", "agent_autoname_receipt", "agent_communication",
+	case "a2a_cancel", "a2a_send", "agent_archive", "agent_autoname", "agent_autoname_receipt",
 		"agent_interrupt", "agent_modes", "agent_send", "agent_start", "agent_supervise", "agent_switch",
 		"agent_transfer", "agent_unarchive", "agents_switch", "ask_escalate", "conversation_new", "conversation_send",
 		"conversations_switch", "delegate_task", "dispatch_start", "interaction_answer", "leader_task_plan",
@@ -58,7 +58,7 @@ func classifyTool(tool Tool) opt.Option[Domain] {
 		"kb_update", "lark_image", "list_followups", "list_places", "model_probe", "model_profiles_list",
 		"orca_bot_list", "orca_bot_read", "persona_settings", "save_place":
 		return opt.Some(DomainPersonalIO())
-	case "bot_group_reply", "browser_fetch_download", "browser_run", "cloud_host_action", "computer_run", "file_transfer",
+	case "agent_communication", "bot_group_reply", "browser_fetch_download", "browser_run", "cloud_host_action", "computer_run", "file_transfer",
 		"github_comment", "github_review", "inbox_draft", "inbox_post", "inbox_suggest", "iphone_do", "machine_redeploy",
 		"mail_send", "message_send", "orca_bot_send", "owner_action_prepare", "secret_run", "todo_workspace", "urgent_call":
 		return opt.Some(DomainOutward())

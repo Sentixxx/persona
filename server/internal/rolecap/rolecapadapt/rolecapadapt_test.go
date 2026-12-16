@@ -48,6 +48,7 @@ func TestDomainWords(t *testing.T) {
 		{"iphone_status", "personal_io", true},
 		{"kb_update", "personal_io", true},
 		{"message_send", "outward", true},
+		{"agent_communication", "outward", true}, // its send action speaks outward
 		{"mail_send", "outward", true},
 		{"iphone_do", "outward", true},
 		{"todo_workspace", "outward", true},

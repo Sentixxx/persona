@@ -62,3 +62,28 @@ func TestWorkspaceExecFingerprint(t *testing.T) {
 		t.Error("a clipped level must change the fingerprint, or the warm spare's full tool list is reused")
 	}
 }
+
+func TestClipWorkspaceExecNeverWidensARoundsTools(t *testing.T) {
+	got := clipWorkspaceExec([]string{"--tools", roundBuiltinTools, "--strict-mcp-config"}, workspaceExecReadonly)
+	if !slices.Equal(got, []string{"--tools", "Read,Skill,ToolSearch", "--strict-mcp-config"}) {
+		t.Fatalf("round under readonly = %q", got)
+	}
+}
+
+func TestWorkspaceExecNarrower(t *testing.T) {
+	for _, row := range []struct {
+		level, than string
+		want        bool
+	}{
+		{workspaceExecNone, "", true},
+		{workspaceExecReadonly, "", true},
+		{workspaceExecNone, workspaceExecReadonly, true},
+		{"", workspaceExecReadonly, false},
+		{"isolated_write", "", false},
+		{workspaceExecReadonly, workspaceExecReadonly, false},
+	} {
+		if got := workspaceExecNarrower(row.level, row.than); got != row.want {
+			t.Errorf("workspaceExecNarrower(%q, %q) = %t", row.level, row.than, got)
+		}
+	}
+}

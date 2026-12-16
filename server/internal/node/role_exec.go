@@ -1,5 +1,11 @@
 package node
 
+import (
+	"errors"
+	"slices"
+	"strings"
+)
+
 // A conversation's role preset (docs/assistant/role-presets.md) carries a local execution level the manager sends as
 // workspace_exec. The Persona tools are decided per call by the manager whatever the runtime; here the node only
 // narrows Claude Code's built-in tool allow-list (--tools) for a read-only or no-local-tools role. Nothing else of the
@@ -42,24 +48,53 @@ func (n *Node) workspaceExecOf(id string, options ...modelExecution) string {
 	return ""
 }
 
-// clipWorkspaceExec replaces the --tools allow-list of a Claude conversation's flags (claudeAssistantMCPAndToolsFor)
-// with level's; flags are unchanged without clipping.
-func clipWorkspaceExec(flags []string, level string) []string {
-	builtins := ""
+// errAssistantWorkspaceExecBusy refuses a send whose role now allows fewer local tools than the busy process it would
+// go into; the manager retries once the process is idle.
+var errAssistantWorkspaceExecBusy = errors.New("conversation role's local tools were narrowed while the previous assistant process is busy")
+
+// workspaceExecRank orders the clipping classes by how many built-ins they leave: none, readonly, unclipped.
+func workspaceExecRank(level string) int {
 	switch workspaceExecClass(level) {
 	case workspaceExecNone:
-		builtins = workspaceNoneBuiltinTools
+		return 0
 	case workspaceExecReadonly:
-		builtins = workspaceReadonlyBuiltinTools
+		return 1
+	default:
+		return 2
+	}
+}
+
+// workspaceExecNarrower says whether level leaves fewer built-ins than than.
+func workspaceExecNarrower(level, than string) bool {
+	return workspaceExecRank(level) < workspaceExecRank(than)
+}
+
+// clipWorkspaceExec narrows the --tools allow-list of a Claude conversation's flags (claudeAssistantMCPAndToolsFor) to
+// what level allows of it: a list that already lacks a tool (a supervision round's) never gains it. Flags are
+// unchanged without clipping.
+func clipWorkspaceExec(flags []string, level string) []string {
+	allowed := ""
+	switch workspaceExecClass(level) {
+	case workspaceExecNone:
+		allowed = workspaceNoneBuiltinTools
+	case workspaceExecReadonly:
+		allowed = workspaceReadonlyBuiltinTools
 	default:
 		return flags
 	}
+	keep := strings.Split(allowed, ",")
 	for i := 0; i+1 < len(flags); i++ {
 		if flags[i] == "--tools" {
+			var narrowed []string
+			for _, t := range strings.Split(flags[i+1], ",") {
+				if slices.Contains(keep, strings.TrimSpace(t)) {
+					narrowed = append(narrowed, strings.TrimSpace(t))
+				}
+			}
 			out := append([]string(nil), flags...)
-			out[i+1] = builtins
+			out[i+1] = strings.Join(narrowed, ",")
 			return out
 		}
 	}
-	return append(flags, "--tools", builtins)
+	return append(flags, "--tools", allowed)
 }
