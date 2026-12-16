@@ -507,7 +507,11 @@ func (h projectsHost) IssueTodos(ctx context.Context) ([]projects.IssueTodo, err
 			runs = append(runs, db.TodoAgentRow{MachineID: a.MachineID, SessionID: a.SessionID, Title: a.Title,
 				Cwd: a.Cwd, Agent: a.Agent, StartError: a.StartError, LinkedAt: a.LinkedAt, ReleasedAt: a.ReleasedAt, DismissedAt: a.DismissedAt})
 		}
-		out = append(out, projects.NewIssueTodo(row, t.EffectiveProjectID, section, t.Stage, t.PRURL, runs, criteria, t.ItemType))
+		issue := projects.NewIssueTodo(row, t.EffectiveProjectID, section, t.Stage, t.PRURL, runs, criteria, t.ItemType)
+		if t.WaitState != nil && t.DoneAt == nil {
+			issue = issue.WithProgress(t.WaitState.Reason) // the board's one-line progress
+		}
+		out = append(out, issue)
 	}
 	return out, nil
 }

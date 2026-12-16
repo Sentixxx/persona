@@ -306,15 +306,60 @@ func TestLeaderIssueCreateWithPersonaProjectAndRuntimeAlias(t *testing.T) {
 func TestProjectToolsApprovalMirrorClassification(t *testing.T) {
 	e := treeEnv(t)
 	ctx := t.Context()
-	if !approvalMirrorKnownReadTool(projectListTool) {
-		t.Fatal("project_list must be classified as a known read tool for approval mirror")
+	for _, readTool := range []string{projectListTool, projectStreamListTool} {
+		if !approvalMirrorKnownReadTool(readTool) {
+			t.Fatalf("%s must be classified as a known read tool for approval mirror", readTool)
+		}
 	}
-	for _, writeTool := range []string{projectCreateTool, projectUpdateTool} {
+	for _, writeTool := range []string{projectCreateTool, projectUpdateTool, projectStreamCreateTool, projectStreamUpdateTool} {
 		if approvalMirrorKnownReadTool(writeTool) {
 			t.Fatalf("%s must not be classified as read-only", writeTool)
 		}
 		if !e.s.approvalMirrorToolAllowed(ctx, proto.Interaction{ToolName: writeTool}) {
 			t.Fatalf("%s must be allowed in approval mirror write catalog", writeTool)
 		}
+	}
+}
+
+func TestProjectStreamToolsAndTodoStreamFiling(t *testing.T) {
+	e := treeEnv(t)
+	create := callProjectTool(t, e.s, "server", treeMain, projectCreateTool, map[string]any{"id": "quant_lab", "name": "Quant Lab"})
+	if create.IsError {
+		t.Fatalf("project_create: %s", create.Content[0].Text)
+	}
+	var proj assistantwire.ProjectRecord
+	if err := json.Unmarshal([]byte(create.Content[0].Text), &proj); err != nil {
+		t.Fatal(err)
+	}
+	leader := proj.MasterDirectionID.String()
+	res := callProjectTool(t, e.s, "server", leader, projectStreamCreateTool, map[string]any{"project_id": "quant_lab", "name": "Backtests"})
+	var stream assistantwire.ProjectStream
+	if res.IsError || json.Unmarshal([]byte(res.Content[0].Text), &stream) != nil || stream.ProjectID != "quant_lab" {
+		t.Fatalf("leader project_stream_create = %+v", res)
+	}
+	if res := callProjectTool(t, e.s, "server", treeMain, projectStreamListTool, map[string]any{"project_id": "Quant Lab"}); res.IsError || !strings.Contains(res.Content[0].Text, string(stream.ID)) {
+		t.Fatalf("main project_stream_list = %+v", res)
+	}
+	if res := callProjectTool(t, e.s, "server", "conv_side", projectStreamCreateTool, map[string]any{"project_id": "quant_lab", "name": "Sneaky"}); !res.IsError {
+		t.Fatalf("side chat created a stream: %+v", res)
+	}
+	if _, err := runJSON(t, e.s, leader, "todo_create", map[string]any{"title": "Daily bars", "project": "quant_lab", "project_stream_id": string(stream.ID)}); err != nil {
+		t.Fatalf("leader todo_create with stream: %v", err)
+	}
+	td := mustTodo(t, e.s, "Daily bars")
+	if _, err := runJSON(t, e.s, "conv_side", "todo_update", map[string]any{"id": td.ID, "project_stream_id": ""}); err == nil ||
+		!strings.Contains(err.Error(), "project_stream_id") {
+		t.Fatalf("side chat todo_update project_stream_id = %v", err)
+	}
+	board := callProjectTool(t, e.s, "server", leader, projectStreamListTool, map[string]any{"project_id": "quant_lab", "include_issues": true})
+	if board.IsError || !strings.Contains(board.Content[0].Text, `"stream_id":"`+string(stream.ID)+`"`) {
+		t.Fatalf("board after todo_create = %s", board.Content[0].Text)
+	}
+	if _, err := runJSON(t, e.s, treeMain, "todo_update", map[string]any{"id": td.ID, "project_stream_id": ""}); err != nil {
+		t.Fatalf("main clears the stream: %v", err)
+	}
+	board = callProjectTool(t, e.s, "server", leader, projectStreamListTool, map[string]any{"project_id": "quant_lab", "include_issues": true})
+	if strings.Contains(board.Content[0].Text, `"stream_id":"`+string(stream.ID)+`"`) {
+		t.Fatalf("board after clearing = %s", board.Content[0].Text)
 	}
 }

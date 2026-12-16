@@ -55,6 +55,10 @@ Record agreed work or reminders now; run work via task_plan. Open title/due dupl
     "direction_id": {
       "type": "string"
     },
+    "project_stream_id": {
+      "type": "string",
+      "description": "Optional project direction ID (project_stream_list); main assistant and project leaders only."
+    },
     "project": {
       "type": "string",
       "description": "Existing kb_list project slug/name; only when clear, no near-duplicates."

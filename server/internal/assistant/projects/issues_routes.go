@@ -177,6 +177,8 @@ func (c *Component) createIssue(w http.ResponseWriter, r *http.Request) {
 			c.host.Logf("project issue %s: dispatch: %v", row.ID, err)
 			dispatch = "dispatch_failed"
 		}
+	} else {
+		c.KickIntake() // an Issue nobody was assigned: its project's manager hears of it on the patrol's next turn
 	}
 	c.writeIssue(w, ctx, row.ID, "dispatch", dispatch)
 }

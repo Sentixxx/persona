@@ -19,12 +19,24 @@ const (
 	projectListTool   = "project_list"
 	projectCreateTool = "project_create"
 	projectUpdateTool = "project_update"
+
+	projectStreamListTool, projectStreamCreateTool, projectStreamUpdateTool = projects.StreamListTool, projects.StreamCreateTool, projects.StreamUpdateTool
 )
 
-var projectToolNames = []string{projectListTool, projectCreateTool, projectUpdateTool}
+var projectToolNames = append([]string{projectListTool, projectCreateTool, projectUpdateTool}, projects.StreamToolNames...)
 
 func isProjectTool(name string) bool {
-	return name == projectListTool || name == projectCreateTool || name == projectUpdateTool
+	return name == projectListTool || name == projectCreateTool || name == projectUpdateTool || projects.IsStreamTool(name)
+}
+
+// toolTodoStream applies a to-do tool's project_stream_id (directions are the main assistant's and leaders' to file).
+func (s *Service) toolTodoStream(ctx context.Context, machine, self, id string, raw json.RawMessage) error {
+	if raw != nil && !s.projectToolCaller(ctx, machine, self) {
+		return errors.New("only the main assistant and active project leaders can set project_stream_id")
+	} else if _, err := s.projects().SetTodoStreamArg(ctx, id, raw); err != nil {
+		return errors.New(i18n.Localize(err, s.lang(ctx)))
+	}
+	return nil
 }
 
 // projectToolCaller allows the main assistant and active internal project/direction leaders.
@@ -70,6 +82,14 @@ func (s *Service) toolProject(ctx context.Context, call ToolCall, raw json.RawMe
 		out, err = s.toolProjectCreate(ctx, call, raw)
 	case projectUpdateTool:
 		out, err = s.toolProjectUpdate(ctx, call, raw)
+	case projects.StreamCreateTool, projects.StreamUpdateTool:
+		if ok, outcome, cerr := s.confirmOutbound(ctx, call.MachineID, call.SessionID, call.Name, string(raw), call.Name, raw); cerr != nil || !ok {
+			out, err = todoNotAllowed(outcome, cerr)
+			break
+		}
+		fallthrough
+	case projects.StreamListTool:
+		out, err = s.projects().StreamTool(ctx, call.Name, raw)
 	default:
 		return proto.TextResult("unknown tool "+call.Name, true)
 	}

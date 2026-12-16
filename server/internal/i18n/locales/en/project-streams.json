@@ -1,0 +1,8 @@
+{
+  "invalid_input": "Check the direction details and try again.",
+  "not_found": "The direction or project could not be found.",
+  "conflict": "An active direction in this project already has this name.",
+  "limit": "This project already has the most directions it can keep. Archive one first.",
+  "archived": "This direction is archived. Choose an active direction.",
+  "other_project": "This Issue belongs to another project than the direction."
+}

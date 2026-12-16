@@ -76,6 +76,38 @@ project's history before clearing it. Registered legacy leaders keep their exist
 project ends its direction and preserves its history. Open supervision assignments go to the active parent project's
 leader, the General Master, or Main, in that order. New internal cards use that destination while the handoff saves.
 
+## Directions and Issue intake
+
+A project's **directions** (project streams, `projects/streams.go`) are second-level topic groups inside one project,
+such as "Sidebar experience" or "Permissions". The project's manager keeps them; each Issue (a to-do) may be filed
+under one through the nullable `todos.project_stream_id`. They are not leader conversations: a project's
+`master_direction_id` and a to-do's `direction_id` keep naming those. An active direction's name is unique in its
+project; archiving a direction keeps its Issues' filing, and the board shows them as unfiled until they are filed
+again. A project keeps at most 64 directions, archived ones included.
+
+Owner routes: `GET|POST /api/v1/projects/{id}/streams`, `PATCH /api/v1/projects/{id}/streams/{stream_id}`,
+`POST /api/v1/projects/{id}/streams/{stream_id}/archive` and `PUT /api/v1/projects/{id}/issues/{issue_id}/stream`
+(`{"stream_id": ""}` clears it). `GET /api/v1/projects/{id}/board` is the project → direction → Issue projection:
+each active direction and the unfiled group with its Issues, each Issue in one of four lanes (`intake`,
+`in_progress`, `needs_user`, `done`; a question that can wait counts as `needs_user`), a one-line summary (the
+work's wait reason, then the owner's latest comment, then its stage, then its description), and its active Agents
+(count and up to three labels; released, offline or finished runs are only counted as dormant). `done_limit`
+(default 20) bounds the done Issues kept per group; the counts include all of them. The main assistant and active
+project leaders manage directions with `project_stream_list`, `project_stream_create`, `project_stream_update`, and
+file Issues with the `project_stream_id` argument of `todo_create` and `todo_update`.
+
+The **intake patrol** (`projects/intake.go`) lets the owner only file Issues. Every few minutes (default 5) it tells
+each live project's manager about the project's unclaimed Issues: open, in the to-do section (not someday, not a
+question that can wait), with no active Agent and no hand-off sent or pending. The message lists up to 8 of them,
+oldest first, with the project's active directions, and asks the manager only to assess and delegate: file each
+Issue under a direction (creating one when none fits), judge its difficulty, pick a pool or model, machine and
+directory, and hand it to an independent Agent with `task_plan`, leaving merges, deploys and outward actions to the
+owner. The ledger `project_intake_wakes` keeps one Issue quiet for the cooldown (default 120 minutes) whatever
+happens to it meanwhile, so a manager that edits an Issue it cannot take yet does not wake itself again; a failed
+delivery is retried after a quarter of the cooldown. A new Issue created without an assignee runs the patrol at
+once; a mesh member leaves it to the center. `GET|PUT /api/v1/projects/intake-settings` reads and changes
+`disabled`, `interval_minutes`, `cooldown_minutes` and `max_issues_per_wake`.
+
 ## Filing and Unsorted
 
 Filing a session moves its subtree below the Project. The manager registers live and historical sessions in the tree.

@@ -378,6 +378,8 @@ type Component struct {
 	lifecycle sync.Mutex
 	rolesSync sync.Mutex
 	issues    issueBook
+	streams   streamBook
+	intake    intakeBook
 	// displayProjects reuses the session tree display's project memberships (display_cache.go).
 	displayProjects displayProjectsCache
 }
@@ -432,6 +434,7 @@ func (m Module) Register(k seam.Kernel) {
 	}
 	m.comp.registerProjectRoutes(k)
 	m.comp.registerIssueRoutes(k)
+	m.comp.registerStreamRoutes(k)
 	m.comp.registerSessionRoutingRoutes(k)
 	k.GraphConstraint(projectOwnerLockConstraint{comp: m.comp})
 	k.NodeDecorator(projectNodeDecorator{comp: m.comp})

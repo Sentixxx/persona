@@ -1,4 +1,4 @@
-Set supplied fields now; no prompt. "" clears notes/due/remind/project/part_of/audience/direction_id; [] clears after. Use todo_complete/todo_reopen. outward_reply records only: HTTPS source topic, sent permalink, exact text, RFC3339 time. Retry recording only. promise overrides detection; due_at defaults 24h.{{template "shared/mcp_language" .}}
+Set supplied fields now; no prompt. "" clears notes/due/remind/project/part_of/audience/direction_id/project_stream_id; [] clears after. Use todo_complete/todo_reopen. outward_reply records only: HTTPS source topic, sent permalink, exact text, RFC3339 time. Retry recording only. promise overrides detection; due_at defaults 24h.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -14,6 +14,7 @@ Set supplied fields now; no prompt. "" clears notes/due/remind/project/part_of/a
     "project": {"type": "string", "description": "Existing KB slug/name; no dupes."},
     "audience": {"type": "string", "description": "human/autonomous."},
     "direction_id": {"type": "string"},
+    "project_stream_id": {"type": "string", "description": "Project direction ID (project_stream_list); main assistant and project leaders only."},
     "part_of": {"type": "string", "description": "Request ID; change clears after."},
     "after": {"type": "array", "items": {"type": "string"}, "description": "Sibling IDs."},
     "outward_reply": {

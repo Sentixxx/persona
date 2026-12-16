@@ -360,8 +360,9 @@ func (s *Service) toolTodoGet(ctx context.Context, machine, self string, args js
 
 // ---- writing ----
 
-func (s *Service) toolTodoCreate(ctx context.Context, machine, self string, args json.RawMessage) (string, error) {
+func (s *Service) toolTodoCreate(ctx context.Context, machine, self string, args json.RawMessage) (said string, err error) {
 	var a struct {
+		StreamID           json.RawMessage `json:"project_stream_id"`
 		Title              string          `json:"title"`
 		Notes              string          `json:"notes"`
 		Due                string          `json:"due"`
@@ -504,10 +505,18 @@ func (s *Service) toolTodoCreate(ctx context.Context, machine, self string, args
 			row.Origin, row.Quiet = self, s.quietTask(ctx, self)
 		}
 	}
+	if a.StreamID != nil && !s.projectToolCaller(ctx, machine, self) {
+		return "", s.toolTodoStream(ctx, machine, self, "", a.StreamID)
+	}
 	t, duplicate, err := s.insertToolTodo(ctx, row, plan, bindings, blockers)
 	if err != nil {
 		return "", fmt.Errorf("the to-do could not be saved, nothing changed: %w", err)
 	}
+	defer func() {
+		if serr := s.toolTodoStream(ctx, machine, self, t.ID, a.StreamID); err == nil && serr != nil {
+			said += " (its project direction was not set: " + serr.Error() + ")"
+		}
+	}()
 	switch {
 	case duplicate:
 		return "Already there, not created again: " + saved(t, ""), nil
@@ -539,6 +548,7 @@ func (s *Service) toolTodoUpdate(ctx context.Context, machine, self string, args
 		Project      json.RawMessage    `json:"project"`
 		Audience     json.RawMessage    `json:"audience"`
 		DirectionID  json.RawMessage    `json:"direction_id"`
+		StreamID     json.RawMessage    `json:"project_stream_id"`
 		ItemType     json.RawMessage    `json:"item_type"`
 		PartOf       json.RawMessage    `json:"part_of"`
 		After        json.RawMessage    `json:"after"`
@@ -631,11 +641,14 @@ func (s *Service) toolTodoUpdate(ctx context.Context, machine, self string, args
 	}
 	e.PartOf, e.After = links.PartOf, links.After
 	changed = changed || !pieces.empty()
-	if !changed && a.OutwardReply == nil {
-		return "", errors.New("nothing to change: give title, notes, due, remind, priority, project, audience, direction_id, part_of, after or outward_reply")
+	if !changed && a.OutwardReply == nil && a.StreamID == nil {
+		return "", errors.New("nothing to change: give title, notes, due, remind, priority, project, audience, direction_id, project_stream_id, part_of, after or outward_reply")
 	}
 	if ok, outcome, err := s.confirmOutbound(ctx, machine, self, "todo_update", "", t.Title, args); err != nil || !ok {
 		return todoNotAllowed(outcome, err)
+	}
+	if err := s.toolTodoStream(ctx, machine, self, t.ID, a.StreamID); err != nil {
+		return "", err
 	}
 	out := t
 	if changed {

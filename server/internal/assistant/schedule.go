@@ -2033,12 +2033,14 @@ func (s *Service) Run(ctx context.Context) {
 	go s.acceptLoop(ctx)                   // "Please verify" cards that did not go out, and reminders each morning (acceptance.go)
 	go s.admissionQueueLoop(ctx)           // plan tasks the admission gate parked: timed retries until they start or time out (task_queue.go)
 	go s.placementFallbackLoop(ctx)        // plan tasks waiting for automatic machine placement (placement_queue.go)
+	// The project managers' Issue intake (projects/intake.go); a mesh member leaves it to the center.
+	go s.projects().RunIntakePatrol(ctx, func() bool { return s.hello(ctx).Assistant.Standby })
 	// The leaders' tasks that got stuck (leader_reports.go).
 	go s.leaderReportsLoop(ctx)
-	go s.healthLoop(ctx)         // each machine's launchers (launcher_health.go)
-	go s.instructionsLoop(ctx)   // the CLAUDE.md on the assistant's machine (start.go)
-	go s.searchLoop(ctx)         // the chat search index (search_index.go)
-	go s.historyLoop(ctx)        // durable assistant history, on by default
+	go s.healthLoop(ctx)       // each machine's launchers (launcher_health.go)
+	go s.instructionsLoop(ctx) // the CLAUDE.md on the assistant's machine (start.go)
+	go s.searchLoop(ctx)       // the chat search index (search_index.go)
+	go s.historyLoop(ctx)      // durable assistant history, on by default
 	go s.machineHandoffsLoop(ctx)
 	go s.undeliveredLoop(ctx) // the owner's messages that could not go in (undelivered.go)
 	go s.captureLoop(ctx)     // sorting and filing quick captures (capture_sort.go)

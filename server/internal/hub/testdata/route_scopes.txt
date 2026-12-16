@@ -486,10 +486,13 @@ machines.read        GET /api/v1/machines/{mid}/stat
 -                    GET /api/v1/project-rules/conflicts
 -                    GET /api/v1/projects
 -                    GET /api/v1/projects/assignments
+-                    GET /api/v1/projects/intake-settings
 -                    GET /api/v1/projects/unsorted
 -                    GET /api/v1/projects/workspaces/list
 -                    GET /api/v1/projects/{id}
+-                    GET /api/v1/projects/{id}/board
 -                    GET /api/v1/projects/{id}/members
+-                    GET /api/v1/projects/{id}/streams
 -                    GET /api/v1/projects/{id}/workspace
 notify               GET /api/v1/push/grading
 push.grading         GET /api/v1/push/grading/layer
@@ -606,6 +609,7 @@ inbox.write          PATCH /api/v1/inbox/policies/{id}
 -                    PATCH /api/v1/managers/{id}
 -                    PATCH /api/v1/model-config/purposes/{id}
 -                    PATCH /api/v1/projects/{id}/issues/{issue_id}
+-                    PATCH /api/v1/projects/{id}/streams/{stream_id}
 todos.write          PATCH /api/v1/tasks/{id}
 -                    PATCH /api/v1/tasks/{id}/decisions/{did}
 todos.write          PATCH /api/v1/todos/{id}
@@ -924,6 +928,8 @@ notify               POST /api/v1/notify
 -                    POST /api/v1/projects/{id}/messages
 -                    POST /api/v1/projects/{id}/sessions/{mid}/{sid}/move
 -                    POST /api/v1/projects/{id}/sessions/{mid}/{sid}/promote
+-                    POST /api/v1/projects/{id}/streams
+-                    POST /api/v1/projects/{id}/streams/{stream_id}/archive
 push.grading         POST /api/v1/push/grading/preview
 -                    POST /api/v1/push/web/{device}/test
 -                    POST /api/v1/recordings/{id}/ask
@@ -1164,7 +1170,9 @@ kb.write             PUT /api/v1/kb/{kind}/{id}
 -                    PUT /api/v1/project-rules/order
 -                    PUT /api/v1/project-rules/{id}
 -                    PUT /api/v1/projects/assignments
+-                    PUT /api/v1/projects/intake-settings
 -                    PUT /api/v1/projects/{id}
+-                    PUT /api/v1/projects/{id}/issues/{issue_id}/stream
 -                    PUT /api/v1/push/grading
 push.grading         PUT /api/v1/push/grading/layer
 -                    PUT /api/v1/push/ln-mode

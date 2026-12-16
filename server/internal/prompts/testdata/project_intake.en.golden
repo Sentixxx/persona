@@ -1,0 +1,15 @@
+[Project Persona core (persona-core) · Issues to take on]
+These Issues are open, have no Agent working on them and are not waiting for the owner:
+- todo-1: Sidebar collapses on resize
+  Seen on narrow windows.
+- todo-2: Per-project permissions
+3 more unclaimed Issues will follow in a later message.
+
+The project's directions:
+- ps-1: Sidebar (Navigation and layout)
+
+Only assess and delegate; do not write code or change files yourself:
+1. File: put each Issue under an existing direction with todo_update's project_stream_id; if none fits, create one first with project_stream_create.
+2. Assess: judge the difficulty and scope from the description, then choose a suitable execution pool or model, the target machine and the directory.
+3. Delegate: hand the work to an independent Agent with task_plan and arrange an independent review.
+Leave the owner's decisions (merging into core, production deploys, anything published or sent outside) to the owner; do not make them yourself. When an Issue lacks the information to delegate it, say what is missing in its notes with todo_update.

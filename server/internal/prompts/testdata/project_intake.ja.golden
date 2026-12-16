@@ -1,0 +1,15 @@
+[プロジェクト Persona core（persona-core）· 未着手の Issue]
+次の Issue は開いていますが、まだ担当の Agent がなく、オーナーの判断待ちでもありません：
+- todo-1：Sidebar collapses on resize
+  Seen on narrow windows.
+- todo-2：Per-project permissions
+ほかに未着手の Issue が 3 件あり、あとで知らせます。
+
+このプロジェクトの方向：
+- ps-1：Sidebar（Navigation and layout）
+
+あなたは評価と委任だけを行い、自分でコードを書いたりファイルを変更したりしないでください：
+1. 分類：todo_update の project_stream_id で各 Issue を既存の方向に入れます。合う方向がなければ、先に project_stream_create で作成します。
+2. 評価：説明から難しさと範囲を判断し、適切な実行プールまたはモデル、対象のマシンとディレクトリを選びます。
+3. 委任：task_plan で独立した Agent に実行を任せ、独立したレビューも手配します。
+core へのマージ、本番デプロイ、外部への公開や送信など、オーナーが決めることはオーナーに残し、代わりに決めないでください。情報が足りず委任できないときは、todo_update でメモに何が足りないかを書いてください。
