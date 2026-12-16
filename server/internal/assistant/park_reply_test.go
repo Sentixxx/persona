@@ -5,8 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/taskwatch"
+	"github.com/nwverse/persona/server/internal/assistant/taskwatch/taskwatchtest"
+	"github.com/nwverse/persona/server/internal/db"
 )
 
 const personReplyContactURL = "https://applink.feishu.cn/client/thread/open?open_chat_id=oc_example&open_thread_id=omt_example&thread_position=1"
@@ -411,5 +418,201 @@ func TestPersonReplyUnavailableSourceRetriesWithoutWaking(t *testing.T) {
 	if todoNow(s, todo.ID).Supervision.State != reviewPending || !pendingReviewSignal(s, todo.ID) ||
 		len(f.appParams(AppConnectors, "connectors.lark_reply")) != 2 {
 		t.Fatal("a source failure was not retried on the same saved wait")
+	}
+}
+
+// ---- task watches (park_reply.go, package taskwatch) ----
+
+type watchMemStore struct {
+	planUpdateStore
+	*taskwatchtest.MemStore
+}
+
+func taskWatchStores() map[string]func(*testing.T) Store {
+	return map[string]func(*testing.T) Store{
+		"memory": func(*testing.T) Store {
+			return watchMemStore{planUpdateStore{&planMemStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}}, taskwatchtest.NewMemStore()}
+		},
+		"postgres": func(t *testing.T) Store { return todoTestDB(t) },
+	}
+}
+
+// topicSource answers connectors.lark_topic like the bounded reader: it echoes the watch with the reading identity.
+type topicSource struct {
+	mu       sync.Mutex
+	messages []map[string]any
+}
+
+func (ts *topicSource) post(id, sender string, at time.Time) {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	m := at.UTC().Truncate(time.Minute)
+	ts.messages = append(ts.messages, map[string]any{"id": id, "sender_id": sender, "sender_type": "user", "id_type": "open_id",
+		"chat_id": "oc_watch", "thread_id": "omt_watch", "at": m.Format(time.RFC3339), "before": m.Add(time.Minute).Format(time.RFC3339)})
+}
+
+func (ts *topicSource) answer(raw json.RawMessage) (any, error) {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	var w map[string]any
+	if err := json.Unmarshal(raw, &w); err != nil {
+		return nil, err
+	}
+	if w["chat_id"] != "oc_watch" || w["thread_id"] != "omt_watch" {
+		return nil, errors.New("asked for another topic")
+	}
+	w["identity"] = map[string]any{"brand": "feishu", "app_id": "cli_example", "account_open_id": "ou_owner"}
+	return map[string]any{"watch": w, "messages": append([]map[string]any{}, ts.messages...), "checked_at": time.Now().UTC().Format(time.RFC3339Nano)}, nil
+}
+
+func taskWatchTool(t *testing.T, s *Service, args map[string]any) string {
+	t.Helper()
+	raw, _ := json.Marshal(args)
+	out, err := s.runTool(context.Background(), "server", "conv1", taskwatch.ToolName, raw)
+	if err != nil {
+		t.Fatalf("task_watch %v: %v", args, err)
+	}
+	return out
+}
+
+func watchParkArgs(evidence map[string]any) map[string]any {
+	e := map[string]any{"kind": "external_event", "next_actor": "external", "target": "the review topic", "wake": "a new reply in the topic"}
+	for k, v := range evidence {
+		e[k] = v
+	}
+	return map[string]any{"verdict": "parked", "reason": "Waiting for replies in the review topic", "waiting_on": "external_event", "until": "3d", "evidence": e}
+}
+
+// A thread watch the park names wakes exactly that park once, with the change summary, and never reaches the Agent;
+// the same topic bound to an unparked task goes to its supervisor as a task_watch signal.
+func TestTaskWatchWakesItsParkAndRoutesOnlyToItsTask(t *testing.T) {
+	old := taskWatchEvery
+	taskWatchEvery = time.Nanosecond
+	t.Cleanup(func() { taskWatchEvery = old })
+	for name, open := range taskWatchStores() {
+		t.Run(name, func(t *testing.T) {
+			s, f, todo := newSupervisedServiceOn(t, open(t))
+			holdDigest(s)
+			src := &topicSource{}
+			f.answerApp(AppConnectors, "connectors.lark_topic", src.answer)
+			out := taskWatchTool(t, s, map[string]any{"action": "bind", "todo_id": todo.ID, "kind": "lark_thread",
+				"target": map[string]any{"chat_id": "oc_watch", "thread_id": "omt_watch", "root_message_id": "om_root"}})
+			if !strings.Contains(out, "Bound watch") {
+				t.Fatalf("bind: %s", out)
+			}
+			list, err := s.taskWatches().List(context.Background(), todo.ID)
+			if err != nil || len(list) != 1 {
+				t.Fatalf("list %v %v", list, err)
+			}
+			if _, err := reviewErr(s, todo.ID, watchParkArgs(map[string]any{"watch_id": "tw_missing"})); err == nil || !strings.Contains(err.Error(), "not an active watch") {
+				t.Fatalf("unknown watch admitted: %v", err)
+			}
+			if _, err := reviewErr(s, todo.ID, watchParkArgs(map[string]any{"watch_id": string(list[0].ID)})); err != nil {
+				t.Fatalf("park: %v", err)
+			}
+			if got := todoNow(s, todo.ID).Supervision; got.State != reviewParked || got.parking().Evidence.WatchID != string(list[0].ID) {
+				t.Fatalf("not parked on the watch: %+v", got)
+			}
+			s.sweepTaskWatchesBounded(time.Now()) // baseline
+			if got := todoNow(s, todo.ID).Supervision.State; got != reviewParked {
+				t.Fatalf("baseline woke the park: %s", got)
+			}
+			src.post("om_reply", "ou_peer", time.Now().Add(time.Minute))
+			s.sweepTaskWatchesBounded(time.Now())
+			got := todoNow(s, todo.ID).Supervision
+			if got.State != reviewPending || len(got.Reviews) == 0 {
+				t.Fatalf("watch did not wake the park: %+v", got)
+			}
+			wake := got.Reviews[len(got.Reviews)-1].WatchWake
+			if wake == nil || !strings.Contains(wake.Summary, "1 new reply") || !strings.HasSuffix(wake.Key, "/om_reply") {
+				t.Fatalf("wake receipt %+v", wake)
+			}
+			if kinds := pendingKinds(s, todo.ID); !reflect.DeepEqual(kinds, []string{"review"}) {
+				t.Fatalf("signals %v", kinds)
+			}
+			if sends := sentToAgent(f); len(sends) != 0 {
+				t.Fatalf("a watch event reached the Agent: %v", sends)
+			}
+			s.sweepTaskWatchesBounded(time.Now())
+			s.sweepTaskWatchesBounded(time.Now())
+			if kinds := pendingKinds(s, todo.ID); !reflect.DeepEqual(kinds, []string{"review"}) {
+				t.Fatalf("duplicate wake: %v", kinds)
+			}
+			w, _ := s.taskWatches().Get(context.Background(), todo.ID, string(list[0].ID))
+			if w.Pending == nil || !w.Pending.Delivered || w.Fires != 1 {
+				t.Fatalf("watch record %+v", w)
+			}
+			// The task is no longer parked: the next reply reaches its supervisor as a task_watch signal.
+			src.post("om_second", "ou_peer", time.Now().Add(2*time.Minute))
+			s.sweepTaskWatchesBounded(time.Now())
+			kinds := pendingKinds(s, todo.ID)
+			if !slices.Contains(kinds, sigTaskWatch) {
+				t.Fatalf("supervisor not told: %v", kinds)
+			}
+			s.supervise.mu.Lock()
+			g := s.supervise.pending[(superviseSignal{Todo: todo.ID, Kind: sigTaskWatch}).id()]
+			s.supervise.mu.Unlock()
+			if !strings.HasSuffix(g.Key, "/om_second") || !strings.Contains(g.Detail, "om_second") {
+				t.Fatalf("signal %+v", g)
+			}
+			out = taskWatchTool(t, s, map[string]any{"action": "unbind", "todo_id": todo.ID, "watch_id": string(list[0].ID)})
+			if !strings.Contains(out, "Unbound") {
+				t.Fatalf("unbind: %s", out)
+			}
+		})
+	}
+}
+
+// An inline watch spec is bound at admission and replaced by its id; MR watches read the built-in GitLab host and
+// wake on the declared CI condition only. Evidence mixing a watch with another binding is refused.
+func TestTaskWatchInlineParkSpecAndAdmission(t *testing.T) {
+	old := taskWatchEvery
+	taskWatchEvery = time.Nanosecond
+	t.Cleanup(func() { taskWatchEvery = old })
+	s, _, todo := newSupervisedServiceOn(t, taskWatchStores()["memory"](t))
+	holdDigest(s)
+	const mr = "https://gitlab.com/group/project/-/merge_requests/7"
+	for _, bad := range []map[string]any{
+		{"watch_id": "tw_1", "watch": map[string]any{"kind": "mr_status", "target": map[string]any{"url": mr}}},
+		{"watch_id": "tw_1", "pr_event": "terminal", "url": "https://github.com/o/r/pull/1"},
+		{"watch": map[string]any{"kind": "mr_status", "target": map[string]any{"url": mr}, "condition": map[string]any{"on": []string{"reply"}}}},
+		{"watch": map[string]any{"kind": "carrier_pigeon", "target": map[string]any{}}},
+	} {
+		if _, err := reviewErr(s, todo.ID, watchParkArgs(bad)); err == nil {
+			t.Fatalf("admitted %v", bad)
+		}
+	}
+	args := watchParkArgs(map[string]any{"watch": map[string]any{"kind": "mr_status", "target": map[string]any{"url": mr},
+		"condition": map[string]any{"on": []string{"ci_failed", "merged"}}}})
+	delete(args["evidence"].(map[string]any), "target")
+	args["evidence"].(map[string]any)["target"] = "the merge request"
+	if _, err := reviewErr(s, todo.ID, args); err != nil {
+		t.Fatalf("park: %v", err)
+	}
+	p := todoNow(s, todo.ID).Supervision.parking()
+	if p == nil || p.Evidence.Watch != nil || !strings.HasPrefix(p.Evidence.WatchID, "tw_") {
+		t.Fatalf("inline spec not bound: %+v", p)
+	}
+	pipeline := "running"
+	s.gitlabReview = nil
+	snap := func() taskwatch.MRSnapshot {
+		return taskwatch.MRSnapshot{State: "open", CI: pipeline, Review: "pending", Approvals: 0}
+	}
+	eng := s.taskWatches().WithRegistry(taskwatch.NewRegistry(taskwatch.NewMRStatus(func(context.Context, string) (taskwatch.MRSnapshot, error) { return snap(), nil }, nil, nil)))
+	eng.Sweep(context.Background()) // baseline
+	pipeline = "success"
+	eng.Sweep(context.Background()) // not a declared condition
+	if got := todoNow(s, todo.ID).Supervision.State; got != reviewParked {
+		t.Fatalf("an undeclared change woke the park: %s", got)
+	}
+	pipeline = "failed"
+	eng.Sweep(context.Background())
+	got := todoNow(s, todo.ID).Supervision
+	if got.State != reviewPending {
+		t.Fatalf("ci failure did not wake: %s", got.State)
+	}
+	if w := got.Reviews[len(got.Reviews)-1].WatchWake; w == nil || len(w.Changes) != 1 || w.Changes[0].To != "failed" ||
+		!strings.Contains(w.Summary, "ci success → failed") {
+		t.Fatalf("wake %+v", w)
 	}
 }

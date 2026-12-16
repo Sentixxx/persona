@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/taskwatch"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -37,6 +38,10 @@ type ParkEvidence struct {
 	Ready         bool                          `json:"ready,omitempty"`
 	RecordedBy    string                        `json:"recorded_by,omitempty"`
 	Reply         *connectorwire.LarkReplyWatch `json:"reply,omitempty"`
+	// WatchID names an active task watch of this task the park waits on; Watch binds one at admission (and is
+	// replaced by its WatchID). Either replaces url on an external_event (docs/assistant/task-watches.md).
+	WatchID string          `json:"watch_id,omitempty"`
+	Watch   *taskwatch.Spec `json:"watch,omitempty"`
 }
 
 // ParkContact names an already sent request, not a draft, a proposed reminder or a send whose outcome is unknown.
@@ -66,6 +71,10 @@ func (e *ParkEvidence) clone() *ParkEvidence {
 		w := *e.Reply
 		out.Reply = &w
 	}
+	if e.Watch != nil {
+		w := *e.Watch
+		out.Watch = &w
+	}
 	return &out
 }
 
@@ -81,7 +90,7 @@ func readParkEvidence(input *ParkEvidence, waitingOn, until string, now time.Tim
 	e.NextActor = strings.TrimSpace(e.NextActor)
 	if e.Kind == parkExternalEvent && waitingOn == parkExternalEvent && e.InteractionID != "" && len(e.InteractionID) <= 200 &&
 		e.URL == "" && (e.NextActor == "" || e.NextActor == "owner") && e.PREvent == "" && e.Deploy == nil &&
-		e.Reply == nil && e.Contact == nil && !e.Ready {
+		e.Reply == nil && e.Contact == nil && !e.Ready && e.WatchID == "" && e.Watch == nil {
 		e.NextActor = "owner"
 		return e, nil
 	}
@@ -135,7 +144,7 @@ func readParkEvidence(input *ParkEvidence, waitingOn, until string, now time.Tim
 		}
 	case "external_event":
 		want = parkExternalEvent
-		if e.Deploy == nil && !parkSourceURL(e.URL) {
+		if e.Deploy == nil && e.WatchID == "" && e.Watch == nil && !parkSourceURL(e.URL) {
 			missing = append(missing, "evidence.url (the observable external object)")
 		}
 	case "date":
@@ -164,6 +173,15 @@ func readParkEvidence(input *ParkEvidence, waitingOn, until string, now time.Tim
 			e.Kind == "merge_review" && (e.PREvent == prEventMerged || bareMR && e.PREvent == prEventTerminalOrReview)) ||
 			githubParkPRURL(e.URL) == "" && !bareMR {
 			missing = append(missing, "evidence.pr_event (GitHub PR or bare MR URL, with a supported event)")
+		}
+	}
+	e.WatchID = strings.TrimSpace(e.WatchID)
+	if e.WatchID != "" || e.Watch != nil {
+		if err := taskwatch.CheckParkRef(e.WatchID, e.Watch); err != nil {
+			missing = append(missing, err.Error())
+		}
+		if e.Kind != parkExternalEvent || e.Deploy != nil || e.PREvent != "" || e.InteractionID != "" {
+			missing = append(missing, "evidence.watch_id / evidence.watch (external_event only, without pr_event, deploy_contains or interaction_id)")
 		}
 	}
 	if d := e.Deploy; d != nil {

@@ -208,6 +208,23 @@ Non-main reviewers of others' tasks may only accept/cancel. Send gaps via agent_
           "enum": ["merged", "terminal", "terminal_or_review"],
           "description": "GitHub PR: merged or external_event terminal/terminal_or_review; bare MR: timer"
         },
+        "watch_id": {"type": "string", "maxLength": 200, "description": "external_event (replaces url): an active task_watch of this task; its next matching change ends the park"},
+        "watch": {
+          "type": "object",
+          "description": "external_event (replaces url): bind a task_watch now and wait on it",
+          "required": ["kind", "target"],
+          "properties": {
+            "kind": {"type": "string", "enum": ["lark_thread", "mr_status", "github_pr", "extension_watch"]},
+            "target": {"type": "object", "description": "As task_watch target"},
+            "condition": {
+              "type": "object",
+              "properties": {
+                "on": {"type": "array", "items": {"type": "string"}},
+                "exclude_senders": {"type": "array", "items": {"type": "string"}}
+              }
+            }
+          }
+        },
         "deploy_contains": {
           "type": "object",
           "description": "external_event only (replaces url): wakes when serving build contains commit",

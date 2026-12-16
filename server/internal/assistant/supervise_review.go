@@ -462,6 +462,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 				return "", err
 			}
 		}
+		if err := s.admitParkWatch(ctx, t, self, park.Evidence); err != nil {
+			return "", err
+		}
 		target, err = s.resolveParkTarget(ctx, t, park.Evidence)
 		if err != nil {
 			return "", err
