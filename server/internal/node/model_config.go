@@ -83,6 +83,9 @@ type modelExecution struct {
 	// fingerprint keeps its clipping class (workspaceExecClass): a restricted conversation never adopts the warm spare
 	// or keeps a process started with more tools.
 	WorkspaceExec string `json:",omitempty"`
+	// WorkspaceExecKnown: the manager's answer carried a level ("" for none); false from an older manager or an answer
+	// without one, when a recovery keeps the level the conversation last ran with.
+	WorkspaceExecKnown bool `json:"-"`
 	// OriginKnown distinguishes a manager's explicit ordinary (empty-origin) decision from a pre-upgrade record whose
 	// origin is unknown. It is likewise authorization metadata and never changes the execution fingerprint.
 	OriginKnown bool `json:"-"`
@@ -432,7 +435,7 @@ func (n *Node) assistantModelDecision(ctx context.Context, id string) (string, m
 		External                *proto.ExternalExecution       `json:"external"`
 		Origin                  string                         `json:"origin"`
 		OriginKnown             bool                           `json:"origin_known"`
-		WorkspaceExec           string                         `json:"workspace_exec"`
+		WorkspaceExec           *string                        `json:"workspace_exec"`
 		InboxPermissionMode     string                         `json:"inbox_permission_mode"`
 		DefaultPermissionMode   string                         `json:"default_permission_mode"`
 		PermissionModeExplicit  bool                           `json:"permission_mode_explicit"`
@@ -443,7 +446,11 @@ func (n *Node) assistantModelDecision(ctx context.Context, id string) (string, m
 	if n.peer == nil || n.peer.Call(ctx, "assistant.model", map[string]any{"session_id": id}, &res) != nil {
 		return "", modelExecution{}, false
 	}
-	return res.Launcher, (modelExecution{Source: res.Source, Model: res.Model, Effort: res.Effort, UseEffort: res.ModelFingerprint != "", Fingerprint: res.ModelFingerprint, ProcFingerprint: res.ProcFingerprint, Runtime: n.externalRuntime(id, res.Launcher, res.Runtime), IsMain: res.IsMain, CacheKeepalive: res.CacheKeepalive, MainCompactWindow: res.MainCompact, External: res.External, Origin: res.Origin, OriginKnown: res.OriginKnown, WorkspaceExec: res.WorkspaceExec, InboxPermissionMode: res.InboxPermissionMode, DefaultPermissionMode: res.DefaultPermissionMode, PermissionModeExplicit: res.PermissionModeExplicit, Interactive: res.ClaudeInteractive}).withSupervision(res.SupervisionInstructions).withSupervisionRole(res.SupervisionRole), true
+	level, levelKnown := "", res.WorkspaceExec != nil
+	if levelKnown {
+		level = *res.WorkspaceExec
+	}
+	return res.Launcher, (modelExecution{Source: res.Source, Model: res.Model, Effort: res.Effort, UseEffort: res.ModelFingerprint != "", Fingerprint: res.ModelFingerprint, ProcFingerprint: res.ProcFingerprint, Runtime: n.externalRuntime(id, res.Launcher, res.Runtime), IsMain: res.IsMain, CacheKeepalive: res.CacheKeepalive, MainCompactWindow: res.MainCompact, External: res.External, Origin: res.Origin, OriginKnown: res.OriginKnown, WorkspaceExec: level, WorkspaceExecKnown: levelKnown, InboxPermissionMode: res.InboxPermissionMode, DefaultPermissionMode: res.DefaultPermissionMode, PermissionModeExplicit: res.PermissionModeExplicit, Interactive: res.ClaudeInteractive}).withSupervision(res.SupervisionInstructions).withSupervisionRole(res.SupervisionRole), true
 }
 
 // strictProtectedExecution identifies owner-facing conversations without changing worker/task retry policy.

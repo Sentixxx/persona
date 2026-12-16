@@ -185,7 +185,7 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 		// spawnAssistant refuses one whose launcher runs another agent by now.
 		execution := modelExecution{Source: st.ModelSource, Model: st.Model, Effort: st.ModelEffort, UseEffort: st.ModelFingerprint != "", Fingerprint: st.ModelFingerprint, IsMain: st.IsMain, MainCompactWindow: st.MainCompactWindow, ConfigDir: st.ConfigDir, SupervisionInstructions: st.SupervisionInstructions, SupervisionRole: st.SupervisionRole, Origin: st.Origin, OriginKnown: st.OriginKnown, WorkspaceExec: st.WorkspaceExec, FollowsSetting: st.FollowsSetting, PersistedModel: st.Model != "" && !isGuest}
 		resolved, current, decided := n.assistantModelDecision(ctx, id)
-		if decided && workspaceExecNarrower(current.WorkspaceExec, execution.WorkspaceExec) {
+		if decided && current.WorkspaceExecKnown && workspaceExecNarrower(current.WorkspaceExec, execution.WorkspaceExec) {
 			// A role narrowed since the last send starts narrowed. Widening waits for the next send, which attests it:
 			// an empty answer from the manager is no level.
 			execution.WorkspaceExec = current.WorkspaceExec

@@ -118,10 +118,24 @@ func normalizeRolePresets(policy *assistantwire.ToolVisibilityPolicies) error {
 	return nil
 }
 
-// errRolePolicyUnavailable is a role decision while the settings are being rewritten or cannot be read. A first check
-// lets it through: toolVisibilityRefusal refuses the same state on every call path, with the text and in the order it
-// always did. A decision taken again after an owner's approval, which comes after that check, refuses it.
+// errRolePolicyUnavailable is the cached settings being rewritten or unreadable. rolePolicyNow then reads the stored
+// settings instead; putWorkspaceExec does the same.
 var errRolePolicyUnavailable = errors.New("role policy unavailable")
+
+// rolePolicyNow is rolePolicyOf that never lets a settings change through: while the cached settings are rewritten it
+// decides with the stored ones, so a check that read the old settings and one that runs during the save agree. A store
+// that cannot be read refuses with the visibility check's own words, the refusal every call path gave that state.
+func (s *Service) rolePolicyNow(ctx context.Context, machine, session string) (callerRolePolicy, error) {
+	caller, err := s.rolePolicyOf(ctx, machine, session)
+	if !errors.Is(err, errRolePolicyUnavailable) {
+		return caller, err
+	}
+	stored, err := s.readToolVisibility(ctx)
+	if err != nil {
+		return callerRolePolicy{}, i18n.Err("assistant-tool_visibility.refused")
+	}
+	return s.rolePolicyIn(ctx, stored, machine, session)
+}
 
 // callerRolePolicy is a caller's resolved role policy: its preset word for messages, and whether one is assigned.
 type callerRolePolicy struct {
@@ -262,10 +276,7 @@ func (s *Service) rolePresetRefusal(ctx context.Context, machine, session, name 
 	refusal := func(err error) (proto.ToolResult, bool) {
 		return proto.TextResult(i18n.Localize(err, lang), true), true
 	}
-	caller, err := s.rolePolicyOf(ctx, machine, session)
-	if errors.Is(err, errRolePolicyUnavailable) {
-		return proto.ToolResult{}, false // toolVisibilityRefusal refuses this state on every path, as it always did
-	}
+	caller, err := s.rolePolicyNow(ctx, machine, session)
 	if err != nil {
 		return refusal(err)
 	}
@@ -282,9 +293,7 @@ func (s *Service) rolePresetRefusal(ctx context.Context, machine, session, name 
 		if !allowed {
 			return refusal(i18n.Err("assistant-role_policy.ask_declined", i18n.Args{"tool": name}))
 		}
-		if caller, err = s.rolePolicyOf(ctx, machine, session); errors.Is(err, errRolePolicyUnavailable) {
-			return refusal(i18n.Err("assistant-role_policy.unresolved"))
-		} else if err != nil {
+		if caller, err = s.rolePolicyNow(ctx, machine, session); err != nil {
 			return refusal(err)
 		}
 		if !caller.configured {
@@ -307,10 +316,7 @@ func (s *Service) rolePresetRefusal(ctx context.Context, machine, session, name 
 // roleDenial is the refusal when the caller's preset denies tool outright, nil otherwise: for a path that carries out
 // a call already decided (and, for ask_owner, approved) on its way in, which must not ask again.
 func (s *Service) roleDenial(ctx context.Context, machine, session, name string) error {
-	caller, err := s.rolePolicyOf(ctx, machine, session)
-	if errors.Is(err, errRolePolicyUnavailable) {
-		return nil // toolVisibilityRefusal, ahead of this, refuses the same state
-	}
+	caller, err := s.rolePolicyNow(ctx, machine, session)
 	if err != nil {
 		return errors.New(i18n.Localize(err, s.lang(ctx)))
 	}
@@ -363,6 +369,8 @@ func (s *Service) confirmRoleAction(ctx context.Context, machine, session, tool,
 // then starts the tool list it always had, and the per-call gate above still decides every Persona tool.
 func (s *Service) putWorkspaceExec(ctx context.Context, machine, session string, p map[string]any) {
 	delete(p, "workspace_exec")
+	// A decided level is always sent, "" for none: the node then tells "no preset" from "no decision" (an older manager,
+	// or an answer that carries none), and keeps a conversation's saved level only for the latter.
 	policy, ok := s.toolVisibilityPolicies(ctx)
 	if !ok || policy == nil {
 		// While the settings are rewritten, the stored settings still say the level: a process starts once, with it.
@@ -373,8 +381,13 @@ func (s *Service) putWorkspaceExec(ctx context.Context, machine, session string,
 		policy = stored
 	}
 	if session != "" {
-		if caller, err := s.rolePolicyIn(ctx, policy, machine, session); err == nil && caller.configured {
+		caller, err := s.rolePolicyIn(ctx, policy, machine, session)
+		switch {
+		case err != nil:
+		case caller.configured:
 			p["workspace_exec"] = rolecapadapt.ExecWord(caller.policy).Exec
+		default:
+			p["workspace_exec"] = ""
 		}
 		return
 	}
@@ -386,6 +399,7 @@ func (s *Service) putWorkspaceExec(ctx context.Context, machine, session string,
 	}
 	a, assigned := policy.RolePresets[role]
 	if !assigned {
+		p["workspace_exec"] = ""
 		return
 	}
 	resolved, err := rolecapadapt.RestorePolicy(roleAssignmentRecord(a, ""))

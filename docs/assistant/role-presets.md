@@ -114,5 +114,8 @@ These gaps only matter once the owner assigns a preset; with none, every role ke
   conversation identity is not held.
 - **Guest, room and proxy-reply calls.** A meeting room's, a group guest's and a proxy reply's tools are answered
   before the role gate; their own guest allow-lists hold them.
+- **A settings save that cannot read the store.** While the owner saves the settings, a send takes its level from the
+  stored settings; if the store cannot be read at that moment either, the process starts with its usual built-ins (its
+  Persona tool calls are still refused).
 - **A leader whose project cannot be told.** Its Persona tool calls are refused, but no execution level is sent, so its
   process starts with its usual built-ins.

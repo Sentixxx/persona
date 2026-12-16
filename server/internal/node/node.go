@@ -981,9 +981,9 @@ func (n *Node) recoverAssistantSend(ctx context.Context, id, text string) error 
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	launcher, execution, answered := n.assistantModelDecision(ctx, id)
-	if !answered {
-		// No manager answer: the local tools the conversation last ran with (role_exec.go). An answer's level stands,
-		// whatever it says of the origin.
+	if !answered || !execution.WorkspaceExecKnown {
+		// No level decided by the manager: the local tools the conversation last ran with (role_exec.go). A decided
+		// level stands, whatever the answer says of the origin.
 		if st, ok := n.state.get(id); ok {
 			execution.WorkspaceExec = st.WorkspaceExec
 		}

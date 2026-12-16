@@ -66,8 +66,8 @@ func TestRolePresetsUnconfiguredKeepLegacyBehavior(t *testing.T) {
 		}
 		p := map[string]any{"workspace_exec": "none"}
 		s.putWorkspaceExec(ctx, "mac", session, p)
-		if _, set := p["workspace_exec"]; set {
-			t.Fatalf("%s: an unconfigured role sent a workspace_exec (or kept a caller's): %v", session, p)
+		if p["workspace_exec"] != "" {
+			t.Fatalf("%s: an unconfigured role sent a level (or kept a caller's): %v", session, p)
 		}
 	}
 	// Setting only the visibility rules never changes what a role may call.
@@ -231,7 +231,7 @@ func TestRolePresetsNewConversationIsOrdinary(t *testing.T) {
 	s, ctx := roleFleet(t)
 	p := map[string]any{"workspace_exec": "isolated_write"}
 	s.putWorkspaceExec(ctx, "mac", "", p)
-	if _, set := p["workspace_exec"]; set {
+	if p["workspace_exec"] != "" {
 		t.Fatalf("no ordinary preset, yet a new conversation got a level: %v", p)
 	}
 	putVisibility(t, s, `{"tool_visibility":{"role_presets":{"ordinary":{"preset":"frontline"}}}}`, http.StatusOK)
@@ -273,7 +273,7 @@ func TestRolePresetsNewMainConversationStartsAtMainLevel(t *testing.T) {
 	}
 	p = map[string]any{"is_main": false}
 	s.putWorkspaceExec(ctx, "mac", "", p)
-	if _, set := p["workspace_exec"]; set {
+	if p["workspace_exec"] != "" {
 		t.Fatalf("a new ordinary conversation took the main assignment: %v", p)
 	}
 }
@@ -297,6 +297,13 @@ func TestRolePresetsWhileSettingsChange(t *testing.T) {
 	s, ctx := roleFleet(t)
 	putVisibility(t, s, rolePresetsBody, http.StatusOK)
 	s.toolVisibility.current.Store(transitioningToolVisibility)
+	// A check that runs during the save decides with the stored settings: it never lets a denied call through.
+	if res, refused := s.rolePresetRefusal(ctx, "mac", "background-chat", "resource_status", nil); !refused || !strings.Contains(resultText(res), "frontline") {
+		t.Fatalf("frontline call during a save = %+v, want the role refusal", res)
+	}
+	if err := s.roleDenial(ctx, "mac", "ordinary-chat", "mail_save_attachment"); err == nil {
+		t.Fatal("a worker fetched a mail attachment during a save")
+	}
 	for session, want := range map[string]string{"main-chat": "isolated_write", "background-chat": "none"} {
 		p := map[string]any{}
 		s.putWorkspaceExec(ctx, "mac", session, p)
