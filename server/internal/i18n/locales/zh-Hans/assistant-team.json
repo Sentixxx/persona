@@ -25,5 +25,7 @@
   "approve": "开始",
   "decline": "先不要",
   "approve_question": "Persona 想新开一个执行会话来做：{brief}",
-  "status_unknown": "状态不明"
+  "status_unknown": "状态不明",
+  "text_only": "Persona 前台只能读文字，图片请发到主对话里。",
+  "too_long": "这条消息对 Persona 前台来说太长了，请缩短，或把内容放进文件。"
 }

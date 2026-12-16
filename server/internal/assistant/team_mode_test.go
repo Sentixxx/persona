@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -99,12 +100,12 @@ func (m *teamMemStore) EndTeamTurn(_ context.Context, id string, seq int) error 
 	return nil
 }
 
-func (m *teamMemStore) InterruptedTeamTurns(context.Context) (map[string]int, error) {
+func (m *teamMemStore) InterruptedTeamTurns(_ context.Context, running []string) (map[string]int, error) {
 	m.tmu.Lock()
 	defer m.tmu.Unlock()
 	out := map[string]int{}
 	for _, c := range m.convs {
-		if c.TurnState == "running" {
+		if c.TurnState == "running" && !slices.Contains(running, c.ID) {
 			c.TurnState = "idle"
 			out[c.ID] = c.TurnSeq
 		}
@@ -147,6 +148,26 @@ func (m *teamMemStore) EnsureTeamRoute(_ context.Context, r db.TeamRoute) (db.Te
 	}
 	m.routes[r.ID] = &r
 	return r, nil
+}
+
+func (m *teamMemStore) CloseTeamRoute(_ context.Context, id string) error {
+	m.tmu.Lock()
+	defer m.tmu.Unlock()
+	if r := m.routes[id]; r != nil {
+		r.State = "closed"
+	}
+	return nil
+}
+
+func (m *teamMemStore) SettleTeamDirectives(_ context.Context, conv, session string) error {
+	m.tmu.Lock()
+	defer m.tmu.Unlock()
+	for _, d := range m.dirs {
+		if d.Conversation == conv && d.ResolvedSession == session && d.Op == "delegate" && d.State == "dispatched" {
+			d.State = "settled"
+		}
+	}
+	return nil
 }
 
 func (m *teamMemStore) MarkTeamRouteDigested(_ context.Context, id, machine, session string, seq int) (bool, error) {
@@ -392,6 +413,27 @@ func (x *teamFixture) sentTo(id string, n int) []string {
 	}
 }
 
+// answerCards waits for at least one front card and answers each with answer(its first question, its options).
+func (x *teamFixture) answerCards(answer func(question string, options []proto.QuestionOption) proto.Resolution) int {
+	x.t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		x.s.questions.mu.Lock()
+		n := 0
+		for _, q := range x.s.questions.m {
+			if strings.HasPrefix(q.ix.ID, teamAskPrefix) {
+				q.answer <- answer(q.ix.Questions[0].Question, q.ix.Questions[0].Options)
+				n++
+			}
+		}
+		x.s.questions.mu.Unlock()
+		if n > 0 || time.Now().After(deadline) {
+			return n
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func control(directives string) string {
 	return `<persona-control>{"v":1,"directives":[` + directives + `]}</persona-control>`
 }
@@ -471,19 +513,34 @@ func TestTeamModeSwitchRoundTrip(t *testing.T) {
 	}
 }
 
-// The HTTP route refuses a read-only device and answers the view.
-func TestTeamModeRoute(t *testing.T) {
+// The switch goes through PUT /api/v1/assistant (a route the hub relays already) and answers the mode's view; a body
+// with other settings too takes the ordinary path.
+func TestTeamModeSwitchOverPut(t *testing.T) {
 	x := newTeamFixture(t)
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/assistant/main-mode", strings.NewReader(`{"mode":"team"}`))
-	x.s.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"main_mode":"team"`) {
-		t.Fatalf("POST = %d %s", rec.Code, rec.Body.String())
+	put := func(body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		x.s.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/v1/assistant", strings.NewReader(body)))
+		return rec
 	}
-	rec = httptest.NewRecorder()
-	x.s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/assistant/main-mode", nil))
-	if !strings.Contains(rec.Body.String(), `"harness_policies":["off","default"]`) {
-		t.Fatalf("GET = %s", rec.Body.String())
+	rec := put(`{"main_mode":"team","team":{"harness_policy":"off"}}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"main_mode":"team"`) || !strings.Contains(rec.Body.String(), `"harness_policies":["off","default"]`) {
+		t.Fatalf("PUT = %d %s", rec.Code, rec.Body.String())
+	}
+	if cfg := x.s.settings(context.Background()); !cfg.teamMode() || cfg.Team == nil || cfg.Team.HarnessPolicy != "off" {
+		t.Fatalf("settings = %+v", cfg)
+	}
+	if rec := put(`{"main_mode":"sometimes"}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("a bad mode = %d", rec.Code)
+	}
+	// An ordinary save leaves the mode alone, even one that names it beside other settings.
+	if rec := put(`{"main_tasks_quiet":false,"main_mode":"single_agent"}`); rec.Code != http.StatusOK {
+		t.Fatalf("ordinary PUT = %d %s", rec.Code, rec.Body.String())
+	}
+	if cfg := x.s.settings(context.Background()); !cfg.teamMode() {
+		t.Fatal("an ordinary settings save changed the mode")
+	}
+	if rec := put(`{"main_mode":"single_agent"}`); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"main_mode":"single_agent"`) {
+		t.Fatalf("back = %d %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -571,7 +628,7 @@ func TestTeamTurnInvalidBlock(t *testing.T) {
 		t.Fatalf("an invalid directive went out %d times", n)
 	}
 	calls := x.model.calls()
-	if len(calls) != 2 || calls[1].OnDelta != nil || !strings.Contains(calls[1].Messages[len(calls[1].Messages)-1].Content, "brief") {
+	if len(calls) != 2 || !strings.Contains(calls[1].Messages[len(calls[1].Messages)-1].Content, "brief") {
 		t.Fatalf("correction call = %+v", calls)
 	}
 	items := x.items()
@@ -826,7 +883,7 @@ func TestTeamRecoverAfterRestart(t *testing.T) {
 	if _, err := x.st.BeginTeamTurn(ctx, front.ID, teamTriggerUser, false); err != nil {
 		t.Fatal(err)
 	}
-	if !x.s.teamRecover(ctx) {
+	if done, started := x.s.teamRecover(ctx, true); !done || !started {
 		t.Fatal("recovery did not finish")
 	}
 	for _, once := range []string{queued, delivered, lost} {
@@ -843,8 +900,8 @@ func TestTeamRecoverAfterRestart(t *testing.T) {
 	if !slices.Equal(q, []string{queued, lost}) {
 		t.Fatalf("queue = %q", q)
 	}
-	// A second pass (another restart) adds nothing.
-	x.s.teamRecover(ctx)
+	// A second pass adds nothing.
+	x.s.teamRecover(ctx, false)
 	if c := x.front(); c.TurnState != "idle" {
 		t.Fatalf("the cut turn still runs: %+v", c)
 	}
@@ -917,5 +974,243 @@ func TestTeamLinks(t *testing.T) {
 	got := teamLinks("PR: https://example.com/pr/1. See (https://example.com/a), again https://example.com/pr/1")
 	if !slices.Equal(got, []string{"https://example.com/pr/1", "https://example.com/a"}) {
 		t.Fatalf("links = %q", got)
+	}
+}
+
+// ---- review findings ----
+
+// A block that something follows (a retraction, a second block) runs nothing, not even after a correction that
+// does the same again.
+func TestTeamTrailingBlockNeverRuns(t *testing.T) {
+	x := newTeamFixture(t)
+	x.teamOn()
+	block := control(`{"id":"d1","op":"delegate","route":"main","brief":"do it"}`)
+	x.model.script("好。"+block+" 算了，不用了。", block+block)
+	x.send("q", "c1")
+	x.settle()
+	if n := len(x.sentTo("conv1", 1)); n != 0 {
+		t.Fatalf("a block followed by more text went out %d times", n)
+	}
+	items := x.items()
+	if last := items[len(items)-1]; last.Injected == nil || last.Injected.Title != "directive_error" {
+		t.Fatalf("last = %+v", last)
+	}
+	if got := items[1].Text; got != "好。" {
+		t.Fatalf("reply = %q", got)
+	}
+}
+
+// What the front could not keep whole or read is refused before it is taken: nothing is stored and the hub may
+// let the owner try again.
+func TestTeamSendRefusesWhatItCannotKeep(t *testing.T) {
+	x := newTeamFixture(t)
+	x.teamOn()
+	front := x.front().ID
+	for name, params := range map[string]map[string]any{
+		"long":    {"session_id": front, "text": strings.Repeat("<", 20000), "client_msg_id": "c1"},
+		"picture": {"session_id": front, "text": "look", "images": []map[string]any{{"mime": "image/png", "data": "AA=="}}, "client_msg_id": "c2"},
+	} {
+		_, handled, err := x.call("session.send", params)
+		var re *rpc.Error
+		if !handled || !errors.As(err, &re) || !strings.Contains(string(re.Data), `"delivered":"none"`) {
+			t.Fatalf("%s: handled=%v err=%v", name, handled, err)
+		}
+	}
+	if n := len(x.items()); n != 0 {
+		t.Fatalf("%d items kept", n)
+	}
+	// A long message that fits a row whole is taken whole.
+	text := strings.Repeat("长", 15000)
+	x.model.script("收到。")
+	x.send(text, "c3")
+	x.settle()
+	if got := x.items()[0]; got.Text != text || got.FullSize != 0 {
+		t.Fatalf("kept %d bytes, full_size %d", len(got.Text), got.FullSize)
+	}
+}
+
+// A message that arrives while a turn runs is answered by the next turn, after the running turn's answer.
+func TestTeamLateMessageIsAnswered(t *testing.T) {
+	x := newTeamFixture(t)
+	x.teamOn()
+	x.model.gate = make(chan struct{})
+	x.model.script("first answer", "second answer")
+	x.send("first", "c1")
+	deadline := time.Now().Add(2 * time.Second)
+	for len(x.model.calls()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	x.send("second", "c2") // stored before the first answer
+	x.model.mu.Lock()
+	gate := x.model.gate
+	x.model.gate = nil
+	x.model.mu.Unlock()
+	close(gate)
+	x.settle()
+	calls := x.model.calls()
+	if len(calls) != 2 {
+		t.Fatalf("%d turns", len(calls))
+	}
+	msgs := calls[1].Messages
+	if last := msgs[len(msgs)-1]; last.Role != ai.RoleUser || last.Content != "second" || msgs[len(msgs)-2].Content != "first answer" {
+		t.Fatalf("second turn read %+v", msgs)
+	}
+	items := x.items()
+	if last := items[len(items)-1]; last.Text != "second answer" {
+		t.Fatalf("last = %+v", last)
+	}
+}
+
+// Reports that wait while the mode goes back to single agent never start a front turn.
+func TestTeamReportAfterSwitchBackWakesNothing(t *testing.T) {
+	x := newTeamFixture(t)
+	x.teamOn()
+	x.f.setItems(proto.Item{Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "done"})
+	x.s.teamTurnSettled(context.Background(), "server", "conv1")
+	if _, err := x.s.setMainMode(context.Background(), mainModeRequest{Mode: mainModeSingle}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(3 * teamWakeDelay)
+	x.settle()
+	if n := len(x.model.calls()); n != 0 {
+		t.Fatalf("%d front turns after switching back", n)
+	}
+}
+
+// A delegation settles when its conversation reports back, so the front's state stops listing it.
+func TestTeamReportSettlesDelegation(t *testing.T) {
+	x := newTeamFixture(t)
+	x.teamOn()
+	x.model.script("好。"+control(`{"id":"d1","op":"delegate","route":"main","brief":"look"}`), "查完了。")
+	x.send("q", "c1")
+	x.settle()
+	once := teamOnceID(x.front().ID, 1, "d1")
+	x.f.setItems(proto.Item{Seq: 5, Role: "assistant", Kind: proto.KindText, Text: "looked"})
+	x.s.teamTurnSettled(context.Background(), "server", "conv1")
+	time.Sleep(3 * teamWakeDelay)
+	x.settle()
+	if d := x.st.directive(once); d.State != "settled" {
+		t.Fatalf("directive = %s", d.State)
+	}
+	if second := x.model.calls()[1]; strings.Contains(second.System, "Directives still in progress") || strings.Contains(second.System, "未完成的委派") {
+		t.Fatal("a settled delegation is still listed as in progress")
+	}
+}
+
+// After a restart a question card from before is told lost once; one recorded but never shown is shown now and
+// stays open.
+func TestTeamRecoverQuestions(t *testing.T) {
+	x := newTeamFixture(t)
+	x.teamOn()
+	ctx := context.Background()
+	front := x.front()
+	ask := func(seq int, state string) string {
+		payload, _ := json.Marshal(map[string]any{"id": "q1", "op": "ask_user", "question": fmt.Sprintf("question %d", seq)})
+		once := teamOnceID(front.ID, seq, "q1")
+		if _, _, err := x.st.ProposeTeamDirective(ctx, db.TeamDirective{Conversation: front.ID, TurnSeq: seq, DirectiveID: "q1", Op: "ask_user",
+			Payload: payload, OnceID: once}); err != nil {
+			t.Fatal(err)
+		}
+		if state != "proposed" {
+			for _, to := range []string{"dispatching", "dispatched"} {
+				_ = x.st.MoveTeamDirective(ctx, once, db.TeamDirectiveUpdate{From: []string{"proposed", "dispatching"}, To: to})
+			}
+		}
+		return once
+	}
+	old := ask(1, "dispatched")
+	fresh := ask(2, "proposed")
+	if done, _ := x.s.teamRecover(ctx, true); !done {
+		t.Fatal("recovery did not finish")
+	}
+	if d := x.st.directive(old); d.State != "failed" {
+		t.Fatalf("old question = %s", d.State)
+	}
+	if d := x.st.directive(fresh); d.State != "dispatched" {
+		t.Fatalf("question shown after the restart = %s", d.State)
+	}
+	x.s.teamRecover(ctx, false)
+	if d := x.st.directive(fresh); d.State != "dispatched" {
+		t.Fatalf("a later pass closed the new card: %s", d.State)
+	}
+	if n := x.answerCards(func(string, []proto.QuestionOption) proto.Resolution { return proto.Resolution{Cancel: true} }); n != 1 {
+		t.Fatalf("%d cards open", n)
+	}
+	x.settle()
+	if d := x.st.directive(fresh); d.State != "failed" {
+		t.Fatalf("a dismissed question = %s", d.State)
+	}
+}
+
+// A turn this process runs is not taken for one a restart cut off.
+func TestTeamRecoverLeavesOwnTurn(t *testing.T) {
+	x := newTeamFixture(t)
+	x.teamOn()
+	ctx := context.Background()
+	front := x.front()
+	if _, err := x.st.BeginTeamTurn(ctx, front.ID, teamTriggerUser, false); err != nil {
+		t.Fatal(err)
+	}
+	x.s.team.mu.Lock()
+	x.s.team.running = map[string]context.CancelFunc{front.ID: func() {}}
+	x.s.team.mu.Unlock()
+	x.s.teamRecover(ctx, true)
+	if c := x.front(); c.TurnState != "running" {
+		t.Fatal("this process's own turn was ended")
+	}
+	x.s.team.mu.Lock()
+	x.s.team.running = nil
+	x.s.team.mu.Unlock()
+}
+
+// The new-execution-conversation path (harness policy "default"): a writable one waits for the owner, and the work
+// reaches the new conversation once, as its first message.
+func TestTeamNewLayerAsksThenStartsOnce(t *testing.T) {
+	x := newTeamFixture(t)
+	if _, err := x.s.setMainMode(context.Background(), mainModeRequest{Mode: mainModeTeam, Team: &teamSettings{HarnessPolicy: teamHarnessDefault}}); err != nil {
+		t.Fatal(err)
+	}
+	x.model.script("好。" + control(`{"id":"d1","op":"delegate","route":"research/pools","brief":"Change the pool config.","intent":"write","project":"ghost"}`))
+	x.send("q", "c1")
+	once := teamOnceID(x.front().ID, 1, "d1")
+	for deadline := time.Now().Add(3 * time.Second); x.st.directive(once).State != "awaiting_approval" && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if d := x.st.directive(once); d.State != "awaiting_approval" {
+		t.Fatalf("a writable new conversation started without the owner: %s", d.State)
+	}
+	x.f.mu.Lock()
+	if len(x.f.sends) != 0 {
+		t.Fatal("something was sent before approval")
+	}
+	x.f.mu.Unlock()
+	if n := x.answerCards(func(q string, options []proto.QuestionOption) proto.Resolution {
+		return proto.Resolution{Answers: map[string]string{q: options[0].Label}}
+	}); n != 1 {
+		t.Fatalf("%d approval cards", n)
+	}
+	x.settle()
+	x.settle()
+	delivered := func() (n int) {
+		x.f.mu.Lock()
+		defer x.f.mu.Unlock()
+		for _, a := range x.f.sends {
+			if text, _ := a["text"].(string); strings.Contains(text, "Change the pool config.") {
+				n++
+			}
+		}
+		return n
+	}
+	if n := delivered(); n != 1 {
+		t.Fatalf("the work reached the new conversation %d times", n)
+	}
+	if d := x.st.directive(once); d.State != "dispatched" || d.ResolvedSession == "" {
+		t.Fatalf("directive = %+v", d)
+	}
+	x.s.relays.mu.Lock()
+	queued := len(x.s.relays.st.Queue[x.st.directive(once).ResolvedSession])
+	x.s.relays.mu.Unlock()
+	if queued != 0 {
+		t.Fatal("the new conversation's work was also relayed")
 	}
 }

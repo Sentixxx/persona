@@ -99,6 +99,9 @@ func (s *Service) teamTurn(ctx context.Context, id, trigger string) {
 		return
 	}
 	auto := trigger == teamTriggerDigest
+	if cfg := s.settings(ctx); auto && (!cfg.teamMode() || cfg.MainFront != id) {
+		return // the mode went back to single agent while the reports waited: they stay in the front's history
+	}
 	if auto && front.AutoHops >= teamMaxAutoHops {
 		s.logf("team %s: %d turns in a row without the owner; the digest waits for the owner's next message", id, front.AutoHops)
 		return
@@ -121,20 +124,21 @@ func (s *Service) teamTurn(ctx context.Context, id, trigger string) {
 	}()
 	cfg := s.settings(ctx)
 	lang := s.lang(ctx)
-	system, messages, err := s.teamContext(ctx, front, cfg, lang)
+	system, messages, fresh, err := s.teamContext(ctx, front, cfg, lang)
 	if err != nil {
 		s.logf("team %s: context: %v", id, err)
-		s.teamNotice(context.WithoutCancel(ctx), front, "error", i18n.T(lang, "assistant-team.model_error", i18n.Args{"error": err.Error()}))
+		s.teamNotice(context.WithoutCancel(ctx), front, "error", i18n.T(lang, "assistant-team.model_error", i18n.Args{"error": teamErrorLine(err)}))
 		return
 	}
-	if len(messages) == 0 || messages[len(messages)-1].Role != ai.RoleUser {
+	if !fresh || len(messages) == 0 || messages[len(messages)-1].Role != ai.RoleUser {
 		return // nothing new to answer
 	}
 	client, err := s.teamClient(ctx, cfg)
 	if err != nil {
-		s.teamNotice(context.WithoutCancel(ctx), front, "error", i18n.T(lang, "assistant-team.model_error", i18n.Args{"error": err.Error()}))
+		s.teamNotice(context.WithoutCancel(ctx), front, "error", i18n.T(lang, "assistant-team.model_error", i18n.Args{"error": teamErrorLine(err)}))
 		return
 	}
+	defer s.teamCompact(context.WithoutCancel(ctx), id, client, lang)
 	stream := newTeamStream()
 	var visible strings.Builder
 	var pushed time.Time
@@ -169,14 +173,14 @@ func (s *Service) teamTurn(ctx context.Context, id, trigger string) {
 			return
 		}
 		s.logf("team %s: turn %d: %v", id, seq, callErr)
-		s.teamNotice(wctx, front, "error", i18n.T(lang, "assistant-team.model_error", i18n.Args{"error": callErr.Error()}))
+		s.teamNotice(wctx, front, "error", i18n.T(lang, "assistant-team.model_error", i18n.Args{"error": teamErrorLine(callErr)}))
 		return
 	}
 	if !end.opened {
 		return
 	}
 	allowNew := s.teamRegistry().allowsNew(cfg.teamPolicies().HarnessPolicy)
-	directives, problems := parseTeamControl(end.control, end.closed, allowNew)
+	directives, problems := parseTeamControl(end, allowNew)
 	if len(problems) > 0 {
 		directives, problems = s.teamFix(ctx, client, system, messages, reply.Text, problems, lang, allowNew)
 	}
@@ -186,6 +190,54 @@ func (s *Service) teamTurn(ctx context.Context, id, trigger string) {
 		return
 	}
 	s.teamDirect(wctx, front, seq, directives)
+}
+
+// teamCompactAfter is how many items past the summary a front keeps before the oldest go into it; the newest
+// teamContextItems always stay as they are.
+const teamCompactAfter = teamContextItems + 20
+
+// teamCompact folds the front's older items into its rolling summary once there are more than teamCompactAfter after
+// it: the model's own call, without streaming. A failure leaves the summary as it was (the next turn tries again).
+func (s *Service) teamCompact(ctx context.Context, id string, client *ai.Client, lang i18n.Lang) {
+	st := s.teamDB()
+	front, err := st.TeamConversation(ctx, id)
+	if err != nil || front == nil {
+		return
+	}
+	items, tail, err := s.teamTail(ctx, front, 1000)
+	if err != nil || tail-front.SummaryThroughSeq <= teamCompactAfter {
+		return
+	}
+	through := tail - teamContextItems
+	data := prompts.TeamFrontSummary{Language: string(lang), Previous: front.Summary}
+	for _, it := range items {
+		if it.Seq <= front.SummaryThroughSeq || it.Seq > through || it.Kind != proto.KindText {
+			continue
+		}
+		who := "owner"
+		switch {
+		case it.Role == "assistant":
+			who = "Persona"
+		case it.Injected != nil && it.Injected.State == "team_notice":
+			continue
+		case it.Injected != nil && it.Injected.State == "team_digest":
+			who = "report"
+		case it.Injected != nil:
+			who = "answer"
+		}
+		data.Lines = append(data.Lines, prompts.TeamFrontLine{Who: who, Text: clipRunes(it.Text, 2000)})
+	}
+	cctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	reply, err := client.Chat(cctx, ai.Request{Messages: []ai.Message{{Role: ai.RoleUser, Content: prompts.RenderTeamFrontSummary(data)}},
+		MaxTokens: 1500, OnDelta: func(string) {}})
+	if err != nil || strings.TrimSpace(reply.Text) == "" {
+		s.logf("team %s: summary not updated: %v", id, err)
+		return
+	}
+	if err := st.PutTeamSummary(ctx, id, clipRunes(strings.TrimSpace(reply.Text), 3000), through); err != nil {
+		s.logf("team %s: keep the summary: %v", id, err)
+	}
 }
 
 // teamMarkPending notes input for front id that a running turn (of this or another manager) has not read.
@@ -202,7 +254,8 @@ func (s *Service) teamFix(ctx context.Context, client *ai.Client, system string,
 	fix := slices.Clone(messages)
 	fix = append(fix, ai.Message{Role: ai.RoleAssistant, Content: answer},
 		ai.Message{Role: ai.RoleUser, Content: prompts.RenderTeamFrontFix(prompts.TeamFrontFix{Language: string(lang), Problems: problems})})
-	reply, err := client.Chat(ctx, ai.Request{System: system, Messages: fix, MaxTokens: teamMaxOutput})
+	// OnDelta set (and nothing shown) lets a provider answer with one whole JSON body (ai.Request.OnDelta).
+	reply, err := client.Chat(ctx, ai.Request{System: system, Messages: fix, MaxTokens: teamMaxOutput, OnDelta: func(string) {}})
 	if err != nil {
 		return nil, []string{err.Error()}
 	}
@@ -212,7 +265,7 @@ func (s *Service) teamFix(ctx context.Context, client *ai.Client, system string,
 	if !end.opened {
 		return nil, nil // the front took the block back: nothing to do
 	}
-	return parseTeamControl(end.control, end.closed, allowNew)
+	return parseTeamControl(end, allowNew)
 }
 
 // teamClient is the front's model: the API pool team settings name, else the assistant.team use's own pool, else its
@@ -249,20 +302,21 @@ func (s *Service) teamNotice(ctx context.Context, front *db.TeamConversation, st
 
 // teamContext is the front's system prompt (with its state) and its conversation as model turns: the newest items
 // after its summary, the owner's messages, its own answers, execution reports and the owner's answers to its
-// questions. Its own notices stay out.
-func (s *Service) teamContext(ctx context.Context, front *db.TeamConversation, cfg Settings, lang i18n.Lang) (string, []ai.Message, error) {
+// questions. Its own notices stay out. fresh: some input came after what the last turn read. Input that came while
+// the last turn ran is read after that turn's answer, as it happened, even though it was stored before the answer.
+func (s *Service) teamContext(ctx context.Context, front *db.TeamConversation, cfg Settings, lang i18n.Lang) (string, []ai.Message, bool, error) {
 	st := s.teamDB()
-	items, _, err := s.teamTail(ctx, front, teamContextItems)
+	items, tail, err := s.teamTail(ctx, front, teamContextItems)
 	if err != nil {
-		return "", nil, err
+		return "", nil, false, err
 	}
 	routes, err := st.TeamRoutes(ctx, front.ID)
 	if err != nil {
-		return "", nil, err
+		return "", nil, false, err
 	}
 	open, err := st.TeamDirectivesOf(ctx, front.ID, 20)
 	if err != nil {
-		return "", nil, err
+		return "", nil, false, err
 	}
 	data := prompts.TeamFront{Language: string(lang), NewRoutes: s.teamRegistry().allowsNew(cfg.teamPolicies().HarnessPolicy),
 		Summary: front.Summary, Projects: s.teamProjects(ctx), Todos: s.teamTodos(ctx, cfg)}
@@ -280,6 +334,14 @@ func (s *Service) teamContext(ctx context.Context, front *db.TeamConversation, c
 		}
 		data.Open = append(data.Open, prompts.TeamFrontDirective{Route: dir.Route, State: d.State, Brief: clipRunes(dir.Brief, 160)})
 	}
+	b := &s.team
+	b.mu.Lock()
+	read := b.consumed[front.ID]
+	if b.consumed == nil {
+		b.consumed = map[string]int{}
+	}
+	b.consumed[front.ID] = tail
+	b.mu.Unlock()
 	var messages []ai.Message
 	add := func(role, text string) {
 		if strings.TrimSpace(text) == "" {
@@ -291,23 +353,45 @@ func (s *Service) teamContext(ctx context.Context, front *db.TeamConversation, c
 		}
 		messages = append(messages, ai.Message{Role: role, Content: text})
 	}
+	var late []proto.Item
 	for _, it := range items {
 		if it.Seq <= front.SummaryThroughSeq {
 			continue
 		}
+		input := teamInput(it)
 		switch {
+		case it.Injected != nil && it.Injected.State == "team_notice":
+		case input && read > 0 && it.Seq > read:
+			late = append(late, it)
+		case input:
+			add(ai.RoleUser, it.Text) // the owner's words, a report or an answer as the model reads it
 		case it.Role == "assistant" && it.Kind == proto.KindText:
 			add(ai.RoleAssistant, it.Text)
-		case it.Injected != nil && it.Injected.State == "team_notice":
-		case it.Role == "user" && it.Kind == proto.KindText:
-			add(ai.RoleUser, it.Text) // the owner's words, a report or an answer as the model reads it
 		}
 	}
+	for _, it := range late {
+		add(ai.RoleUser, it.Text)
+	}
+	fresh := len(late) > 0 || read == 0
 	// A conversation starts with the owner's turn.
 	for len(messages) > 0 && messages[0].Role != ai.RoleUser {
 		messages = messages[1:]
 	}
-	return prompts.RenderTeamFront(data), messages, nil
+	return prompts.RenderTeamFront(data), messages, fresh, nil
+}
+
+// teamInput: it is something the front answers (the owner's message, a report, an answer to its question).
+func teamInput(it proto.Item) bool {
+	return it.Role == "user" && it.Kind == proto.KindText && (it.Injected == nil || it.Injected.State != "team_notice")
+}
+
+// teamErrorLine is an error as the front's notice shows it: short, and never anything a model echoed of a block.
+func teamErrorLine(err error) string {
+	line := firstLine(err.Error())
+	if i := strings.Index(line, "<persona-control"); i >= 0 {
+		line = line[:i]
+	}
+	return clipRunes(strings.TrimSpace(line), 200)
 }
 
 // teamLastReports is the first line of each route's newest report among items.

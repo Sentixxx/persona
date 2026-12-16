@@ -71,6 +71,9 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if s.putMainMode(w, r, raw) { // team mode's switch (team_mode.go)
+		return
+	}
 	if in.Permission != nil {
 		if err := json.Unmarshal(in.Permission, &in.DefaultPermissionMode); err != nil {
 			apierr.Write(w, http.StatusBadRequest, err)

@@ -98,14 +98,15 @@ func (s *Service) teamDelegate(ctx context.Context, front *db.TeamConversation, 
 			route, err = st.EnsureTeamRoute(ctx, db.TeamRoute{ID: "route-" + randomHex(8), Conversation: front.ID, RouteKey: d.Route,
 				Kind: "symbolic_project", ExecSession: "@" + d.Route, ProjectID: projectID})
 		default:
-			route, err = s.teamNewLayer(ctx, front, rec, d, policies)
+			// A new execution conversation gets the work as its first message: it is dispatched there, never relayed.
+			if err := s.teamNewLayer(ctx, front, rec, d, policies, routes); err != nil {
+				reject(err.Error())
+			}
+			return
 		}
 		if err != nil {
 			reject(err.Error())
 			return
-		}
-		if route.ID == "" {
-			return // waiting for the owner's approval
 		}
 	default:
 		reject(s.teamReason(lang, decision.reason, d))
@@ -250,32 +251,68 @@ func (s *Service) teamReason(lang i18n.Lang, reason string, d teamDirective) str
 	return reason
 }
 
-// teamNewLayer opens a new execution conversation for d as the harness policy says. One that needs the owner's
-// approval asks first and answers no route: the approval carries on (teamApproved).
+// teamNewLayer opens a new execution conversation for d as the harness policy says, with the work as its first
+// message. Only a read-only one the policy approves starts by itself (read only is the plan permission mode); every
+// other one asks the owner first and carries on from the approval (teamAskApproval). The directive is dispatching
+// before the start and records no target until it is known, so a restart in between never starts a second one
+// (team_recover.go fails a dispatching directive without a target).
 func (s *Service) teamNewLayer(ctx context.Context, front *db.TeamConversation, rec db.TeamDirective, d teamDirective,
-	policies teamSettings) (db.TeamRoute, error) {
+	policies teamSettings, routes []db.TeamRoute) error {
+	st := s.teamDB()
 	lang := s.lang(ctx)
-	h, ok := s.teamRegistry().harness(policies.HarnessPolicy, d)
-	if !ok {
-		return db.TeamRoute{}, errors.New(i18n.T(lang, "assistant-team.new_routes_off"))
+	hasProject := false
+	if d.Project != "" {
+		_, _, hasProject = s.teamProjectLeader(ctx, d.Project)
 	}
-	if h.approval == "confirm" && rec.State == "proposed" {
-		if err := s.teamDB().MoveTeamDirective(ctx, rec.OnceID, db.TeamDirectiveUpdate{From: []string{"proposed"}, To: "awaiting_approval"}); err != nil {
-			return db.TeamRoute{}, err
+	h, ok := s.teamRegistry().harness(policies.HarnessPolicy, d, hasProject)
+	if !ok {
+		return errors.New(i18n.T(lang, "assistant-team.new_routes_off"))
+	}
+	if (h.approval != "auto" || !h.readonly) && rec.State == "proposed" {
+		if err := st.MoveTeamDirective(ctx, rec.OnceID, db.TeamDirectiveUpdate{From: []string{"proposed"}, To: "awaiting_approval"}); err != nil {
+			return err
 		}
 		s.teamAskApproval(ctx, front, rec, d)
-		return db.TeamRoute{}, nil
+		return nil
+	}
+	if err := st.MoveTeamDirective(ctx, rec.OnceID, db.TeamDirectiveUpdate{From: []string{"proposed", "awaiting_approval"}, To: "dispatching"}); err != nil {
+		return err
+	}
+	fail := func(err error) error {
+		_ = st.MoveTeamDirective(ctx, rec.OnceID, db.TeamDirectiveUpdate{From: []string{"dispatching"}, To: "failed", Error: err.Error()})
+		return err
+	}
+	// A route of the same name stays the old conversation's: it is closed, and the new one takes the name.
+	for _, r := range routes {
+		if r.RouteKey == d.Route && r.Kind == "pinned" {
+			if err := st.CloseTeamRoute(ctx, r.ID); err != nil {
+				return fail(err)
+			}
+		}
 	}
 	cfg := s.settings(ctx)
+	permission := ""
+	if h.readonly {
+		permission = "plan"
+	}
 	c, err := s.start(ctx, StartParams{Text: prompts.RenderTeamDelegate(prompts.TeamDelegate{Language: string(lang), Brief: d.Brief,
 		Intent: d.Intent, TodoID: d.TodoID, Workspace: h.workspace, Readonly: h.readonly}),
-		MachineID: cfg.MachineID, Origin: OriginSpawned, OriginRef: front.ID, Untitled: true})
+		MachineID: cfg.MachineID, PermissionMode: permission, Origin: OriginSpawned, OriginRef: front.ID, Untitled: true})
 	if err != nil {
-		return db.TeamRoute{}, err
+		return fail(err)
 	}
 	harness, _ := json.Marshal(map[string]any{"purpose": h.purpose, "workspace": h.workspace, "readonly": h.readonly, "approval": h.approval})
-	return s.teamDB().EnsureTeamRoute(ctx, db.TeamRoute{ID: "route-" + randomHex(8), Conversation: front.ID, RouteKey: d.Route, Kind: "pinned",
+	route, err := st.EnsureTeamRoute(ctx, db.TeamRoute{ID: "route-" + randomHex(8), Conversation: front.ID, RouteKey: d.Route, Kind: "pinned",
 		ExecMachine: s.canonical(c.MachineID), ExecSession: c.SessionID, TodoID: d.TodoID, Harness: harness, State: "busy"})
+	if err != nil {
+		return fail(err)
+	}
+	if err := st.MoveTeamDirective(ctx, rec.OnceID, db.TeamDirectiveUpdate{From: []string{"dispatching"}, To: "dispatched", Dispatched: true,
+		RouteID: route.ID, ResolvedMachine: route.ExecMachine, ResolvedSession: route.ExecSession}); err != nil {
+		s.logf("team %s: directive %s dispatched: %v", front.ID, rec.OnceID, err)
+	}
+	s.teamNotice(ctx, front, "delegated", i18n.T(lang, "assistant-team.delegated", i18n.Args{"route": d.Route, "brief": clipRunes(d.Brief, 120)}))
+	return nil
 }
 
 // ---- questions ----
@@ -321,7 +358,7 @@ func (s *Service) teamAnswered(ctx context.Context, front *db.TeamConversation, 
 		_ = st.MoveTeamDirective(ctx, onceID, db.TeamDirectiveUpdate{From: []string{"dispatched"}, To: "failed", Error: teamErrText(err)})
 		return
 	}
-	_ = st.MoveTeamDirective(ctx, onceID, db.TeamDirectiveUpdate{From: []string{"dispatched"}, To: "settled"})
+	// Kept first, settled after: an answer that could not be kept leaves its question open (a restart tells the owner).
 	line := i18n.T(lang, "assistant-team.answered", i18n.Args{"answer": answer})
 	if _, err := s.teamAppend(ctx, front, proto.Item{Role: "user", Kind: proto.KindText,
 		Text:     prompts.RenderTeamFrontAnswer(prompts.TeamFrontAnswer{Language: string(lang), Question: question, Answer: answer}),
@@ -329,6 +366,7 @@ func (s *Service) teamAnswered(ctx context.Context, front *db.TeamConversation, 
 		s.logf("team %s: keep the answer: %v", front.ID, err)
 		return
 	}
+	_ = st.MoveTeamDirective(ctx, onceID, db.TeamDirectiveUpdate{From: []string{"dispatched"}, To: "settled"})
 	s.teamStartTurn(front.ID, teamTriggerAnswer)
 }
 

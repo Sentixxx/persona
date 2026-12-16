@@ -22,7 +22,7 @@ export function TeamModeGroup({ manager, info, scopedApi, setInfo }: { manager: 
   const toggle = async (next: boolean) => {
     setBusy(true);
     try {
-      const r = await scopedApi<MainModeView>("/assistant/main-mode", { method: "POST", json: { mode: next ? "team" : "single_agent" } });
+      const r = await scopedApi<MainModeView>("/assistant", { method: "PUT", json: { main_mode: next ? "team" : "single_agent" } });
       if (r.main_mode !== (next ? "team" : "single_agent")) throw new Error(t("settings-assistantsettings.team_mode_unconfirmed"));
       setInfo((i) => (i ? { ...i, main_mode: r.main_mode, main_front: r.main_front, main_front_machine_id: r.main_front_machine_id } : i));
       void refreshAssistant().catch(() => {});

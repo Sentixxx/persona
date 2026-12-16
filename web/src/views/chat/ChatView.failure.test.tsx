@@ -1835,3 +1835,45 @@ describe("Assistant send UX continuity", () => {
     expect(host.querySelector("[data-message-feedback]")).toBeNull();
   });
 });
+
+// Team mode's front (docs/assistant/team-mode.md) is the manager's own conversation: never in a session list, so no
+// row is no reason to refuse; the box asks as Persona and a message goes to the front's own address.
+describe("the team-mode front", () => {
+  let previous: Session | undefined;
+  const sent: { url: string; body: { text: string } }[] = [];
+  beforeEach(() => {
+    previous = captured.session;
+    captured.session = undefined;
+    sent.length = 0;
+    Object.assign(getState(), { assistant: { machine_id: "hub", main: "main1", main_mode: "team", main_front: "c1", main_front_machine_id: "hub", conversations: [] } });
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/messages")) sent.push({ url: String(input), body: JSON.parse(String(init?.body)) });
+      return Promise.resolve(json({}));
+    }));
+  });
+  afterEach(() => {
+    captured.session = previous;
+    Object.assign(getState(), { assistant: null });
+  });
+
+  it("is not connecting with no row, and a message goes to the front", async () => {
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    await flush();
+    expect(captured.composer?.blocked).toBeUndefined();
+    expect(captured.composer?.placeholder).toBe(t("chat-chatview.ask_placeholder", { name: "Persona" }));
+    let done!: Promise<boolean>;
+    act(() => { done = captured.onSend!({ text: "What changed today?", images: [] }); });
+    await act(async () => { await done; });
+    await flush();
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain("/sessions/hub/c1/messages");
+    expect(sent[0].body.text).toBe("What changed today?");
+  });
+
+  it("is an ordinary missing chat again in single agent mode", async () => {
+    Object.assign(getState(), { assistant: { machine_id: "hub", main: "main1", main_mode: "single_agent", main_front: "c1", conversations: [] } });
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    await flush();
+    expect(captured.composer?.blocked).toBeDefined();
+  });
+});

@@ -57,12 +57,30 @@ func (s *Service) teamTurnSettled(ctx context.Context, machine, sid string) {
 	if last == 0 || strings.TrimSpace(answer) == "" {
 		return
 	}
-	fresh, err := st.MarkTeamRouteDigested(ctx, route.ID, s.canonical(machine), sid, last)
-	if err != nil || !fresh {
-		return
+	// One report per reply: checked, kept and marked under the route's lock, and marked only once it is kept, so a
+	// settle that fires twice reports once and a report that could not be kept is tried again by the next settle.
+	lock := s.team.writeLock("route:" + route.ID)
+	lock.Lock()
+	defer lock.Unlock()
+	if fresh, err := st.TeamRoutes(ctx, front.ID); err == nil {
+		for _, r := range fresh {
+			if r.ID == route.ID && r.LastDigestMachine == s.canonical(machine) && r.LastDigestSession == sid && r.LastDigestSeq >= last {
+				return
+			}
+		}
 	}
 	status := s.teamExecStatus(ctx, machine, sid)
-	s.teamReport(ctx, front, route.RouteKey, label, status, answer, teamLinks(answer), cfg)
+	if !s.teamReport(ctx, front, route.RouteKey, label, status, answer, teamLinks(answer), cfg) {
+		return
+	}
+	if _, err := st.MarkTeamRouteDigested(ctx, route.ID, s.canonical(machine), sid, last); err != nil {
+		s.logf("team %s: mark the report: %v", front.ID, err)
+	}
+	// The delegations this conversation was handed are done with for the front's state: their outcome is the report.
+	if err := st.SettleTeamDirectives(ctx, front.ID, sid); err != nil {
+		s.logf("team %s: settle directives: %v", front.ID, err)
+	}
+	s.teamWakeSoon(front.ID)
 }
 
 // teamRouteOf is the front route machine/sid executes now: Main through the main route, a project's current leader
@@ -101,8 +119,8 @@ func (s *Service) teamExecStatus(ctx context.Context, machine, sid string) strin
 	return "done"
 }
 
-// teamReport keeps one execution report in the front and wakes it after the batch window.
-func (s *Service) teamReport(ctx context.Context, front *db.TeamConversation, routeKey, label, status, answer string, links []string, cfg Settings) {
+// teamReport keeps one execution report in the front; false when it could not be kept.
+func (s *Service) teamReport(ctx context.Context, front *db.TeamConversation, routeKey, label, status, answer string, links []string, cfg Settings) bool {
 	lang := s.lang(ctx)
 	dg := s.teamRegistry().digest(cfg.teamPolicies().Digest, routeKey, answer, status, links)
 	text := prompts.RenderTeamFrontReport(prompts.TeamFrontReport{Language: string(lang), Route: routeKey, Status: dg.status, Text: dg.text,
@@ -115,9 +133,9 @@ func (s *Service) teamReport(ctx context.Context, front *db.TeamConversation, ro
 	if _, err := s.teamAppend(context.WithoutCancel(ctx), front, proto.Item{Role: "user", Kind: proto.KindText, Text: text,
 		Injected: &proto.Injected{Kind: proto.InjectedSystem, State: "team_digest", Title: routeKey, Line: line, Detail: detail}}); err != nil {
 		s.logf("team %s: keep a report: %v", front.ID, err)
-		return
+		return false
 	}
-	s.teamWakeSoon(front.ID)
+	return true
 }
 
 // teamWakeSoon starts a front turn teamWakeDelay after the first report of a batch.

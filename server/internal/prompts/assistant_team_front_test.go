@@ -54,6 +54,9 @@ func TestTeamFrontGoldens(t *testing.T) {
 			if !strings.HasSuffix(delegate, "Compare the two API pools.") || strings.Contains(delegate, "{{") {
 				t.Fatalf("delegate = %q", delegate)
 			}
+			summary := RenderTeamFrontSummary(TeamFrontSummary{Language: lang, Previous: "The owner compares API pools.",
+				Lines: []TeamFrontLine{{Who: "owner", Text: "Which one streams?"}, {Who: "Persona", Text: "Both do."}}})
+			teamFrontGolden(t, "team_front_summary."+lang, summary)
 			fix := RenderTeamFrontFix(TeamFrontFix{Language: lang, Problems: []string{`directive 0 (d1): brief is required`}})
 			teamFrontGolden(t, "team_front_fix."+lang, fix)
 		})

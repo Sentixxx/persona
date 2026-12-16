@@ -651,7 +651,6 @@ func New(o Options) *Service {
 	s.directionNotesRoutes()
 	s.originRoutes()
 	s.profileRoutes()
-	s.teamRoutes()
 	s.entriesRoutes()
 	s.skillImportRoutes()
 	s.readinessRoutes()

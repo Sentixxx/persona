@@ -518,8 +518,11 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const readOnlySession = useStore((s) => s.readOnlySession);
   const mainConversation = assistantInfo?.main;
   const isMain = Boolean(assistant && (mainCache || sid === mainConversation));
+  // team mode's front (docs/assistant/team-mode.md): the manager's own conversation, never in the session lists, so a
+  // missing row is not a missing chat; Main's own extras (its runtime, readiness, wrap-up) stay Main's
+  const isFront = Boolean(assistant && assistantInfo?.main_mode === "team" && assistantInfo.main_front === sid);
   // Full Agent pages and non-main Persona conversations may offer a way back; side panels, Team panels and the main chat do not.
-  const backPage = Boolean(!embedded && !chrome && (inPage || (assistant && !isMain)));
+  const backPage = Boolean(!embedded && !chrome && (inPage || (assistant && !isMain && !isFront)));
   // A conversation's hand-off strip wins over the Inbox item's when both are present; null keeps it hidden after ✕.
   const [cameFrom, setCameFrom] = useState<HandoffFrom | null | undefined>(() => (backPage ? handoffFrom() : undefined));
   // the main conversation, with a hub that clears its context in place: /clear in its command list (#5095)
@@ -884,10 +887,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // the hub could not say what this chat is (an older hub without the cached row, or a session it no longer has): the
   // notice above the chat says so, and an opening line under it would claim the chat started
   const noDetails = Boolean(detail.error) && (detailMissing || !session);
-  const gone = detailMissing && !isMain;
-  const refusedNoRow = (noRow && !isMain) || hydrating;
-  const unknownGate = useRef({ isMain, gone: detailMissing });
-  unknownGate.current = { isMain, gone: detailMissing };
+  const gone = detailMissing && !isMain && !isFront;
+  const refusedNoRow = (noRow && !isMain && !isFront) || hydrating;
+  const unknownGate = useRef({ isMain: isMain || isFront, gone: detailMissing });
+  unknownGate.current = { isMain: isMain || isFront, gone: detailMissing };
   // A gone chat is read again a few times by itself (runtime-session.ts), and the notice above it keeps a Retry for after
   const noRowBlock = useMemo(() => (refusedNoRow ? { label: t(gone ? "chat-chatview.session_gone" : "chat-chatview.connecting") } : undefined), [refusedNoRow, gone]);
   // A Persona conversation without a title yet is "New chat", as All chats and the sidebar call it, not its folder's name (#1697)
@@ -897,7 +900,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const notFound = gone && !known && !archivedHere && !tr.loading && tr.items.length === 0 && outbox.length === 0;
   // a leader conversation is its direction, as its sidebar row says, not the hub's "MMDD | kind | prompt" title
   const directionName = useDirectionName(sid);
-  const title = isMain ? mainTitle : notFound ? t("chat-chatview.not_found_title") : named ? (directionName ?? (assistant ? conversationTitle(named) : sessionTitle(named))) : assistant ? t("chat-chatview.new_chat") : t("chat-chatview.session");
+  const title = isMain || isFront ? mainTitle : notFound ? t("chat-chatview.not_found_title") : named ? (directionName ?? (assistant ? conversationTitle(named) : sessionTitle(named))) : assistant ? t("chat-chatview.new_chat") : t("chat-chatview.session");
   const canFork = Boolean(session?.can_fork);
   const composerBox = useRef<HTMLDivElement>(null);
   // "Rewind to here" and in-place bubble editing (#2436, #18238, #22457): capability-driven across Agent and Assistant chats.

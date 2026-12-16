@@ -51,11 +51,16 @@ func teamDirectiveOf(payload json.RawMessage) (teamDirective, bool) {
 }
 
 // parseTeamControl validates a turn's control block. problems are the corrections to ask the front for; a block
-// that was never closed is one (its JSON is cut).
-func parseTeamControl(raw string, closed, allowNew bool) ([]teamDirective, []string) {
-	if !closed {
+// that was never closed (its JSON is cut) or that something follows is one.
+func parseTeamControl(end teamStreamEnd, allowNew bool) ([]teamDirective, []string) {
+	if !end.closed {
 		return nil, []string{"the <persona-control> block was not closed with </persona-control>"}
 	}
+	if end.extra {
+		// Words after the block (a retraction, a second block) are hidden from the owner: nothing of it may run.
+		return nil, []string{"nothing may follow </persona-control>: the block must be the very end of the answer, and there is only one"}
+	}
+	raw := end.control
 	records, errs := teamadapt.ParseDirectives(strings.TrimSpace(raw), allowNew)
 	if len(errs) > 0 {
 		out := make([]string, 0, len(errs))
@@ -168,8 +173,10 @@ type teamHarness struct {
 }
 
 // harness is harness policy name's carrier for a new execution conversation of d; false when it opens none.
-func (g *teamRegistry) harness(name string, d teamDirective) (teamHarness, bool) {
-	out := g.r.Resolve(name, teamadapt.Record{Intent: d.Intent, HasProject: d.Project != ""})
+// hasProject is whether d's project exists; Phase 1 knows no project directory or isolated workspace it could
+// prepare, so a policy that needs one has to ask the owner.
+func (g *teamRegistry) harness(name string, d teamDirective, hasProject bool) (teamHarness, bool) {
+	out := g.r.Resolve(name, teamadapt.Record{Intent: d.Intent, HasProject: hasProject})
 	if !out.Allowed {
 		return teamHarness{}, false
 	}

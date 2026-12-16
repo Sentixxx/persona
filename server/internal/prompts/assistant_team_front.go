@@ -65,3 +65,17 @@ type TeamDelegate struct {
 
 // RenderTeamDelegate is the message that hands a directive's work to an execution conversation.
 func RenderTeamDelegate(d TeamDelegate) string { return render("assistant/team_delegate", d) }
+
+// TeamFrontSummary folds older front messages into its rolling summary.
+type TeamFrontSummary struct {
+	Language, Previous string
+	Lines              []TeamFrontLine
+}
+
+// TeamFrontLine is one older message: who said it (owner, Persona, report, answer) and its words.
+type TeamFrontLine struct{ Who, Text string }
+
+// RenderTeamFrontSummary is the request that folds older messages into the front's summary.
+func RenderTeamFrontSummary(d TeamFrontSummary) string {
+	return render("assistant/team_front_summary", d)
+}

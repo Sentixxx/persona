@@ -25,5 +25,7 @@
   "approve": "開始する",
   "decline": "今はしない",
   "approve_question": "Persona が次の作業のために新しい実行会話を開こうとしています：{brief}",
-  "status_unknown": "状況不明"
+  "status_unknown": "状況不明",
+  "text_only": "Persona 窓口はテキストのみ読めます。画像はメイン会話に送ってください。",
+  "too_long": "このメッセージは Persona 窓口には長すぎます。短くするか、内容をファイルにしてください。"
 }

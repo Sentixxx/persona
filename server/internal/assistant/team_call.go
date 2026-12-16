@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -61,42 +62,41 @@ func (s *Service) teamCall(ctx context.Context, machine, method string, raw json
 // client_msg_id finds it there and changes nothing), and the turn that answers it runs on its own.
 func (s *Service) teamSend(ctx context.Context, front *db.TeamConversation, raw json.RawMessage) (json.RawMessage, error) {
 	var in struct {
-		Text        string `json:"text"`
-		ClientMsgID string `json:"client_msg_id"`
+		Text        string            `json:"text"`
+		ClientMsgID string            `json:"client_msg_id"`
+		Images      []json.RawMessage `json:"images"`
 	}
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return nil, &rpc.Error{Code: "bad_request", Message: err.Error(), Data: json.RawMessage(`{"delivered":"none"}`)}
+	}
+	lang := s.lang(ctx)
+	// The front keeps every message whole (conversation_items keeps a row whole up to MaxItemBytes) and reads text only:
+	// what it could not keep or read is refused before it is taken, never cut afterwards.
+	if len(in.Images) > 0 {
+		return nil, &rpc.Error{Code: "bad_request", Message: i18n.T(lang, "assistant-team.text_only"), Data: json.RawMessage(`{"delivered":"none"}`)}
 	}
 	text := strings.TrimSpace(in.Text)
 	if text == "" {
 		return nil, &rpc.Error{Code: "bad_request", Message: "text is required", Data: json.RawMessage(`{"delivered":"none"}`)}
 	}
-	if in.ClientMsgID != "" {
-		if seen, err := s.teamHasClientMsg(ctx, front, in.ClientMsgID); err != nil {
-			return nil, &rpc.Error{Code: "unavailable", Message: err.Error(), Data: json.RawMessage(`{"delivered":"none"}`)}
-		} else if seen {
-			return json.RawMessage(`{}`), nil
-		}
+	item := proto.Item{ID: "team-item-" + randomHex(8), Role: "user", Kind: proto.KindText, Text: in.Text, ClientMsgID: in.ClientMsgID, TS: time.Now().UTC()}
+	if !teamItemFits(item) {
+		return nil, &rpc.Error{Code: "bad_request", Message: i18n.T(lang, "assistant-team.too_long"), Data: json.RawMessage(`{"delivered":"none"}`)}
 	}
-	if _, err := s.teamAppend(ctx, front, proto.Item{Role: "user", Kind: proto.KindText, Text: in.Text, ClientMsgID: in.ClientMsgID}); err != nil {
+	if _, err := s.teamAppend(ctx, front, item); errors.Is(err, errTeamSeen) {
+		return json.RawMessage(`{}`), nil // a retry of a message the front has: nothing changes
+	} else if err != nil {
 		return nil, &rpc.Error{Code: "unavailable", Message: err.Error(), Data: json.RawMessage(`{"delivered":"none"}`)}
 	}
 	s.teamStartTurn(front.ID, teamTriggerUser)
 	return json.RawMessage(`{}`), nil
 }
 
-// teamHasClientMsg: the front's recent history holds the owner's message sent under id.
-func (s *Service) teamHasClientMsg(ctx context.Context, front *db.TeamConversation, id string) (bool, error) {
-	items, _, err := s.teamTail(ctx, front, 200)
-	if err != nil {
-		return false, err
-	}
-	for _, it := range items {
-		if it.ClientMsgID == id {
-			return true, nil
-		}
-	}
-	return false, nil
+// teamItemFits: it is kept whole in one conversation_items row (conversationlog.Bound cuts a larger one to a preview).
+func teamItemFits(it proto.Item) bool {
+	it.Seq = 1 << 30 // the widest seq it may get
+	row, err := conversationlog.Bound(it)
+	return err == nil && row.Complete
 }
 
 // teamTail is the front's newest items (at most limit, oldest first) and its last seq.
@@ -124,6 +124,12 @@ func (s *Service) teamTail(ctx context.Context, front *db.TeamConversation, limi
 	return out, tail, nil
 }
 
+// errTeamSeen: the front already has the owner's message with this client_msg_id.
+var errTeamSeen = errors.New("the front already has this message")
+
+// teamSeenWindow is how many of the newest items a retried send is looked for in.
+const teamSeenWindow = 500
+
 // teamAppend adds it to the front's history as its next item and tells the apps. The item gets its id, seq and time.
 func (s *Service) teamAppend(ctx context.Context, front *db.TeamConversation, it proto.Item) (proto.Item, error) {
 	st := s.teamDB()
@@ -142,6 +148,18 @@ func (s *Service) teamAppend(ctx context.Context, front *db.TeamConversation, it
 		expected = h.History
 		if h.History == history && h.TailSeq != nil {
 			last = *h.TailSeq
+		}
+	}
+	if it.ClientMsgID != "" && last > 0 {
+		// Checked under the same lock as the write: two tries of one message cannot both get in.
+		rows, err := st.ConversationItems(ctx, front.MachineID, front.ID, history, 0, last, teamSeenWindow, true)
+		if err != nil {
+			return proto.Item{}, err
+		}
+		for _, r := range rows {
+			if r.Item.ClientMsgID == it.ClientMsgID {
+				return r.Item, errTeamSeen
+			}
 		}
 	}
 	it.Seq = last + 1

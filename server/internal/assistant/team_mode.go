@@ -71,13 +71,15 @@ type teamStore interface {
 	EnsureMainTeamConversation(context.Context, db.TeamConversation) (*db.TeamConversation, error)
 	BeginTeamTurn(context.Context, string, string, bool) (int, error)
 	EndTeamTurn(context.Context, string, int) error
-	InterruptedTeamTurns(context.Context) (map[string]int, error)
+	InterruptedTeamTurns(context.Context, []string) (map[string]int, error)
 	PutTeamSummary(context.Context, string, string, int) error
 	TeamRoutes(context.Context, string) ([]db.TeamRoute, error)
 	EnsureTeamRoute(context.Context, db.TeamRoute) (db.TeamRoute, error)
+	CloseTeamRoute(context.Context, string) error
 	MarkTeamRouteDigested(context.Context, string, string, string, int) (bool, error)
 	ProposeTeamDirective(context.Context, db.TeamDirective) (db.TeamDirective, bool, error)
 	MoveTeamDirective(context.Context, string, db.TeamDirectiveUpdate) error
+	SettleTeamDirectives(context.Context, string, string) error
 	OpenTeamDirectives(context.Context) ([]db.TeamDirective, error)
 	TeamDirectivesOf(context.Context, string, int) ([]db.TeamDirective, error)
 }
@@ -98,6 +100,8 @@ type teamBook struct {
 	// running is the cancel of each front's running turn; pending marks a front whose new input arrived while it ran.
 	running map[string]context.CancelFunc
 	pending map[string]string // the trigger of the turn to run next
+	// consumed is the last item seq each front's latest turn read (teamContext); 0 is unknown (after a restart).
+	consumed map[string]int
 	// work counts running turns and digests (tests wait for it).
 	work sync.WaitGroup
 	// wake is each front's digest batch timer (teamWakeDelay after the first digest of a batch).
@@ -169,8 +173,8 @@ func (s *Service) teamFront(ctx context.Context, machine, sid string) *db.TeamCo
 var errTeamUnavailable = errors.New("team mode is not available on this manager")
 
 type mainModeRequest struct {
-	Mode string        `json:"mode"`
-	Team *teamSettings `json:"team,omitempty"`
+	Mode string
+	Team *teamSettings
 }
 
 type mainModeView struct {
@@ -184,36 +188,41 @@ type mainModeView struct {
 	Digests            []string     `json:"digests"`
 }
 
-func (s *Service) teamRoutes() {
-	s.handle("GET /api/v1/assistant/main-mode", func(w http.ResponseWriter, r *http.Request) {
-		cfg, ok := s.settingsLastGood(r.Context())
-		if !ok {
-			apierr.Write(w, http.StatusServiceUnavailable, i18n.Err("http-status.unavailable"))
-			return
+// putMainMode answers a PUT /api/v1/assistant whose body is only {"main_mode": …} (with "team" optionally): the hub
+// relays that route already, so the switch needs nothing of it. handled is false for any other body.
+func (s *Service) putMainMode(w http.ResponseWriter, r *http.Request, raw json.RawMessage) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || fields["main_mode"] == nil {
+		return false
+	}
+	for key := range fields {
+		if key != "main_mode" && key != "team" {
+			return false
 		}
-		apierr.WriteJSON(w, s.mainModeView(cfg))
-	})
-	s.handle("POST /api/v1/assistant/main-mode", func(w http.ResponseWriter, r *http.Request) {
-		if !fullRole(r) {
-			apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot change the main mode"))
-			return
-		}
-		var in mainModeRequest
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+	}
+	var in mainModeRequest
+	if err := json.Unmarshal(fields["main_mode"], &in.Mode); err != nil {
+		apierr.Write(w, http.StatusBadRequest, err)
+		return true
+	}
+	if t := fields["team"]; t != nil {
+		in.Team = &teamSettings{}
+		if err := json.Unmarshal(t, in.Team); err != nil {
 			apierr.Write(w, http.StatusBadRequest, err)
-			return
+			return true
 		}
-		cfg, err := s.setMainMode(r.Context(), in)
-		if err != nil {
-			code := http.StatusBadRequest
-			if errors.Is(err, errTeamUnavailable) || errors.Is(err, errAssistantSettingsUnread) {
-				code = http.StatusServiceUnavailable
-			}
-			apierr.Write(w, code, err)
-			return
+	}
+	cfg, err := s.setMainMode(r.Context(), in)
+	if err != nil {
+		code := http.StatusBadRequest
+		if errors.Is(err, errTeamUnavailable) || errors.Is(err, errAssistantSettingsUnread) {
+			code = http.StatusServiceUnavailable
 		}
-		apierr.WriteJSON(w, s.mainModeView(cfg))
-	})
+		apierr.Write(w, code, err)
+		return true
+	}
+	apierr.WriteJSON(w, s.mainModeView(cfg))
+	return true
 }
 
 func (s *Service) mainModeView(cfg Settings) mainModeView {

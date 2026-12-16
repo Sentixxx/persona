@@ -26,7 +26,10 @@ func TestTeamConversationTurnsAndRoutes(t *testing.T) {
 	if _, err := d.BeginTeamTurn(ctx, "team-a", "digest", true); !errors.Is(err, ErrTeamTurnBusy) {
 		t.Fatalf("a second running turn = %v, want ErrTeamTurnBusy", err)
 	}
-	cut, err := d.InterruptedTeamTurns(ctx)
+	if cut, err := d.InterruptedTeamTurns(ctx, []string{"team-a"}); err != nil || len(cut) != 0 {
+		t.Fatalf("a turn this process runs was ended: %v, %v", cut, err)
+	}
+	cut, err := d.InterruptedTeamTurns(ctx, nil)
 	if err != nil || cut["team-a"] != 1 {
 		t.Fatalf("interrupted = %v, %v", cut, err)
 	}
@@ -78,6 +81,16 @@ func TestTeamConversationTurnsAndRoutes(t *testing.T) {
 	if err != nil || len(routes) != 1 || routes[0].LastDigestSession != "s2" {
 		t.Fatalf("routes = %+v, %v", routes, err)
 	}
+	// A closed route frees its key for another route.
+	if err := d.CloseTeamRoute(ctx, "r1"); err != nil {
+		t.Fatal(err)
+	}
+	if routes, _ := d.TeamRoutes(ctx, "team-a"); len(routes) != 0 {
+		t.Fatalf("a closed route is listed: %+v", routes)
+	}
+	if r3, err := d.EnsureTeamRoute(ctx, TeamRoute{ID: "r3", Conversation: "team-a", RouteKey: "main", Kind: "symbolic_main"}); err != nil || r3.ID != "r3" {
+		t.Fatalf("route after close = %+v, %v", r3, err)
+	}
 }
 
 func TestTeamDirectiveLedger(t *testing.T) {
@@ -116,5 +129,17 @@ func TestTeamDirectiveLedger(t *testing.T) {
 	list, err := d.TeamDirectivesOf(ctx, "team-a", 10)
 	if err != nil || len(list) != 1 || list[0].DispatchedAt == nil || list[0].RouteID != "r1" {
 		t.Fatalf("list = %+v, %v", list, err)
+	}
+	if err := d.SettleTeamDirectives(ctx, "team-a", "other"); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ = d.TeamDirectivesOf(ctx, "team-a", 10); list[0].State != "dispatched" {
+		t.Fatalf("another session's report settled it: %s", list[0].State)
+	}
+	if err := d.SettleTeamDirectives(ctx, "team-a", "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ = d.TeamDirectivesOf(ctx, "team-a", 10); list[0].State != "settled" {
+		t.Fatalf("state = %s", list[0].State)
 	}
 }
