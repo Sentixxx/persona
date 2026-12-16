@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -277,16 +278,35 @@ func TestRolePresetsNewMainConversationStartsAtMainLevel(t *testing.T) {
 	}
 }
 
-// While the settings are rewritten the role cannot be told: refused, not treated as unconfigured. A decision taken
-// again after an owner's approval reads the same state.
-func TestRolePresetsFailClosedWhileSettingsChange(t *testing.T) {
+// While the settings are rewritten the role cannot be told. Calls are refused by the visibility check every path
+// already runs, with its own text and in its own order, presets or not; the level a send attests comes from the
+// stored settings.
+func TestRolePresetsWhileSettingsChange(t *testing.T) {
+	for _, body := range []string{rolePresetsBody, `{"tool_visibility":{"roles":{"main":{"denylist":["page"]}}}}`} {
+		s, ctx := roleFleet(t)
+		putVisibility(t, s, body, http.StatusOK)
+		s.toolVisibility.current.Store(transitioningToolVisibility)
+		if _, err := s.rolePolicyOf(ctx, "mac", "main-chat"); !errors.Is(err, errRolePolicyUnavailable) {
+			t.Fatalf("%s: role resolved while the settings were rewritten: %v", body, err)
+		}
+		res := s.Tool(ctx, ToolCall{MachineID: "mac", SessionID: "main-chat", Name: "resource_status"})
+		if !res.IsError || resultText(res) != i18n.T(s.lang(ctx), visibilityRefusedKey) {
+			t.Fatalf("%s: call while the settings were rewritten = %+v, want the visibility refusal", body, res)
+		}
+	}
 	s, ctx := roleFleet(t)
 	putVisibility(t, s, rolePresetsBody, http.StatusOK)
 	s.toolVisibility.current.Store(transitioningToolVisibility)
-	if _, err := s.rolePolicyOf(ctx, "mac", "main-chat"); err == nil {
-		t.Fatal("a role was resolved while the settings were being rewritten")
+	for session, want := range map[string]string{"main-chat": "isolated_write", "background-chat": "none"} {
+		p := map[string]any{}
+		s.putWorkspaceExec(ctx, "mac", session, p)
+		if p["workspace_exec"] != want {
+			t.Errorf("%s level while the settings were rewritten = %v, want %s", session, p["workspace_exec"], want)
+		}
 	}
-	if res, refused := s.rolePresetRefusal(ctx, "mac", "main-chat", "resource_status", nil); !refused || !res.IsError {
-		t.Fatalf("a call went through while the settings were being rewritten: %+v", res)
+	p := map[string]any{"is_main": true}
+	s.putWorkspaceExec(ctx, "mac", "", p)
+	if p["workspace_exec"] != "isolated_write" {
+		t.Errorf("a new main chat while the settings were rewritten = %v", p)
 	}
 }

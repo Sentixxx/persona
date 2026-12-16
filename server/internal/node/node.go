@@ -981,13 +981,19 @@ func (n *Node) recoverAssistantSend(ctx context.Context, id, text string) error 
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	launcher, execution, answered := n.assistantModelDecision(ctx, id)
+	if !answered {
+		// No manager answer: the local tools the conversation last ran with (role_exec.go). An answer's level stands,
+		// whatever it says of the origin.
+		if st, ok := n.state.get(id); ok {
+			execution.WorkspaceExec = st.WorkspaceExec
+		}
+	}
 	if !answered || !execution.OriginKnown {
 		st, ok := n.state.get(id)
 		if !ok || !st.OriginKnown {
 			return errors.New("manager origin attestation unavailable; lost tasks kept for retry")
 		}
 		execution.Origin, execution.OriginKnown = st.Origin, true
-		execution.WorkspaceExec = st.WorkspaceExec // and the local tools it last ran with (role_exec.go)
 	}
 	execution.OriginDecisionRequired = true
 	_, err := n.assistantSend(ctx, id, "", launcher, text, nil, "", "", execution)

@@ -98,7 +98,8 @@ once the owner answers, so a policy narrowed while the card waited still holds.
   per-call Persona gate is their limit. Actions done through a shell (merging, deploying) are outside the Persona tool
   domains: only the execution level limits them.
 
-A brand-new conversation is an ordinary one: it starts at the `ordinary` assignment's level.
+A brand-new conversation starts at the `main` assignment's level when it starts as the main chat, else at the
+`ordinary` assignment's level.
 
 ## Not covered yet
 

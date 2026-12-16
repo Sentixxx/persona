@@ -118,6 +118,11 @@ func normalizeRolePresets(policy *assistantwire.ToolVisibilityPolicies) error {
 	return nil
 }
 
+// errRolePolicyUnavailable is a role decision while the settings are being rewritten or cannot be read. A first check
+// lets it through: toolVisibilityRefusal refuses the same state on every call path, with the text and in the order it
+// always did. A decision taken again after an owner's approval, which comes after that check, refuses it.
+var errRolePolicyUnavailable = errors.New("role policy unavailable")
+
 // callerRolePolicy is a caller's resolved role policy: its preset word for messages, and whether one is assigned.
 type callerRolePolicy struct {
 	policy     rolecap.Policy
@@ -131,10 +136,13 @@ type callerRolePolicy struct {
 func (s *Service) rolePolicyOf(ctx context.Context, machine, session string) (callerRolePolicy, error) {
 	policy, ok := s.toolVisibilityPolicies(ctx)
 	if !ok || policy == nil {
-		// The settings are being rewritten or cannot be read. toolVisibilityRefusal refuses the same way; this also
-		// holds for a decision taken again after an owner's approval, which comes after that first check.
-		return callerRolePolicy{}, i18n.Err("assistant-role_policy.unresolved")
+		return callerRolePolicy{}, errRolePolicyUnavailable
 	}
+	return s.rolePolicyIn(ctx, policy, machine, session)
+}
+
+// rolePolicyIn is rolePolicyOf under the settings policy.
+func (s *Service) rolePolicyIn(ctx context.Context, policy *assistantwire.ToolVisibilityPolicies, machine, session string) (callerRolePolicy, error) {
 	if len(policy.RolePresets) == 0 && len(policy.ProjectRolePresets) == 0 {
 		return callerRolePolicy{}, nil
 	}
@@ -255,6 +263,9 @@ func (s *Service) rolePresetRefusal(ctx context.Context, machine, session, name 
 		return proto.TextResult(i18n.Localize(err, lang), true), true
 	}
 	caller, err := s.rolePolicyOf(ctx, machine, session)
+	if errors.Is(err, errRolePolicyUnavailable) {
+		return proto.ToolResult{}, false // toolVisibilityRefusal refuses this state on every path, as it always did
+	}
 	if err != nil {
 		return refusal(err)
 	}
@@ -271,7 +282,9 @@ func (s *Service) rolePresetRefusal(ctx context.Context, machine, session, name 
 		if !allowed {
 			return refusal(i18n.Err("assistant-role_policy.ask_declined", i18n.Args{"tool": name}))
 		}
-		if caller, err = s.rolePolicyOf(ctx, machine, session); err != nil {
+		if caller, err = s.rolePolicyOf(ctx, machine, session); errors.Is(err, errRolePolicyUnavailable) {
+			return refusal(i18n.Err("assistant-role_policy.unresolved"))
+		} else if err != nil {
 			return refusal(err)
 		}
 		if !caller.configured {
@@ -295,6 +308,9 @@ func (s *Service) rolePresetRefusal(ctx context.Context, machine, session, name 
 // a call already decided (and, for ask_owner, approved) on its way in, which must not ask again.
 func (s *Service) roleDenial(ctx context.Context, machine, session, name string) error {
 	caller, err := s.rolePolicyOf(ctx, machine, session)
+	if errors.Is(err, errRolePolicyUnavailable) {
+		return nil // toolVisibilityRefusal, ahead of this, refuses the same state
+	}
 	if err != nil {
 		return errors.New(i18n.Localize(err, s.lang(ctx)))
 	}
@@ -347,26 +363,37 @@ func (s *Service) confirmRoleAction(ctx context.Context, machine, session, tool,
 // then starts the tool list it always had, and the per-call gate above still decides every Persona tool.
 func (s *Service) putWorkspaceExec(ctx context.Context, machine, session string, p map[string]any) {
 	delete(p, "workspace_exec")
-	if session == "" {
-		// A new conversation: the main chat when it starts as one, else an ordinary one until the manager makes it
-		// something else.
-		role := assistantwire.ToolRoleOrdinary
-		if main, _ := p["is_main"].(bool); main {
-			role = assistantwire.ToolRoleMain
+	policy, ok := s.toolVisibilityPolicies(ctx)
+	if !ok || policy == nil {
+		// While the settings are rewritten, the stored settings still say the level: a process starts once, with it.
+		stored, err := s.readToolVisibility(ctx)
+		if err != nil {
+			return
 		}
-		if policy, ok := s.toolVisibilityPolicies(ctx); ok && policy != nil {
-			if a, assigned := policy.RolePresets[role]; assigned {
-				if resolved, err := rolecapadapt.RestorePolicy(roleAssignmentRecord(a, "")); err == nil {
-					if ceiling, err := roleCeiling(policy); err == nil {
-						p["workspace_exec"] = rolecapadapt.ExecWord(resolved.Meet(ceiling)).Exec
-					}
-				}
-			}
+		policy = stored
+	}
+	if session != "" {
+		if caller, err := s.rolePolicyIn(ctx, policy, machine, session); err == nil && caller.configured {
+			p["workspace_exec"] = rolecapadapt.ExecWord(caller.policy).Exec
 		}
 		return
 	}
-	if caller, err := s.rolePolicyOf(ctx, machine, session); err == nil && caller.configured {
-		p["workspace_exec"] = rolecapadapt.ExecWord(caller.policy).Exec
+	// A new conversation: the main chat when it starts as one, else an ordinary one until the manager makes it
+	// something else.
+	role := assistantwire.ToolRoleOrdinary
+	if main, _ := p["is_main"].(bool); main {
+		role = assistantwire.ToolRoleMain
+	}
+	a, assigned := policy.RolePresets[role]
+	if !assigned {
+		return
+	}
+	resolved, err := rolecapadapt.RestorePolicy(roleAssignmentRecord(a, ""))
+	if err != nil {
+		return
+	}
+	if ceiling, err := roleCeiling(policy); err == nil {
+		p["workspace_exec"] = rolecapadapt.ExecWord(resolved.Meet(ceiling)).Exec
 	}
 }
 
