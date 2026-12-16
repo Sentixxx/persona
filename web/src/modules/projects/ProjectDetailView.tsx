@@ -1,6 +1,6 @@
 // Project detail page (/project/:id) and Unsorted system page (/project/unsorted).
-// Shows project metadata (name, status, scope, bound manager header), targeting rules,
-// tabbed members (Sessions / To-dos / Inbox), and per-row "Move to…" filing via PUT /api/v1/projects/assignments.
+// Shows project metadata (name, status, scope, bound manager header), targeting rules, the Directions board
+// (ProjectDirectionsBoard, the default tab), tabbed members (Sessions / To-dos / Inbox), and per-row "Move to…" filing via PUT /api/v1/projects/assignments.
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ProjectDetailSlots } from "../../core/ProjectDetailSlots";
 import { t } from "../../i18n";
@@ -45,6 +45,7 @@ import { Empty, Tag } from "../../views/assistant/parts";
 import { Pill } from "../../views/settings/SettingsParts";
 import { projectRoute } from "./ProjectsTabs";
 import { MemberRow, type ResolvedSubject } from "./MemberRow";
+import { ProjectDirectionsBoard } from "./ProjectDirectionsBoard";
 import { ProjectSessionsPanel } from "./ProjectSessionsPanel";
 import type { WorkspaceViewMode } from "../session-tree/SessionWorkspaceView";
 import { UnsortedRows, SortAllProjectsButton } from "./UnsortedRows";
@@ -60,13 +61,14 @@ import {
 import { RuleFormDialog } from "./RuleFormDialog";
 
 type MemberTab = ProjectSubjectKind;
-type DetailTab = MemberTab | "settings";
+type DetailTab = "directions" | MemberTab | "settings";
 type UnsortedTab = "all" | ProjectSubjectKind;
 
 const MEMBER_TABS: readonly MemberTab[] = ["session", "todo", "inbox_item"];
-const DETAIL_TABS: readonly DetailTab[] = ["session", "todo", "inbox_item", "settings"];
+const DETAIL_TABS: readonly DetailTab[] = ["directions", "session", "todo", "inbox_item", "settings"];
 
 function detailTabLabel(tab: DetailTab): string {
+  if (tab === "directions") return t("projects.tab_directions");
   return tab === "settings" ? t("projects.tab_settings") : tabLabel(tab);
 }
 const UNSORTED_TABS: readonly UnsortedTab[] = ["all", "session", "todo", "inbox_item"];
@@ -211,7 +213,8 @@ export function ProjectDetailView({
   const [projects, setProjects] = useState<ProjectRecord[]>(() => initialData?.projects ?? []);
   const [allRules, setAllRules] = useState<ProjectRule[]>(() => initialData?.rules ?? []);
   const [ruleWarnings, setRuleWarnings] = useState<ProjectRuleWarning[]>(() => initialData?.warnings ?? []);
-  const [activeTab, setActiveTab] = useState<DetailTab>("session");
+  // The directions board is the project's main view; a snapshot (screenshots) has no board to show.
+  const [activeTab, setActiveTab] = useState<DetailTab>(initialData ? "session" : "directions");
   const [sessionsView, setSessionsView] = useState<WorkspaceViewMode>("tree");
   const [openingLeader, setOpeningLeader] = useState(false);
   const [tabs, setTabs] = useState<Record<MemberTab, TabPageState>>(() =>
@@ -423,7 +426,7 @@ export function ProjectDetailView({
     ? { name: "persona" as const, sid: project.master_direction_id, ...(ownerManager ? { manager: ownerManager } : {}) }
     : null;
   const boundManager = project?.manager;
-  const currentMemberTab = activeTab === "settings" ? tabs.session : tabs[activeTab];
+  const currentMemberTab = activeTab === "settings" || activeTab === "directions" ? tabs.session : tabs[activeTab];
   const backRoute = projectRoute();
 
   return (
@@ -575,8 +578,8 @@ export function ProjectDetailView({
                 >
                   {DETAIL_TABS.map((tab) => {
                     const selected = activeTab === tab;
-                    const isMember = tab !== "settings";
-                    const count = isMember ? tabs[tab].items.length : targetingRules.length;
+                    const isMember = tab !== "settings" && tab !== "directions";
+                    const count = isMember ? tabs[tab].items.length : tab === "settings" ? targetingRules.length : 0;
                     const suffix = isMember && tabs[tab].nextCursor ? "+" : "";
                     const loaded = isMember ? tabs[tab].loaded : true;
                     return (
@@ -607,7 +610,11 @@ export function ProjectDetailView({
                   })}
                 </div>
 
-                {activeTab === "settings" ? (
+                {activeTab === "directions" ? (
+                  <div role="tabpanel" id="project-panel-directions" aria-labelledby="project-tab-directions">
+                    <ProjectDirectionsBoard projectId={project.id} canEdit={project.status === "active"} />
+                  </div>
+                ) : activeTab === "settings" ? (
                   <div
                     role="tabpanel"
                     id="project-panel-settings"

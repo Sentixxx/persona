@@ -96,6 +96,14 @@ work's wait reason, then the owner's latest comment, then its stage, then its de
 project leaders manage directions with `project_stream_list`, `project_stream_create`, `project_stream_update`, and
 file Issues with the `project_stream_id` argument of `todo_create` and `todo_update`.
 
+On the web, a project page opens on its **Directions** tab (`web/src/modules/projects/ProjectDirectionsBoard.tsx`), which
+draws the board as returned: Unfiled first, then active directions, each with its lane counts and Issues (title, state,
+one-line summary, active Agent count and labels). Filter chips narrow it to one state, with Needs you highlighted and
+a Decide shortcut to the Issue. The sessions behind an Issue stay folded until opened, and only then read from the
+project workspace. The owner adds an Issue from the top of the tab (unassigned, so the intake patrol files it, or
+filed at once under a chosen direction), creates, edits, archives and restores directions, moves Issues between
+directions, loads more delivered Issues, and switches the intake patrol on or off.
+
 The **intake patrol** (`projects/intake.go`) lets the owner only file Issues. Every few minutes (default 5) it tells
 each live project's manager about the project's unclaimed Issues: open, in the to-do section (not someday, not a
 question that can wait), with no active Agent and no hand-off sent or pending. The message lists up to 8 of them,
